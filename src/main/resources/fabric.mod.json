@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "id": "smole-meteor-addon",
+  "version": "${version}",
+  "name": "Smole Addon",
+  "description": ":)",
+  "authors": [
+    "NeSmole"
+  ],
+  "environment": "client",
+  "entrypoints": {
+    "meteor": [
+      "ru.smole.addon.SmoleAddon"
+    ]
+  },
+  "mixins": [
+    "smole-addon.json"
+  ],
+  "custom": {
+    "meteor-client:color": "27,74,227"
+  },
+  "depends": {
+    "java": ">=17",
+    "minecraft": "${minecraft_version}",
+    "meteor-client": ">=0.4.7"
+  }
+}

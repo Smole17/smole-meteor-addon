@@ -1,0 +1,12 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "ru.smole.addon.mixin",
+  "compatibilityLevel": "JAVA_8",
+  "mixins": [
+    "hud.InGameHudMixin",
+    "render.EntityRendererMixin",
+    "network.ClientPlayNetworkHandlerMixin",
+    "network.ClientPlayerInteractionManagerMixin"
+  ]
+}

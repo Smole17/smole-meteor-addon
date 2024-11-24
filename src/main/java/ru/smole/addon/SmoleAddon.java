@@ -1,0 +1,43 @@
+package ru.smole.addon;
+
+import meteordevelopment.meteorclient.addons.MeteorAddon;
+import meteordevelopment.meteorclient.systems.modules.Category;
+import meteordevelopment.meteorclient.systems.modules.Modules;
+import net.minecraft.item.Items;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+import ru.smole.addon.feature.*;
+
+public class SmoleAddon extends MeteorAddon {
+
+    public static final Logger LOG = LogManager.getLogger();
+    public static final Category CATEGORY = new Category("Smole", Items.TOTEM_OF_UNDYING.getDefaultStack());
+
+    @Override
+    public void onInitialize() {
+        LOG.info("Initializing Smole Addon");
+
+        Modules.get().add(new RLAutoSell());
+        Modules.get().add(new SuperNuker());
+        Modules.get().add(new BetterMine());
+        Modules.get().add(new NoClip());
+        Modules.get().add(new NoRenderEntityWithTag());
+        Modules.get().add(new VulcanTeleport());
+        Modules.get().add(new OneAura());
+        Modules.get().add(new RightAura());
+        Modules.get().add(new FadeCloudGG());
+        Modules.get().add(new EnchantedMCGG());
+        Modules.get().add(new SmoleInstaMine());
+        Modules.get().add(new EnchantedGensFishing());
+    }
+
+    @Override
+    public void onRegisterCategories() {
+        Modules.registerCategory(CATEGORY);
+    }
+
+    @Override
+    public String getPackage() {
+        return "ru.smole.addon";
+    }
+}
