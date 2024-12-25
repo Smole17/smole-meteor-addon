@@ -12,14 +12,17 @@ import net.minecraft.network.packet.c2s.play.PlayerActionC2SPacket;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
 import ru.smole.addon.SmoleAddon;
+import ru.smole.addon.mixin.hud.BossBarHudAccessor;
 
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.stream.Collectors;
+import java.util.Objects;
 import java.util.stream.Stream;
 
 public class SuperNuker extends Module {
+    
+    public final static String ENCHANTED_MC_BOSS_BAR_BOSS_MESSAGE = "boss";
     
     public SuperNuker() {
         super(SmoleAddon.CATEGORY, "SuperNuker", "Super puper nuker");
@@ -43,6 +46,11 @@ public class SuperNuker extends Module {
         .defaultValue(60)
         .sliderRange(1, 300)
         .build());
+    private final Setting<Boolean> ignoreBossTimeEnchantedMC = sgGeneral.add(new BoolSetting.Builder()
+        .name("ignore-boss-time-enchantedmc")
+        .defaultValue(false)
+        .build()
+    );
     private final Setting<Boolean> randomisedCube = sgGeneral.add(new BoolSetting.Builder()
         .name("randomised-cube")
         .defaultValue(false)
@@ -116,6 +124,15 @@ public class SuperNuker extends Module {
     
     @EventHandler
     public void onTick(TickEvent.Post event) {
+        val bossBarHudAccessor = (BossBarHudAccessor) mc.inGameHud.getBossBarHud();
+        
+        if (ignoreBossTimeEnchantedMC.get() && bossBarHudAccessor.getBossBars()
+            .values()
+            .stream()
+            .filter(Objects::nonNull)
+            .anyMatch(clientBossBar -> clientBossBar.getName().getString().contains(ENCHANTED_MC_BOSS_BAR_BOSS_MESSAGE))
+        ) return;
+        
         if (randomisedCube.get()) tickRandomiseCube();
         else tickDefault();
     }

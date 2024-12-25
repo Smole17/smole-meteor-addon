@@ -4,6 +4,7 @@
   "package": "ru.smole.addon.mixin",
   "compatibilityLevel": "JAVA_8",
   "mixins": [
+    "hud.BossBarHudAccessor",
     "hud.InGameHudMixin",
     "render.EntityRendererMixin",
     "network.ClientPlayNetworkHandlerMixin",
