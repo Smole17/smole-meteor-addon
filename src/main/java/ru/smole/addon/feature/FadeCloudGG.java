@@ -44,7 +44,7 @@ public class FadeCloudGG extends Module {
     private boolean timerTicking;
 
     public FadeCloudGG() {
-        super(SmoleAddon.CATEGORY, "FadeCloudGG", "Saying gg after somebody buying");
+        super(SmoleAddon.CATEGORY, "FadeCloud-GG", "Saying gg after somebody buying");
     }
 
     @Override
@@ -59,7 +59,7 @@ public class FadeCloudGG extends Module {
 
     @EventHandler
     public void onChat(ReceiveMessageEvent event) {
-        val text = event.getMessage().getString();
+        val text = event.getMessage().getString().trim();
 
         if (PURCHASE.matcher(text).matches()) {
             pastPurchase = text;

@@ -44,7 +44,7 @@ public class EnchantedMCGG extends Module {
     private boolean timerTicking;
 
     public EnchantedMCGG() {
-        super(SmoleAddon.CATEGORY, "EnchantedMCGG", "Saying gg after somebody buying");
+        super(SmoleAddon.CATEGORY, "EnchantedMC-GG", "Saying gg after somebody buying");
     }
 
     @Override
@@ -59,7 +59,7 @@ public class EnchantedMCGG extends Module {
 
     @EventHandler
     public void onChat(ReceiveMessageEvent event) {
-        val text = event.getMessage().getString();
+        val text = event.getMessage().getString().trim();
 
         if (text.endsWith(PURCHASE)) {
             pastPurchase = text;

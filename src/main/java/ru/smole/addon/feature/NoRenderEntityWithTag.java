@@ -33,9 +33,7 @@ public class NoRenderEntityWithTag extends Module {
     }
 
     public boolean noEntity(Entity entity) {
-        val textTag = Text.of(nameTag.get());
-
-        return isActive() && entities.get().contains(entity.getType()) &&
-                entity.hasCustomName() && entity.getCustomName().withoutStyle().stream().anyMatch(text -> text.contains(textTag));
+        return isActive() && entities.get().contains(entity.getType())
+            && entity.getCustomName().getString().contains(nameTag.get());
     }
 }

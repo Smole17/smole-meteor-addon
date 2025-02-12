@@ -13,6 +13,7 @@ import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
 import ru.smole.addon.SmoleAddon;
 import ru.smole.addon.mixin.hud.BossBarHudAccessor;
+import ru.smole.addon.util.TextUtil;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -22,7 +23,7 @@ import java.util.stream.Stream;
 
 public class SuperNuker extends Module {
     
-    public final static String ENCHANTED_MC_BOSS_BAR_BOSS_MESSAGE = "boss";
+    public final static String ENCHANTED_MC_BOSS_BAR_BOSS_MESSAGE = "ʙᴏꜱꜱ ❤";
     
     public SuperNuker() {
         super(SmoleAddon.CATEGORY, "SuperNuker", "Super puper nuker");
@@ -130,7 +131,7 @@ public class SuperNuker extends Module {
             .values()
             .stream()
             .filter(Objects::nonNull)
-            .anyMatch(clientBossBar -> clientBossBar.getName().getString().contains(ENCHANTED_MC_BOSS_BAR_BOSS_MESSAGE))
+            .anyMatch(clientBossBar -> TextUtil.uncolored(clientBossBar.getName().getString()).contains(ENCHANTED_MC_BOSS_BAR_BOSS_MESSAGE))
         ) return;
         
         if (randomisedCube.get()) tickRandomiseCube();
