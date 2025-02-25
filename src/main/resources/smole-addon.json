@@ -8,6 +8,7 @@
     "hud.InGameHudMixin",
     "render.EntityRendererMixin",
     "network.ClientPlayNetworkHandlerMixin",
-    "network.ClientPlayerInteractionManagerMixin"
+    "network.ClientPlayerInteractionManagerMixin",
+    "meteor.DefaultSettingsWidgetFactoryMixin"
   ]
 }

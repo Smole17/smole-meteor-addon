@@ -83,11 +83,12 @@ public class OneAura extends Module {
     @EventHandler
     private void onTick(TickEvent.Pre event) {
         if (!mc.player.isAlive() || PlayerUtils.getGameMode() == GameMode.SPECTATOR) return;
-
+        
         primary = TargetUtils.get(this::entityCheck, priority.get());
-
-        if (primary == null || previousPrimary == primary) return;
-
+        if (primary == null) previousPrimary = null;
+        
+        if (primary == previousPrimary) return;
+        
         attack(primary);
         previousPrimary = primary;
     }

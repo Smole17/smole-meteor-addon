@@ -3,7 +3,10 @@ package ru.smole.addon.feature;
 import meteordevelopment.meteorclient.events.game.GameLeftEvent;
 import meteordevelopment.meteorclient.events.game.OpenScreenEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
-import meteordevelopment.meteorclient.settings.*;
+import meteordevelopment.meteorclient.settings.BoolSetting;
+import meteordevelopment.meteorclient.settings.IntSetting;
+import meteordevelopment.meteorclient.settings.Setting;
+import meteordevelopment.meteorclient.settings.SettingGroup;
 import meteordevelopment.meteorclient.systems.modules.Categories;
 import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.meteorclient.utils.Utils;
@@ -11,23 +14,20 @@ import meteordevelopment.meteorclient.utils.player.ChatUtils;
 import meteordevelopment.orbit.EventHandler;
 import net.minecraft.client.gui.screen.DisconnectedScreen;
 import org.apache.commons.lang3.RandomStringUtils;
+import ru.smole.addon.SmoleAddon;
+import ru.smole.addon.setting.StringIntListSetting;
 
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 public class AdvancedSpam extends Module {
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
     
-    private final Setting<List<String>> messages = sgGeneral.add(new StringListSetting.Builder()
+    private final Setting<List<Map.Entry<String, Integer>>> messages = sgGeneral.add(new StringIntListSetting.Builder()
         .name("messages")
         .description("Messages to use for spam.")
-        .defaultValue(List.of("Meteor on Crack!"))
-        .build()
-    );
-    
-    private final Setting<Integer> delay = sgGeneral.add(new IntSetting.Builder()
-        .name("delay")
-        .description("The delay between specified messages in ticks.")
-        .defaultValue(20)
+        .defaultValue(Map.entry("Meteor on Crack!", 20))
         .min(0)
         .sliderMax(200)
         .build()
@@ -44,13 +44,6 @@ public class AdvancedSpam extends Module {
         .name("disable-on-disconnect")
         .description("Disables spam when you are disconnected from a server.")
         .defaultValue(true)
-        .build()
-    );
-    
-    private final Setting<Boolean> random = sgGeneral.add(new BoolSetting.Builder()
-        .name("randomise")
-        .description("Selects a random message from your spam message list.")
-        .defaultValue(false)
         .build()
     );
     
@@ -105,17 +98,20 @@ public class AdvancedSpam extends Module {
         .build()
     );
     
-    private int messageI, timer, splitNum;
-    private String text;
+    private int splitNum;
+    
+    private final Map<String, Integer> timers = new HashMap<>();
     
     public AdvancedSpam() {
-        super(Categories.Misc, "advanced-spam", "Spams specified messages in chat.");
+        super(SmoleAddon.CATEGORY, "advanced-spam", "Spams specified messages in chat with specific period.");
     }
     
     @Override
     public void onActivate() {
-        timer = delay.get();
-        messageI = 0;
+        timers.clear();
+        
+        messages.get().forEach(entry -> timers.put(entry.getKey(), entry.getValue()));
+        
         splitNum = 0;
     }
     
@@ -135,49 +131,46 @@ public class AdvancedSpam extends Module {
     private void onTick(TickEvent.Post event) {
         if (messages.get().isEmpty()) return;
         
-        if (timer <= 0) {
-            if (text == null) {
-                int i;
-                if (random.get()) {
-                    i = Utils.random(0, messages.get().size());
-                } else {
-                    if (messageI >= messages.get().size()) messageI = 0;
-                    i = messageI++;
-                }
+        for (Map.Entry<String, Integer> entry : messages.get()) {
+            String key = entry.getKey();
+            int delay = entry.getValue();
+            int timer = timers.getOrDefault(key, 0);
+            
+            if (timer <= 0) {
+                String text = key;
                 
-                text = messages.get().get(i);
                 if (bypass.get()) {
                     String bypass = RandomStringUtils.randomAlphabetic(length.get());
                     if (!uppercase.get()) bypass = bypass.toLowerCase();
                     
                     text += " " + bypass;
                 }
-            }
-            
-            if (autoSplitMessages.get() && text.length() > splitLength.get()) {
-                // the number of individual messages the whole text needs to be broken into
-                double length = text.length();
-                int splits = (int) Math.ceil(length / splitLength.get());
                 
-                // determine which chunk we need to send
-                int start = splitNum * splitLength.get();
-                int end = Math.min(start + splitLength.get(), text.length());
-                ChatUtils.sendPlayerMsg(text.substring(start, end));
-                
-                splitNum = ++splitNum % splits;
-                timer = autoSplitDelay.get();
-                if (splitNum == 0) { // equals zero when all chunks are sent
-                    timer = delay.get();
-                    text = null;
+                if (autoSplitMessages.get() && text.length() > splitLength.get()) {
+                    // the number of individual messages the whole text needs to be broken into
+                    double length = text.length();
+                    int splits = (int) Math.ceil(length / splitLength.get());
+                    
+                    // determine which chunk we need to send
+                    int start = splitNum * splitLength.get();
+                    int end = Math.min(start + splitLength.get(), text.length());
+                    ChatUtils.sendPlayerMsg(text.substring(start, end));
+                    
+                    splitNum = ++splitNum % splits;
+                    timer = autoSplitDelay.get();
+                    if (splitNum == 0) { // equals zero when all chunks are sent
+                        timer = delay;
+                    }
+                } else {
+                    if (text.length() > 256) text = text.substring(0, 256); // prevent kick
+                    ChatUtils.sendPlayerMsg(text);
+                    timer = delay;
                 }
+                
+                timers.put(key, timer);
             } else {
-                if (text.length() > 256) text = text.substring(0, 256); // prevent kick
-                ChatUtils.sendPlayerMsg(text);
-                timer = delay.get();
-                text = null;
+                timers.put(key, --timer);
             }
-        } else {
-            timer--;
         }
     }
 }

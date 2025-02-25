@@ -3,9 +3,9 @@
   "id": "smole-meteor-addon",
   "version": "${version}",
   "name": "Smole Addon",
-  "description": ":)",
+  "description": "shhhhhhhhhh :)",
   "authors": [
-    "NeSmole"
+    "Smole17"
   ],
   "environment": "client",
   "entrypoints": {
