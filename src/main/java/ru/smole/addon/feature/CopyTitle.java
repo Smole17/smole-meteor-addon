@@ -1,0 +1,18 @@
+package ru.smole.addon.feature;
+
+import meteordevelopment.meteorclient.systems.modules.Module;
+import meteordevelopment.orbit.EventHandler;
+import ru.smole.addon.SmoleAddon;
+import ru.smole.addon.event.inventory.InventoryOpenEvent;
+
+public class CopyTitle extends Module {
+
+    public CopyTitle() {
+        super(SmoleAddon.CATEGORY, "CopyTitle", "Copy opened gui titles");
+    }
+
+    @EventHandler
+    private void onOpenInventory(InventoryOpenEvent event) {
+        mc.keyboard.setClipboard(event.getTitle().getString());
+    }
+}

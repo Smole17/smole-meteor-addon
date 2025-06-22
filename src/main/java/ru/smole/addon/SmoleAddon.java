@@ -28,10 +28,11 @@ public class SmoleAddon extends MeteorAddon {
         Modules.get().add(new RightAura());
         Modules.get().add(new FadeCloudGG());
         Modules.get().add(new EnchantedMCGG());
-        Modules.get().add(new EssenceMCThings());
+        Modules.get().add(new EssenceMCGG());
         Modules.get().add(new SmoleInstaMine());
         Modules.get().add(new EnchantedGensFishing());
         Modules.get().add(new AdvancedSpam());
+        Modules.get().add(new CopyTitle());
     }
 
     @Override
