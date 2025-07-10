@@ -124,7 +124,7 @@ public class StringIntListSetting extends Setting<List<Map.Entry<String, Integer
             textBox.actionOnUnfocused = () -> setting.set(data);
 
             WIntEdit intBox = table.add(theme.intEdit(value, setting.min, setting.max, setting.sliderMin, setting.sliderMax, setting.noSlider)).expandX().widget();
-            intBox.action = () -> data.set(finalI, Map.entry(key, intBox.get()));
+            intBox.action = () -> data.set(finalI, Map.entry(textBox.get(), intBox.get()));
             intBox.actionOnRelease = () -> setting.set(data);
 
             WMinus delete = table.add(theme.minus()).widget();

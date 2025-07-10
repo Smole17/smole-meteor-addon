@@ -59,7 +59,7 @@ public class OneAura extends Module {
             .build()
     );
 
-    private final Setting<Boolean> ignoreWithoutCustomName = sgAnimation.add(new BoolSetting.Builder()
+    private final Setting<Boolean> ignoreWithoutCustomName = sgTargeting.add(new BoolSetting.Builder()
             .name("ignore-without-custom-name")
             .description("Ignore entities without custom name.")
             .build()
@@ -70,8 +70,6 @@ public class OneAura extends Module {
             .description("Swing hand.")
             .build()
     );
-    
-
 
     public OneAura() {
         super(SmoleAddon.CATEGORY, "OneAura", "KillAura but killing only one and only once");

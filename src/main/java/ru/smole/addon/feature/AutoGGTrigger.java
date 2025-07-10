@@ -6,18 +6,15 @@ import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.settings.IntSetting;
 import meteordevelopment.meteorclient.settings.Setting;
 import meteordevelopment.meteorclient.settings.SettingGroup;
+import meteordevelopment.meteorclient.settings.StringSetting;
 import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.meteorclient.utils.player.ChatUtils;
 import meteordevelopment.orbit.EventHandler;
 import ru.smole.addon.SmoleAddon;
 
 import java.util.concurrent.ThreadLocalRandom;
-import java.util.regex.Pattern;
 
-public class FadeCloudGG extends Module {
-
-    private final static String GG_CHAT = "Show some love by typing 'gg' in chat!";
-    private final static Pattern PURCHASE = Pattern.compile("\\[FadeCloud] \\w+ has made a purchase on our store!");
+public class AutoGGTrigger extends Module {
 
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
 
@@ -32,19 +29,41 @@ public class FadeCloudGG extends Module {
 
     private final Setting<Integer> random = sgGeneral.add(new IntSetting.Builder()
             .name("randomise")
-            .description("Add random delay")
+            .description("Add random delay.")
             .defaultValue(30)
             .min(0)
             .sliderMax(200)
             .build()
     );
 
+    private final Setting<String> verifyTriggerMessage = sgGeneral.add(new StringSetting.Builder()
+            .name("verify-trigger-message")
+            .description("Message to verify gg context.")
+            .defaultValue("\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329 GG WAVE ACTIVATED!")
+            .build()
+    );
+
+    private final Setting<String> ggTriggerMessage = sgGeneral.add(new StringSetting.Builder()
+            .name("GG-trigger-message")
+            .description("Message to define gg trigger.")
+            .defaultValue("\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329 Congratulate them with 'gg'!")
+            .build()
+    );
+
+    private final Setting<String> ggMessage = sgGeneral.add(new StringSetting.Builder()
+            .name("GG-message")
+            .description("Message when it gets triggered.")
+            .defaultValue("gg")
+            .build()
+    );
+
+
     private String pastPurchase = "";
     private int timer;
     private boolean timerTicking;
 
-    public FadeCloudGG() {
-        super(SmoleAddon.CATEGORY, "FadeCloud-GG", "Saying gg after somebody buying");
+    public AutoGGTrigger() {
+        super(SmoleAddon.CATEGORY, "Auto-GG-Trigger", "Saying gg after in gg waves.");
     }
 
     @Override
@@ -61,12 +80,12 @@ public class FadeCloudGG extends Module {
     public void onChat(ReceiveMessageEvent event) {
         val text = event.getMessage().getString().trim();
 
-        if (PURCHASE.matcher(text).matches()) {
+        if (text.endsWith(verifyTriggerMessage.get())) {
             pastPurchase = text;
             return;
         }
 
-        if (!PURCHASE.matcher(pastPurchase).matches() || !GG_CHAT.equals(text)) return;
+        if (!pastPurchase.endsWith(verifyTriggerMessage.get()) || !text.endsWith(ggTriggerMessage.get())) return;
 
         timer = delay.get() + ThreadLocalRandom.current().nextInt(random.get());
         timerTicking = true;
@@ -78,6 +97,6 @@ public class FadeCloudGG extends Module {
         timerTicking = false;
         pastPurchase = "";
 
-        ChatUtils.sendPlayerMsg("gg");
+        ChatUtils.sendPlayerMsg(ggMessage.get());
     }
 }
