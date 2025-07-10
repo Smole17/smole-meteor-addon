@@ -140,7 +140,7 @@ public abstract class ClientPlayerInteractionManagerMixin {
     private Set<BlockPos> getReachBlocks() {
         val blockPos = new HashSet<BlockPos>();
         val reach = this.client.player.getAttributeBaseValue(EntityAttributes.BLOCK_INTERACTION_RANGE);
-        val tickDelta = this.client.getRenderTickCounter().getTickDelta(true);
+        val tickDelta = this.client.getRenderTickCounter().getTickProgress(true);
         var cameraPos = this.client.cameraEntity.getCameraPosVec(tickDelta);
         val rotation = client.player.getRotationVec(tickDelta);
         val reachPos = cameraPos.add(rotation.x * reach, rotation.y * reach, rotation.z * reach);

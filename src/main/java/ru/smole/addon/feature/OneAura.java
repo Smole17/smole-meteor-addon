@@ -58,6 +58,12 @@ public class OneAura extends Module {
             .sliderMax(6)
             .build()
     );
+
+    private final Setting<Boolean> ignoreWithoutCustomName = sgAnimation.add(new BoolSetting.Builder()
+            .name("ignore-without-custom-name")
+            .description("Ignore entities without custom name.")
+            .build()
+    );
     
     private final Setting<Boolean> swingHand = sgAnimation.add(new BoolSetting.Builder()
             .name("swing-hand")
@@ -105,7 +111,7 @@ public class OneAura extends Module {
 
     private boolean entityCheck(Entity entity) {
         if (entity.equals(mc.player) || entity.equals(mc.cameraEntity)) return false;
-        if ((entity instanceof LivingEntity livingEntity && livingEntity.isDead()) || !entity.isAlive()) return false;
+        if ((ignoreWithoutCustomName.get() && !entity.hasCustomName()) || (entity instanceof LivingEntity livingEntity && livingEntity.isDead()) || !entity.isAlive()) return false;
 
         Box hitbox = entity.getBoundingBox();
         if (!PlayerUtils.isWithin(

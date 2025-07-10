@@ -20,7 +20,10 @@ import net.minecraft.nbt.NbtElement;
 import net.minecraft.nbt.NbtList;
 import net.minecraft.nbt.NbtString;
 
-import java.util.*;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
 import java.util.function.Consumer;
 
 public class StringIntListSetting extends Setting<List<Map.Entry<String, Integer>>> {
@@ -86,9 +89,9 @@ public class StringIntListSetting extends Setting<List<Map.Entry<String, Integer
     public List<Map.Entry<String, Integer>> load(NbtCompound tag) {
         get().clear();
 
-        NbtList valueTag = tag.getList("value", 8);
+        NbtList valueTag = tag.getListOrEmpty("value");
         for (NbtElement tagI : valueTag) {
-            String[] data = tagI.asString().split("§");
+            String[] data = tagI.asString().get().split("§");
             String key = data[0];
             int value = Integer.parseInt(data[1]);
             

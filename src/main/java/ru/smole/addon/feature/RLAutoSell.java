@@ -1,15 +1,11 @@
 package ru.smole.addon.feature;
 
-import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import lombok.val;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.settings.*;
 import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.meteorclient.utils.player.ChatUtils;
-import meteordevelopment.meteorclient.utils.player.InvUtils;
 import meteordevelopment.orbit.EventHandler;
-import net.minecraft.item.ItemStack;
-import net.minecraft.network.packet.c2s.play.ClickSlotC2SPacket;
 import net.minecraft.network.packet.c2s.play.CloseHandledScreenC2SPacket;
 import net.minecraft.screen.slot.SlotActionType;
 import ru.smole.addon.SmoleAddon;
@@ -118,10 +114,6 @@ public class RLAutoSell extends Module {
     }
 
     private void click(int syncId, int slot) {
-        mc.getNetworkHandler().sendPacket(new ClickSlotC2SPacket(
-                syncId, 0, slot, 0,
-                SlotActionType.PICKUP, ItemStack.EMPTY,
-                new Int2ObjectOpenHashMap<>()
-        ));
+        mc.interactionManager.clickSlot(syncId, slot, 0, SlotActionType.PICKUP, mc.player);
     }
 }
