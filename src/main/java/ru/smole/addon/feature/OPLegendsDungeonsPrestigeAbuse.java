@@ -13,12 +13,14 @@ import ru.smole.addon.SmoleAddon;
 import ru.smole.addon.event.inventory.InventoryOpenEvent;
 import ru.smole.addon.util.TextUtil;
 
+import java.util.regex.Pattern;
+
 public class OPLegendsDungeonsPrestigeAbuse extends Module {
 
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
 
-    public final Setting<String> prestigeTitle = sgGeneral.add(new StringSetting.Builder()
-            .name("prestige-title")
+    public final Setting<String> rebirthTitle = sgGeneral.add(new StringSetting.Builder()
+            .name("rebirth-title")
             .defaultValue("\uF3B6\uF3B7\uF768\uF3B0\uF3B1\uF3B3\uEA9E\uEAD8\uE8EE\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uF6F1\uF3B0\uF6F0\uF3B0\uE490\uF3B0\uE4CA\uF3B0\uF3B0\uEA9E\uEAD8\uEB37\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329REBIRTH\uF3B3\uF3B7\uEAD8\uEB37\uE329\uE329\uE329\uE329\uE329\uE329\uE329")
             .build()
     );
@@ -34,7 +36,7 @@ public class OPLegendsDungeonsPrestigeAbuse extends Module {
 
     public final Setting<String> triggerMessage = sgGeneral.add(new StringSetting.Builder()
             .name("trigger-message")
-            .defaultValue("EGGSPLOSION! (Eggsplosion)")
+            .defaultValue("EGGSPLOSION! \\(Eggsplosion\\)")
             .build()
     );
 
@@ -53,7 +55,7 @@ public class OPLegendsDungeonsPrestigeAbuse extends Module {
     );
 
     public final Setting<Boolean> isCallClick = sgGeneral.add(new BoolSetting.Builder()
-            .name("call-click")
+            .name("call-rebirth-inventory-click")
             .description("Click for you")
             .defaultValue(true)
             .build()
@@ -80,9 +82,9 @@ public class OPLegendsDungeonsPrestigeAbuse extends Module {
 
     @EventHandler
     public void onTick(TickEvent.Post event) {
-        if (ticksLeft <= 0) return;
+        if (ticksLeft < 0 || ticksLeft-- > 0) return;
 
-        ticksLeft--;
+        ticksLeft = -1;
         ChatUtils.sendPlayerMsg(command.get());
     }
 
@@ -92,7 +94,7 @@ public class OPLegendsDungeonsPrestigeAbuse extends Module {
 
         val title = TextUtil.uncolored(event.getTitle().getString());
 
-        if (!title.contains(prestigeTitle.get())) return;
+        if (!title.contains(rebirthTitle.get())) return;
 
         event.setHidden(isHidden.get());
 
@@ -105,7 +107,7 @@ public class OPLegendsDungeonsPrestigeAbuse extends Module {
     public void onChat(ReceiveMessageEvent event) {
         val text = event.getMessage().getString().trim();
 
-        if (!text.endsWith(triggerMessage.get())) return;
+        if (!Pattern.compile(triggerMessage.get()).matcher(text).matches()) return;
 
         ticksLeft = delay.get();
     }
