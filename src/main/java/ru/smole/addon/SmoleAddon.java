@@ -20,9 +20,7 @@ public class SmoleAddon extends MeteorAddon {
         Modules.get().add(new RLAutoSell());
         Modules.get().add(new SuperNuker());
         Modules.get().add(new BetterMine());
-        Modules.get().add(new NoClip());
         Modules.get().add(new NoRenderEntityWithTag());
-        Modules.get().add(new VulcanTeleport());
         Modules.get().add(new OneAura());
         Modules.get().add(new RightNuker());
         Modules.get().add(new RightAura());
@@ -31,6 +29,8 @@ public class SmoleAddon extends MeteorAddon {
         Modules.get().add(new EnchantedGensFishing());
         Modules.get().add(new AdvancedSpam());
         Modules.get().add(new CopyTitle());
+        Modules.get().add(new AutoInventoryClick());
+        Modules.get().add(new OPLegendsDungeonsPrestigeAbuse());
     }
 
     @Override

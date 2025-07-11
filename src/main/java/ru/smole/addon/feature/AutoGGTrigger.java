@@ -59,7 +59,7 @@ public class AutoGGTrigger extends Module {
 
 
     private String pastPurchase = "";
-    private int timer;
+    private int ticksLeft;
     private boolean timerTicking;
 
     public AutoGGTrigger() {
@@ -68,7 +68,7 @@ public class AutoGGTrigger extends Module {
 
     @Override
     public void onActivate() {
-        timer = delay.get();
+        ticksLeft = delay.get();
     }
 
     @EventHandler
@@ -87,12 +87,12 @@ public class AutoGGTrigger extends Module {
 
         if (!pastPurchase.endsWith(verifyTriggerMessage.get()) || !text.endsWith(ggTriggerMessage.get())) return;
 
-        timer = delay.get() + ThreadLocalRandom.current().nextInt(random.get());
+        ticksLeft = delay.get() + ThreadLocalRandom.current().nextInt(random.get());
         timerTicking = true;
     }
 
     private void onTick() {
-        if (!timerTicking || timer-- > 0) return;
+        if (!timerTicking || ticksLeft-- > 0) return;
 
         timerTicking = false;
         pastPurchase = "";
