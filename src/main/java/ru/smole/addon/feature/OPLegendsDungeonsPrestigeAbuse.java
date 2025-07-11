@@ -50,7 +50,7 @@ public class OPLegendsDungeonsPrestigeAbuse extends Module {
             .name("delay")
             .min(0)
             .sliderMax(60)
-            .defaultValue(50)
+            .defaultValue(30)
             .build()
     );
 
