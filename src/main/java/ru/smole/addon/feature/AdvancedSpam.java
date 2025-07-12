@@ -7,9 +7,7 @@ import meteordevelopment.meteorclient.settings.BoolSetting;
 import meteordevelopment.meteorclient.settings.IntSetting;
 import meteordevelopment.meteorclient.settings.Setting;
 import meteordevelopment.meteorclient.settings.SettingGroup;
-import meteordevelopment.meteorclient.systems.modules.Categories;
 import meteordevelopment.meteorclient.systems.modules.Module;
-import meteordevelopment.meteorclient.utils.Utils;
 import meteordevelopment.meteorclient.utils.player.ChatUtils;
 import meteordevelopment.orbit.EventHandler;
 import net.minecraft.client.gui.screen.DisconnectedScreen;
@@ -33,6 +31,13 @@ public class AdvancedSpam extends Module {
         .build()
     );
     
+    private final Setting<Boolean> isCycled = sgGeneral.add(new BoolSetting.Builder()
+        .name("cycled")
+        .description("Cycled messages.")
+        .defaultValue(false)
+        .build()
+    );
+
     private final Setting<Boolean> disableOnLeave = sgGeneral.add(new BoolSetting.Builder()
         .name("disable-on-leave")
         .description("Disables spam when you leave a server.")
@@ -99,7 +104,8 @@ public class AdvancedSpam extends Module {
     );
     
     private int splitNum;
-    
+    private int cycledIndex; // Index for cycled mode
+
     private final Map<String, Integer> timers = new HashMap<>();
     
     public AdvancedSpam() {
@@ -109,10 +115,9 @@ public class AdvancedSpam extends Module {
     @Override
     public void onActivate() {
         timers.clear();
-        
         messages.get().forEach(entry -> timers.put(entry.getKey(), entry.getValue()));
-        
         splitNum = 0;
+        cycledIndex = 0; // Reset cycled index
     }
     
     @EventHandler
@@ -130,32 +135,77 @@ public class AdvancedSpam extends Module {
     @EventHandler
     private void onTick(TickEvent.Post event) {
         if (messages.get().isEmpty()) return;
-        
+
+        if (isCycled.get()) tickCycle();
+        else tickDefault();
+    }
+
+    private void tickCycle() {
+        List<Map.Entry<String, Integer>> msgList = messages.get();
+        if (msgList.isEmpty()) return;
+        if (cycledIndex >= msgList.size()) cycledIndex = 0;
+        Map.Entry<String, Integer> entry = msgList.get(cycledIndex);
+        String key = entry.getKey();
+        int delay = entry.getValue();
+        int timer = timers.getOrDefault(key, 0);
+
+        if (timer <= 0) {
+            String text = key;
+            if (bypass.get()) {
+                String bypass = RandomStringUtils.randomAlphabetic(length.get());
+                if (!uppercase.get()) bypass = bypass.toLowerCase();
+                text += " " + bypass;
+            }
+            if (autoSplitMessages.get() && text.length() > splitLength.get()) {
+                double length = text.length();
+                int splits = (int) Math.ceil(length / splitLength.get());
+                int start = splitNum * splitLength.get();
+                int end = Math.min(start + splitLength.get(), text.length());
+                ChatUtils.sendPlayerMsg(text.substring(start, end));
+                splitNum = ++splitNum % splits;
+                timer = autoSplitDelay.get();
+                if (splitNum == 0) {
+                    timer = delay;
+                    cycledIndex = (cycledIndex + 1) % msgList.size();
+                }
+            } else {
+                if (text.length() > 256) text = text.substring(0, 256);
+                ChatUtils.sendPlayerMsg(text);
+                timer = delay;
+                cycledIndex = (cycledIndex + 1) % msgList.size();
+            }
+            timers.put(key, timer);
+        } else {
+            timers.put(key, --timer);
+        }
+    }
+
+    private void tickDefault() {
         for (Map.Entry<String, Integer> entry : messages.get()) {
             String key = entry.getKey();
             int delay = entry.getValue();
             int timer = timers.getOrDefault(key, 0);
-            
+
             if (timer <= 0) {
                 String text = key;
-                
+
                 if (bypass.get()) {
                     String bypass = RandomStringUtils.randomAlphabetic(length.get());
                     if (!uppercase.get()) bypass = bypass.toLowerCase();
-                    
+
                     text += " " + bypass;
                 }
-                
+
                 if (autoSplitMessages.get() && text.length() > splitLength.get()) {
                     // the number of individual messages the whole text needs to be broken into
                     double length = text.length();
                     int splits = (int) Math.ceil(length / splitLength.get());
-                    
+
                     // determine which chunk we need to send
                     int start = splitNum * splitLength.get();
                     int end = Math.min(start + splitLength.get(), text.length());
                     ChatUtils.sendPlayerMsg(text.substring(start, end));
-                    
+
                     splitNum = ++splitNum % splits;
                     timer = autoSplitDelay.get();
                     if (splitNum == 0) { // equals zero when all chunks are sent
@@ -166,7 +216,7 @@ public class AdvancedSpam extends Module {
                     ChatUtils.sendPlayerMsg(text);
                     timer = delay;
                 }
-                
+
                 timers.put(key, timer);
             } else {
                 timers.put(key, --timer);
