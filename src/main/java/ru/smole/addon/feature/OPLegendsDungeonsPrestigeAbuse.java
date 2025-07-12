@@ -50,7 +50,7 @@ public class OPLegendsDungeonsPrestigeAbuse extends Module {
             .name("delay")
             .min(0)
             .sliderMax(60)
-            .defaultValue(30)
+            .defaultValue(27)
             .build()
     );
 
@@ -107,8 +107,12 @@ public class OPLegendsDungeonsPrestigeAbuse extends Module {
     public void onChat(ReceiveMessageEvent event) {
         val text = event.getMessage().getString().trim();
 
-        if (!Pattern.compile(triggerMessage.get()).matcher(text).matches()) return;
+        try {
+            if (!Pattern.compile(triggerMessage.get()).matcher(text).matches()) return;
 
-        ticksLeft = delay.get();
+            ticksLeft = delay.get();
+        } catch (Exception e) {
+            e.printStackTrace();
+        }
     }
 }
