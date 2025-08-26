@@ -167,7 +167,8 @@ public class CubeCloudNuker extends Module {
             .visible(enableRenderTargets::get).build());
 
     public CubeCloudNuker() {
-        super(SmoleAddon.CATEGORY, "cubecloud-nuker", "Break each block state once with Nuker settings.");
+        super(SmoleAddon.CATEGORY, "CubeCloud-nuker",
+                "Break each block state once with Nuker settings.");
     }
 
     // State tracking
