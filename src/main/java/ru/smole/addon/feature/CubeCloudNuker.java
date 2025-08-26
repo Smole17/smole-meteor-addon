@@ -33,6 +33,7 @@ import meteordevelopment.meteorclient.utils.world.BlockUtils;
 import meteordevelopment.orbit.EventHandler;
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockState;
+import net.minecraft.block.Blocks;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.EntityType;
 import net.minecraft.network.packet.c2s.play.PlayerActionC2SPacket;
@@ -60,10 +61,10 @@ public class CubeCloudNuker extends Module {
             .defaultValue(Shape.Sphere).build());
     private final Setting<Mode> mode = sgGeneral.add(new EnumSetting.Builder<Mode>()
             .name("mode").description("Special mining mode.")
-            .defaultValue(Mode.All).build());
+            .defaultValue(Mode.Flatten).build());
     private final Setting<Double> range = sgGeneral.add(new DoubleSetting.Builder()
             .name("range").description("Range for sphere/uniform cube.")
-            .defaultValue(4.0).min(0).sliderMax(6)
+            .defaultValue(5.0).min(0).sliderMax(6)
             .visible(() -> shape.get() != Shape.Cube).build());
 
     // Directional cube ranges
@@ -89,13 +90,13 @@ public class CubeCloudNuker extends Module {
     // Other general settings
     private final Setting<Double> wallsRange = sgGeneral.add(new DoubleSetting.Builder()
             .name("walls-range").description("Max range through walls.")
-            .defaultValue(4.0).min(0).sliderMax(6).build());
+            .defaultValue(5.0).min(0).sliderMax(6).build());
     private final Setting<Integer> delay = sgGeneral.add(new IntSetting.Builder()
             .name("delay").description("Delay (ticks) between batches.")
             .defaultValue(0).min(0).build());
     private final Setting<Integer> maxBlocksPerTick = sgGeneral.add(new IntSetting.Builder()
             .name("max-blocks-per-tick").description("Max new blocks per tick.")
-            .defaultValue(3).min(1).build());
+            .defaultValue(2).min(1).build());
     private final Setting<SortMode> sortMode = sgGeneral.add(new EnumSetting.Builder<SortMode>()
             .name("sort-mode").description("Candidate ordering.")
             .defaultValue(SortMode.Closest).build());
@@ -107,13 +108,13 @@ public class CubeCloudNuker extends Module {
             .defaultValue(false).build());
     private final Setting<Boolean> packetMine = sgGeneral.add(new BoolSetting.Builder()
             .name("packet-mine").description("Send start & stop packets.")
-            .defaultValue(false).build());
+            .defaultValue(true).build());
     private final Setting<Boolean> rotate = sgGeneral.add(new BoolSetting.Builder()
             .name("rotate").description("Rotate to first block.")
-            .defaultValue(true).build());
+            .defaultValue(false).build());
     private final Setting<Boolean> swing = sgGeneral.add(new BoolSetting.Builder()
             .name("swing").description("Swing hand.")
-            .defaultValue(true).build());
+            .defaultValue(false).build());
 
     // Whitelist / Blacklist
     private final Setting<Boolean> clearOnLimit = sgWhitelist.add(new BoolSetting.Builder()
@@ -127,19 +128,20 @@ public class CubeCloudNuker extends Module {
             .defaultValue(2048).min(1).sliderRange(128, 8192).build());
     private final Setting<ListMode> listMode = sgWhitelist.add(new EnumSetting.Builder<ListMode>()
             .name("list-mode").description("Whitelist or blacklist.")
-            .defaultValue(ListMode.Blacklist).build());
+            .defaultValue(ListMode.Whitelist).build());
     private final Setting<List<Block>> blacklist = sgWhitelist.add(new BlockListSetting.Builder()
             .name("blacklist").description("Blocks to skip.")
             .visible(() -> listMode.get() == ListMode.Blacklist).build());
     private final Setting<List<Block>> whitelist = sgWhitelist.add(new BlockListSetting.Builder()
             .name("whitelist").description("Blocks to include.")
+            .defaultValue(Blocks.BARRIER)
             .visible(() -> listMode.get() == ListMode.Whitelist).build());
     private final Setting<Keybind> selectBlockBind = sgWhitelist.add(new KeybindSetting.Builder()
             .name("select-block-bind").description("Toggle targeted block in list.")
             .defaultValue(Keybind.none()).build());
     private final Setting<Boolean> ignoreHardness = sgWhitelist.add(new BoolSetting.Builder()
             .name("ignore-hardness").description("Ignore hardness checks.")
-            .defaultValue(false).build());
+            .defaultValue(true).build());
 
     // Render settings
     private final Setting<Boolean> enableRenderBounding = sgRender.add(new BoolSetting.Builder()
