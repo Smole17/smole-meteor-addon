@@ -6,7 +6,20 @@ import meteordevelopment.meteorclient.systems.modules.Modules;
 import net.minecraft.item.Items;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
-import ru.smole.addon.feature.*;
+import ru.smole.addon.feature.AdvancedSpam;
+import ru.smole.addon.feature.AutoGGTrigger;
+import ru.smole.addon.feature.AutoInventoryClick;
+import ru.smole.addon.feature.BetterMine;
+import ru.smole.addon.feature.CopyTitle;
+import ru.smole.addon.feature.CubeCloudNuker;
+import ru.smole.addon.feature.EnchantedGensFishing;
+import ru.smole.addon.feature.NoRenderEntityWithTag;
+import ru.smole.addon.feature.OPLegendsDungeonsPrestigeAbuse;
+import ru.smole.addon.feature.OneAura;
+import ru.smole.addon.feature.RLAutoSell;
+import ru.smole.addon.feature.RightAura;
+import ru.smole.addon.feature.SmoleInstaMine;
+import ru.smole.addon.feature.SuperNuker;
 
 public class SmoleAddon extends MeteorAddon {
 
@@ -22,7 +35,7 @@ public class SmoleAddon extends MeteorAddon {
         Modules.get().add(new BetterMine());
         Modules.get().add(new NoRenderEntityWithTag());
         Modules.get().add(new OneAura());
-        Modules.get().add(new RightNuker());
+        Modules.get().add(new CubeCloudNuker());
         Modules.get().add(new RightAura());
         Modules.get().add(new AutoGGTrigger());
         Modules.get().add(new SmoleInstaMine());
