@@ -2,11 +2,11 @@ package ru.smole.addon.feature;
 
 import it.unimi.dsi.fastutil.objects.ObjectOpenHashSet;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Set;
+import java.util.regex.Pattern;
 import meteordevelopment.meteorclient.events.render.Render3DEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.renderer.ShapeMode;
@@ -34,8 +34,9 @@ import meteordevelopment.orbit.EventHandler;
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
-import net.minecraft.entity.Entity;
 import net.minecraft.entity.EntityType;
+import net.minecraft.entity.decoration.DisplayEntity.TextDisplayEntity;
+import net.minecraft.entity.decoration.DisplayEntity.TextDisplayEntity.Data;
 import net.minecraft.network.packet.c2s.play.PlayerActionC2SPacket;
 import net.minecraft.network.packet.c2s.play.PlayerActionC2SPacket.Action;
 import net.minecraft.util.Hand;
@@ -49,6 +50,9 @@ import net.minecraft.world.RaycastContext;
 import ru.smole.addon.SmoleAddon;
 
 public class CubeCloudNuker extends Module {
+
+    public static final Pattern BLOCK_HEALTH_PATTEN = Pattern
+            .compile("\\[LV\\.\\d+](?:\\n\\[.+])?\\n.+❤");
 
     // Groups
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
@@ -240,7 +244,7 @@ public class CubeCloudNuker extends Module {
             return;
         }
 
-        List<BlockPos> pastBlocks = cleanupAttempted();
+        cleanupAttempted();
         if (timer > 0) {
             timer--;
             return;
@@ -255,10 +259,6 @@ public class CubeCloudNuker extends Module {
             return;
         } else {
             noBlockTimer = 0;
-        }
-
-        if (!pastBlocks.isEmpty()) {
-            candidates.addAll(pastBlocks);
         }
 
         sortCandidates(candidates);
@@ -296,21 +296,19 @@ public class CubeCloudNuker extends Module {
         }
     }
 
-    private List<BlockPos> cleanupAttempted() {
+    private void cleanupAttempted() {
         if (attempted.isEmpty() || mc.world == null) {
-            return Collections.emptyList();
+            return;
         }
         List<BlockPos> posses = new ArrayList<>();
 
         attempted.entrySet().removeIf(entry -> {
             BlockPos blockPos = entry.getKey();
             BlockState blockState = mc.world.getBlockState(blockPos);
-            boolean isAir = blockState.isAir();
 
-            return isAir;
+            return blockState.isAir();
         });
 
-        return posses;
     }
 
     private void act(BlockPos pos, BlockState state) {
@@ -374,17 +372,28 @@ public class CubeCloudNuker extends Module {
                     }
 
                     if (st.isAir()) {
-                        BlockPos blockPos = pos.toImmutable();
-                        Entity found = TargetUtils.get(
-                                entity -> entity.getType() == EntityType.ITEM_DISPLAY
+                        BlockPos blockPos = pos.add(0, 1, 0).toImmutable();
+                        Vec3d centerPos = blockPos.toCenterPos();
+
+                        TextDisplayEntity found = (TextDisplayEntity) TargetUtils.get(
+                                entity -> entity.getType() == EntityType.TEXT_DISPLAY
                                         && entity.getBlockPos().toCenterPos()
-                                        .equals(blockPos.toCenterPos()),
+                                        .equals(centerPos),
                                 SortPriority.LowestDistance);
 
                         if (found != null) {
-                            list.add(blockPos);
-                        }
+                            Data data = found.getData();
+                            if (data == null) {
+                                continue;
+                            }
 
+                            String text = data.text().getString();
+                            if (!BLOCK_HEALTH_PATTEN.matcher(text).matches()) {
+                                continue;
+                            }
+
+                            list.add(blockPos.add(0, -1, 0));
+                        }
                         continue;
                     }
 
