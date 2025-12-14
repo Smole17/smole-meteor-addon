@@ -12,7 +12,6 @@ import meteordevelopment.meteorclient.settings.IntSetting;
 import meteordevelopment.meteorclient.settings.Setting;
 import meteordevelopment.meteorclient.settings.SettingGroup;
 import meteordevelopment.meteorclient.settings.StringListSetting;
-import meteordevelopment.meteorclient.systems.friends.Friends;
 import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.meteorclient.utils.entity.EntityUtils;
 import meteordevelopment.meteorclient.utils.entity.SortPriority;
@@ -23,10 +22,8 @@ import meteordevelopment.orbit.EventHandler;
 import net.minecraft.component.DataComponentTypes;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.EntityType;
-import net.minecraft.entity.LivingEntity;
 import net.minecraft.entity.decoration.DisplayEntity.ItemDisplayEntity;
 import net.minecraft.entity.decoration.DisplayEntity.ItemDisplayEntity.Data;
-import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.item.ItemStack;
 import net.minecraft.item.PlayerHeadItem;
 import net.minecraft.util.math.Box;
@@ -129,7 +126,7 @@ public class MeleeGiftAura extends Module {
     private boolean wasPathing = false;
 
     public MeleeGiftAura() {
-        super(SmoleAddon.CATEGORY, "MeleeGiftAura", "Clicks gift on MeleeSim around you.");
+        super(SmoleAddon.CATEGORY, "MeleeGiftAura", "Clicks gifts on MeleeSim around you.");
     }
 
     @Override
@@ -167,11 +164,7 @@ public class MeleeGiftAura extends Module {
     }
 
     private boolean entityCheck(Entity entity) {
-        if (entity.equals(mc.player) || entity.equals(mc.getCameraEntity())) {
-            return false;
-        }
-        if ((entity instanceof LivingEntity livingEntity && livingEntity.isDead())
-                || !entity.isAlive()) {
+        if (entity.getType() != EntityType.ITEM_DISPLAY) {
             return false;
         }
 
@@ -183,16 +176,6 @@ public class MeleeGiftAura extends Module {
                 range.get()
         )) {
             return false;
-        }
-
-        if (entity.getType() != EntityType.ITEM_DISPLAY) {
-            return false;
-        }
-        if (entity instanceof PlayerEntity player) {
-            if (player.isCreative()) {
-                return false;
-            }
-            return Friends.get().shouldAttack(player);
         }
 
         if (!(entity instanceof ItemDisplayEntity display)) {
