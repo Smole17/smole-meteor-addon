@@ -1,5 +1,8 @@
 package ru.smole.addon.mixin.network;
 
+import java.util.HashSet;
+import java.util.Set;
+import java.util.concurrent.ThreadLocalRandom;
 import lombok.val;
 import meteordevelopment.meteorclient.systems.modules.Modules;
 import net.minecraft.block.BlockState;
@@ -22,10 +25,6 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import ru.smole.addon.feature.BetterMine;
-
-import java.util.HashSet;
-import java.util.Set;
-import java.util.concurrent.ThreadLocalRandom;
 
 @Mixin(ClientPlayerInteractionManager.class)
 public abstract class ClientPlayerInteractionManagerMixin {
@@ -101,7 +100,8 @@ public abstract class ClientPlayerInteractionManagerMixin {
                         blockState.onBlockBreakStart(this.client.world, pos, this.client.player);
                     }
 
-                    if (bl && blockState.calcBlockBreakingDelta(this.client.player, this.client.player.getWorld(), pos) >= 1.0F) {
+                    if (bl && blockState.calcBlockBreakingDelta(this.client.player,
+                            this.client.player.getEntityWorld(), pos) >= 1.0F) {
                         val betterMine = Modules.get().get(BetterMine.class);
 
 
@@ -141,7 +141,7 @@ public abstract class ClientPlayerInteractionManagerMixin {
         val blockPos = new HashSet<BlockPos>();
         val reach = this.client.player.getAttributeBaseValue(EntityAttributes.BLOCK_INTERACTION_RANGE);
         val tickDelta = this.client.getRenderTickCounter().getTickProgress(true);
-        var cameraPos = this.client.cameraEntity.getCameraPosVec(tickDelta);
+        var cameraPos = this.client.getCameraEntity().getCameraPosVec(tickDelta);
         val rotation = client.player.getRotationVec(tickDelta);
         val reachPos = cameraPos.add(rotation.x * reach, rotation.y * reach, rotation.z * reach);
         val decreasedRotation = rotation.multiply(0.1);

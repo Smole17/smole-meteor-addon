@@ -2,7 +2,6 @@ package ru.smole.addon.mixin.network;
 
 import lombok.val;
 import meteordevelopment.meteorclient.MeteorClient;
-import meteordevelopment.meteorclient.utils.player.ChatUtils;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.screen.ingame.HandledScreens;
 import net.minecraft.client.network.ClientCommonNetworkHandler;
@@ -11,9 +10,8 @@ import net.minecraft.client.network.ClientPlayNetworkHandler;
 import net.minecraft.network.ClientConnection;
 import net.minecraft.network.NetworkThreadUtils;
 import net.minecraft.network.listener.ClientPlayPacketListener;
-import net.minecraft.network.packet.s2c.play.*;
+import net.minecraft.network.packet.s2c.play.OpenScreenS2CPacket;
 import org.spongepowered.asm.mixin.Mixin;
-import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
@@ -35,7 +33,8 @@ public abstract class ClientPlayNetworkHandlerMixin extends ClientCommonNetworkH
 
         if (event.isHidden()) return;
 
-        NetworkThreadUtils.forceMainThread(packet, (ClientPlayPacketListener) this, this.client);
+        NetworkThreadUtils.forceMainThread(packet, (ClientPlayPacketListener) this,
+                this.client.getPacketApplyBatcher());
         HandledScreens.open(packet.getScreenHandlerType(), this.client, packet.getSyncId(), packet.getName());
     }
 }

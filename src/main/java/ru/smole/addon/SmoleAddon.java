@@ -11,8 +11,8 @@ import ru.smole.addon.feature.AutoGGTrigger;
 import ru.smole.addon.feature.AutoInventoryClick;
 import ru.smole.addon.feature.BetterMine;
 import ru.smole.addon.feature.CopyTitle;
-import ru.smole.addon.feature.CubeCloudNuker;
 import ru.smole.addon.feature.EnchantedGensFishing;
+import ru.smole.addon.feature.MeleeGiftAura;
 import ru.smole.addon.feature.NoRenderEntityWithTag;
 import ru.smole.addon.feature.OPLegendsDungeonsPrestigeAbuse;
 import ru.smole.addon.feature.OneAura;
@@ -35,7 +35,6 @@ public class SmoleAddon extends MeteorAddon {
         Modules.get().add(new BetterMine());
         Modules.get().add(new NoRenderEntityWithTag());
         Modules.get().add(new OneAura());
-        Modules.get().add(new CubeCloudNuker());
         Modules.get().add(new RightAura());
         Modules.get().add(new AutoGGTrigger());
         Modules.get().add(new SmoleInstaMine());
@@ -44,6 +43,7 @@ public class SmoleAddon extends MeteorAddon {
         Modules.get().add(new CopyTitle());
         Modules.get().add(new AutoInventoryClick());
         Modules.get().add(new OPLegendsDungeonsPrestigeAbuse());
+        Modules.get().add(new MeleeGiftAura());
     }
 
     @Override

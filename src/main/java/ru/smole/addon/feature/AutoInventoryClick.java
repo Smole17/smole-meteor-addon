@@ -5,8 +5,13 @@ import com.google.common.primitives.Shorts;
 import com.google.common.primitives.SignedBytes;
 import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
+import java.util.List;
 import lombok.val;
-import meteordevelopment.meteorclient.settings.*;
+import meteordevelopment.meteorclient.settings.BoolSetting;
+import meteordevelopment.meteorclient.settings.IntSetting;
+import meteordevelopment.meteorclient.settings.Setting;
+import meteordevelopment.meteorclient.settings.SettingGroup;
+import meteordevelopment.meteorclient.settings.StringSetting;
 import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.orbit.EventHandler;
 import net.minecraft.client.MinecraftClient;
@@ -22,8 +27,6 @@ import net.minecraft.util.collection.DefaultedList;
 import ru.smole.addon.SmoleAddon;
 import ru.smole.addon.event.inventory.InventoryOpenEvent;
 import ru.smole.addon.util.TextUtil;
-
-import java.util.List;
 
 public class AutoInventoryClick extends Module {
 
@@ -65,7 +68,7 @@ public class AutoInventoryClick extends Module {
 
         clickSlot(event.getSyncId(), slot.get(), 0, SlotActionType.PICKUP);
 
-        mc.getNetworkHandler().sendPacket(new CloseHandledScreenC2SPacket(event.getSyncId()));
+        mc.getNetworkHandler().sendPacket(new CloseHandledScreenC2SPacket(event.getSyncId() - 1));
     }
 
     public static void clickSlot(int syncId, int slotId, int button, SlotActionType actionType) {
@@ -79,7 +82,7 @@ public class AutoInventoryClick extends Module {
         }
 
         screenHandler.onSlotClick(slotId, button, actionType, MinecraftClient.getInstance().player);
-        Int2ObjectMap<ItemStackHash> int2ObjectMap = new Int2ObjectOpenHashMap();
+        Int2ObjectMap<ItemStackHash> int2ObjectMap = new Int2ObjectOpenHashMap<>();
 
         ClientPlayNetworkHandler networkHandler = MinecraftClient.getInstance().getNetworkHandler();
         for (int j = 0; j < i; ++j) {
