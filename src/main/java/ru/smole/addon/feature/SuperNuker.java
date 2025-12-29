@@ -5,6 +5,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.stream.Collectors;
+
 import lombok.val;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.settings.BlockListSetting;
@@ -238,9 +239,11 @@ public class SuperNuker extends Module {
                             .contains(blockState.getBlock())) {
                         return false;
                     }
+
                     return listMode.get() != Nuker.ListMode.Blacklist || !blacklist.get()
                             .contains(blockState.getBlock());
                 })
+                .map(BlockPos::mutableCopy)
                 .collect(Collectors.toList());
     }
 

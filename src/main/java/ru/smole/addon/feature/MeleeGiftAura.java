@@ -1,8 +1,10 @@
 package ru.smole.addon.feature;
 
-import com.mojang.authlib.properties.PropertyMap;
 import java.util.ArrayList;
 import java.util.List;
+
+import com.mojang.authlib.properties.PropertyMap;
+
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.pathing.PathManagers;
 import meteordevelopment.meteorclient.settings.BoolSetting;
@@ -189,7 +191,6 @@ public class MeleeGiftAura extends Module {
         }
 
         ItemStack itemStack = data.itemStack();
-
         if (!(itemStack.getItem() instanceof PlayerHeadItem)) {
             return false;
         }
