@@ -4,6 +4,8 @@
   "package": "ru.smole.addon.mixin",
   "compatibilityLevel": "JAVA_8",
   "mixins": [
+    "IMinecraftClientAccessor",
+    "MouseMixin",
     "hud.BossBarHudAccessor",
     "hud.InGameHudMixin",
     "render.EntityRendererMixin",

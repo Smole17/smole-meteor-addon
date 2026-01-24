@@ -33,7 +33,7 @@ import ru.smole.addon.SmoleAddon;
 public class SuperNuker extends Module {
 
     public SuperNuker() {
-        super(SmoleAddon.CATEGORY, "SuperNuker", "Super puper nuker");
+        super(SmoleAddon.CATEGORY, "super-nuker", "Super puper nuker");
     }
 
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
