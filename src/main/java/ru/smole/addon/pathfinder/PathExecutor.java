@@ -232,6 +232,7 @@ public class PathExecutor {
         }
 
         // Jump if target is above us or if we need to cross a gap
+        // ONLY if allowJump is true - otherwise NEVER jump
         if (allowJump) {
             boolean shouldJump = false;
 
@@ -241,12 +242,13 @@ public class PathExecutor {
             }
 
             // Jump if stuck and on ground (might be stuck on a block edge)
-            if (stuckTicks > 5 && mc.player.isOnGround()) {
+            // But only if we're stuck for a while and target requires height change
+            if (stuckTicks > 15 && mc.player.isOnGround() && dy > 0.3) {
                 shouldJump = true;
             }
 
-            // Jump if there's a block in front
-            if (mc.player.horizontalCollision && mc.player.isOnGround()) {
+            // Jump if there's a block in front AND we need to go up
+            if (mc.player.horizontalCollision && mc.player.isOnGround() && dy > 0) {
                 shouldJump = true;
             }
 
@@ -262,6 +264,9 @@ public class PathExecutor {
             }
 
             input.jump = shouldJump;
+        } else {
+            // allowJump is false - NEVER jump, even when stuck
+            input.jump = false;
         }
 
         // Sprint if far enough from target and moving forward

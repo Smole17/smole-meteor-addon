@@ -17,19 +17,14 @@ import meteordevelopment.meteorclient.settings.IntSetting;
 import meteordevelopment.meteorclient.settings.Setting;
 import meteordevelopment.meteorclient.settings.SettingGroup;
 import meteordevelopment.meteorclient.systems.modules.Module;
-import meteordevelopment.meteorclient.utils.player.Rotations;
 import meteordevelopment.meteorclient.utils.render.color.SettingColor;
 import meteordevelopment.orbit.EventHandler;
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockState;
-import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.option.KeyBinding;
-import net.minecraft.network.packet.c2s.play.PlayerActionC2SPacket;
-import net.minecraft.util.Hand;
 import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.BlockPos;
-import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.RaycastContext;
@@ -38,6 +33,7 @@ import ru.smole.addon.feature.superminer.ListMode;
 import ru.smole.addon.feature.superminer.MineMode;
 import ru.smole.addon.feature.superminer.pattern.PatternType;
 import ru.smole.addon.feature.superminer.pattern.RotationPattern;
+import ru.smole.addon.mixin.IKeyBindingAccessor;
 import ru.smole.addon.pathfinder.AStarPathfinder;
 import ru.smole.addon.pathfinder.PathExecutor;
 
@@ -53,16 +49,8 @@ public class SuperMiner extends Module {
     // General settings
     private final Setting<MineMode> mineMode = sgGeneral.add(new EnumSetting.Builder<MineMode>()
             .name("mine-mode")
-            .description("Click = packet-based mining. Hold = simulate holding LMB continuously.")
+            .description("Hold = simulate holding LMB. Click = simulate clicking LMB.")
             .defaultValue(MineMode.Hold)
-            .build()
-    );
-
-    private final Setting<Boolean> instantBreak = sgGeneral.add(new BoolSetting.Builder()
-            .name("instant-break")
-            .description("Send START+STOP packets for instant mining (for OpPrison servers).")
-            .defaultValue(true)
-            .visible(() -> mineMode.get() == MineMode.Click)
             .build()
     );
 
@@ -83,12 +71,25 @@ public class SuperMiner extends Module {
             .build()
     );
 
-    private final Setting<Boolean> lockClientRotation = sgGeneral.add(new BoolSetting.Builder()
-            .name("lock-client-rotation")
-            .description("Prevent client camera movement from interfering with server rotation while mining.")
-            .defaultValue(true)
+    private final Setting<Boolean> holdReset = sgGeneral.add(new BoolSetting.Builder()
+            .name("hold-reset")
+            .description("Periodically release and re-press attack key to prevent stuck mining.")
+            .defaultValue(false)
+            .visible(() -> mineMode.get() == MineMode.Hold)
             .build()
     );
+
+    private final Setting<Double> holdResetInterval = sgGeneral.add(new DoubleSetting.Builder()
+            .name("hold-reset-interval")
+            .description("Interval in seconds between hold resets.")
+            .defaultValue(2.0)
+            .min(0.5)
+            .max(10.0)
+            .sliderRange(0.5, 10.0)
+            .visible(() -> mineMode.get() == MineMode.Hold && holdReset.get())
+            .build()
+    );
+
 
     // Area settings
     private final Setting<BlockPos> pos1 = sgArea.add(new BlockPosSetting.Builder()
@@ -387,18 +388,35 @@ public class SuperMiner extends Module {
             .build()
     );
 
-    private final Setting<Boolean> onlyInstaMine = sgFilter.add(new BoolSetting.Builder()
-            .name("only-insta-mine")
-            .description("Only mine blocks that can be broken instantly.")
-            .defaultValue(false)
-            .build()
-    );
-
     // Render settings
     private final Setting<Boolean> render = sgRender.add(new BoolSetting.Builder()
             .name("render")
             .description("Render the block being mined and area.")
             .defaultValue(true)
+            .build()
+    );
+
+    private final Setting<Boolean> renderBlocksToMine = sgRender.add(new BoolSetting.Builder()
+            .name("render-blocks-to-mine")
+            .description("Render all blocks in the mining list.")
+            .defaultValue(false)
+            .visible(render::get)
+            .build()
+    );
+
+    private final Setting<Boolean> renderCurrentTarget = sgRender.add(new BoolSetting.Builder()
+            .name("render-current-target")
+            .description("Render the block currently being mined.")
+            .defaultValue(true)
+            .visible(render::get)
+            .build()
+    );
+
+    private final Setting<Boolean> renderNextTarget = sgRender.add(new BoolSetting.Builder()
+            .name("render-next-target")
+            .description("Render the next block to walk to when no reachable blocks nearby.")
+            .defaultValue(true)
+            .visible(render::get)
             .build()
     );
 
@@ -450,8 +468,46 @@ public class SuperMiner extends Module {
             .build()
     );
 
+    private final Setting<SettingColor> currentTargetSideColor = sgRender.add(new ColorSetting.Builder()
+            .name("current-target-side-color")
+            .description("Side color of the block being mined.")
+            .defaultValue(new SettingColor(255, 0, 0, 80))
+            .visible(() -> render.get() && renderCurrentTarget.get())
+            .build()
+    );
+
+    private final Setting<SettingColor> currentTargetLineColor = sgRender.add(new ColorSetting.Builder()
+            .name("current-target-line-color")
+            .description("Line color of the block being mined.")
+            .defaultValue(new SettingColor(255, 0, 0, 255))
+            .visible(() -> render.get() && renderCurrentTarget.get())
+            .build()
+    );
+
+    private final Setting<SettingColor> nextTargetSideColor = sgRender.add(new ColorSetting.Builder()
+            .name("next-target-side-color")
+            .description("Side color of the next block to walk to.")
+            .defaultValue(new SettingColor(0, 150, 255, 60))
+            .visible(() -> render.get() && renderNextTarget.get())
+            .build()
+    );
+
+    private final Setting<SettingColor> nextTargetLineColor = sgRender.add(new ColorSetting.Builder()
+            .name("next-target-line-color")
+            .description("Line color of the next block to walk to.")
+            .defaultValue(new SettingColor(0, 150, 255, 255))
+            .visible(() -> render.get() && renderNextTarget.get())
+            .build()
+    );
+
     // State
     private BlockPos currentTarget;
+    private BlockPos nextMineTarget; // Next block to walk to when no reachable blocks
+    private BlockPos stickyTarget; // Sticky target - don't switch until block is broken or unreachable
+    private int stickyTargetTicks = 0; // How long we've been targeting the same block
+    private static final int MAX_STICKY_TICKS = 100; // 5 seconds max on same block
+    private BlockPos currentlyBreakingBlock = null; // Block currently being broken by Minecraft
+    private int breakingBlockTicks = 0; // How long we've been breaking the current block
     private float serverYaw;
     private float serverPitch;
     private float baseYaw;      // Base yaw for pattern rotation
@@ -462,10 +518,14 @@ public class SuperMiner extends Module {
     private float lastMiningPitch; // Last pitch while mining (for restore)
     private final List<BlockPos> blocksToMine = new ArrayList<>();
 
+    // Hold reset state
+    private int holdResetTimer = 0; // Ticks since last hold reset
+    private boolean isInResetPause = false; // True during the brief pause between release and re-press
+    private int resetPauseTicks = 0; // Counter for pause duration
+
     // Pathfinder state
     private AStarPathfinder pathfinder;
     private PathExecutor pathExecutor;
-    private List<BlockPos> currentPath;
     private boolean needsPathRecalculation = true;
     private BlockPos lastPathTarget;
     private boolean isReturningToArea = false; // Track if we're returning to mining area
@@ -480,61 +540,10 @@ public class SuperMiner extends Module {
     private int layerStuckCounter = 0; // Counter for detecting stuck on layer
     private static final int LAYER_STUCK_THRESHOLD = 60; // Ticks before considering layer complete
 
-    // Static instance for mixin access
-    private static SuperMiner INSTANCE;
-
     public SuperMiner() {
         super(SmoleAddon.CATEGORY, "super-miner", "Mines blocks with realistic head movement pattern like a real player.");
-        INSTANCE = this;
     }
 
-    // Client rotation storage for separation from server rotation
-    private static float savedClientYaw = 0;
-    private static float savedClientPitch = 0;
-    private static boolean needsClientRotationRestore = false;
-
-    /**
-     * Called by mixin before mouse update to save current client rotation
-     */
-    public static void saveClientRotation() {
-        if (INSTANCE == null || !INSTANCE.isActive()) return;
-        if (!INSTANCE.lockClientRotation.get()) return;
-        if (INSTANCE.blocksToMine.isEmpty()) return;
-
-        MinecraftClient mc = MinecraftClient.getInstance();
-        if (mc.player != null) {
-            savedClientYaw = mc.player.getYaw();
-            savedClientPitch = mc.player.getPitch();
-        }
-    }
-
-    /**
-     * Restore client rotation after Rotations.rotate() changed it
-     */
-    private void restoreClientRotation() {
-        if (!lockClientRotation.get()) return;
-        if (blocksToMine.isEmpty()) return;
-        if (mc.player == null) return;
-
-        if (needsClientRotationRestore) {
-            mc.player.setYaw(savedClientYaw);
-            mc.player.setPitch(savedClientPitch);
-            needsClientRotationRestore = false;
-        }
-    }
-
-    /**
-     * Mark that client rotation needs to be restored after next Rotations.rotate()
-     */
-    private void markClientRotationForRestore() {
-        if (!lockClientRotation.get()) return;
-        if (blocksToMine.isEmpty()) return;
-        if (mc.player == null) return;
-
-        savedClientYaw = mc.player.getYaw();
-        savedClientPitch = mc.player.getPitch();
-        needsClientRotationRestore = true;
-    }
 
     @Override
     public String getInfoString() {
@@ -552,9 +561,19 @@ public class SuperMiner extends Module {
     @Override
     public void onActivate() {
         currentTarget = null;
+        nextMineTarget = null;
         patternAngle = 0;
         attackKeyPressed = false;
         blocksToMine.clear();
+
+        // Reset hold timer
+        holdResetTimer = 0;
+        isInResetPause = false;
+        resetPauseTicks = 0;
+        stickyTarget = null;
+        stickyTargetTicks = 0;
+        currentlyBreakingBlock = null;
+        breakingBlockTicks = 0;
 
         // Initialize pathfinder
         pathfinder = new AStarPathfinder(
@@ -566,7 +585,6 @@ public class SuperMiner extends Module {
         pathExecutor = new PathExecutor();
         pathExecutor.setAllowSprint(allowSprint.get());
         pathExecutor.setAllowJump(allowJump.get());
-        currentPath = null;
         needsPathRecalculation = true;
         lastPathTarget = null;
         isReturningToArea = false;
@@ -576,6 +594,7 @@ public class SuperMiner extends Module {
         initialBlocksInRange = 0;
         currentLayerIndex = 0;
         layerStuckCounter = 0;
+        stickyTarget = null; // Reset sticky target
 
         if (mc.player != null) {
             serverYaw = mc.player.getYaw();
@@ -591,6 +610,8 @@ public class SuperMiner extends Module {
     public void onDeactivate() {
         blocksToMine.clear();
         currentTarget = null;
+        nextMineTarget = null;
+        stickyTarget = null; // Reset sticky target
 
         // Release attack key if we were holding it
         if (attackKeyPressed) {
@@ -603,8 +624,6 @@ public class SuperMiner extends Module {
             // Set player rotation directly so it takes effect
             mc.player.setYaw(lastMiningYaw);
             mc.player.setPitch(lastMiningPitch);
-            // Send rotation to server using Meteor's Rotations utility
-            Rotations.rotate(lastMiningYaw, lastMiningPitch, 0, null);
         }
 
         // Stop pathfinder
@@ -615,7 +634,6 @@ public class SuperMiner extends Module {
             pathExecutor.stop();
             pathExecutor.releaseAllKeys();
         }
-        currentPath = null;
 
 
         // Always release all movement keys
@@ -626,6 +644,7 @@ public class SuperMiner extends Module {
             mc.options.backKey.setPressed(false);
             mc.options.leftKey.setPressed(false);
             mc.options.rightKey.setPressed(false);
+            mc.options.sprintKey.setPressed(false);
         }
     }
 
@@ -690,23 +709,24 @@ public class SuperMiner extends Module {
         // Handle pathfinding if enabled
         if (usePathfinder.get()) {
             handlePathfinding();
+        } else if (!useArea.get()) {
+            // When not using area and not using pathfinder, still walk to blocks if none are reachable
+            handleSimpleWalkToBlocks();
         }
 
-        // Check if player is actively moving (pathfinding or manual)
-        boolean isMoving = pathExecutor != null && pathExecutor.isActive();
+        // Check if player is actively moving (pathfinding, simple walk, or manual)
+        boolean isMoving = (pathExecutor != null && pathExecutor.isActive())
+                || mc.options.forwardKey.isPressed();
 
         // Update rotation pattern
         if (rotate.get()) {
             updateRotation();
 
-            // Save client rotation before server rotation is applied
-            markClientRotationForRestore();
-
-            // Send rotation to server (this changes player's yaw/pitch on client too)
-            Rotations.rotate(serverYaw, serverPitch, 100, null);
-
-            // Restore client rotation so player can look around freely
-            restoreClientRotation();
+            // Both Hold and Click modes now use keybinds, so we need the CLIENT
+            // to actually look at the block because Minecraft uses client rotation
+            // to determine what block to mine/attack
+            mc.player.setYaw(serverYaw);
+            mc.player.setPitch(serverPitch);
 
             // Save last rotation for restore on deactivate
             if (currentTarget != null || !blocksToMine.isEmpty()) {
@@ -738,52 +758,94 @@ public class SuperMiner extends Module {
             }
         }
 
-        // Update current target for rendering
-        currentTarget = lookingAt;
+        // Update current target for rendering - show the block we're ACTUALLY mining
+        // Priority: currentlyBreakingBlock > lookingAt (if valid) > stickyTarget
+        if (currentlyBreakingBlock != null && mc.world != null) {
+            BlockState state = mc.world.getBlockState(currentlyBreakingBlock);
+            if (!state.isAir()) {
+                currentTarget = currentlyBreakingBlock;
+            } else {
+                currentTarget = stickyTarget;
+            }
+        } else if (lookingAt != null && blocksToMine.contains(lookingAt)) {
+            currentTarget = lookingAt;
+        } else {
+            currentTarget = stickyTarget;
+        }
     }
 
     /**
      * Handle pathfinding logic
      */
     private void handlePathfinding() {
-        if (mc.player == null || blocksToMine.isEmpty()) return;
+        if (mc.player == null || blocksToMine.isEmpty()) {
+            return;
+        }
 
         Vec3d eyePos = mc.player.getEyePos();
+        BlockPos playerPos = mc.player.getBlockPos();
         double rangeSq = range.get() * range.get();
         double miningDistSq = miningDistance.get() * miningDistance.get();
 
-        // Count blocks within mining distance
-        int blocksWithinMiningDist = 0;
-        boolean hasReachableBlock = false;
+        // Find nearest block and check if we have blocks to mine
+        // When allowJump is disabled, prefer blocks that don't require jumping
+        BlockPos nearestBlock = null;
+        double nearestDistSq = Double.MAX_VALUE;
+        BlockPos nearestNoJumpBlock = null;  // Best block that doesn't require jump
+        double nearestNoJumpDistSq = Double.MAX_VALUE;
         boolean hasBlockWithinMiningDistance = false;
+        int blocksWithinMiningDist = 0;
 
         for (BlockPos block : blocksToMine) {
             Vec3d blockCenter = Vec3d.ofCenter(block);
             double distSq = eyePos.squaredDistanceTo(blockCenter);
-            if (distSq <= rangeSq && isBlockReachable(eyePos, blockCenter)) {
-                hasReachableBlock = true;
-                // Check if block is within preferred mining distance
-                if (distSq <= miningDistSq) {
-                    hasBlockWithinMiningDistance = true;
-                    blocksWithinMiningDist++;
-                }
+            int heightDiff = block.getY() - playerPos.getY();
+            boolean requiresJump = heightDiff > 0;
+
+            // Track nearest block (regardless of range - for pathfinding target)
+            if (distSq < nearestDistSq) {
+                nearestDistSq = distSq;
+                nearestBlock = block;
+            }
+
+            // Track nearest block that doesn't require jumping
+            if (!requiresJump && distSq < nearestNoJumpDistSq) {
+                nearestNoJumpDistSq = distSq;
+                nearestNoJumpBlock = block;
+            }
+
+            // Check if block is within mining distance AND reachable
+            if (distSq <= miningDistSq && distSq <= rangeSq && isBlockReachable(eyePos, blockCenter)) {
+                hasBlockWithinMiningDistance = true;
+                blocksWithinMiningDist++;
             }
         }
 
-        // If we have reachable blocks within preferred mining distance, just mine them
-        if (hasReachableBlock && hasBlockWithinMiningDistance) {
-            // Track blocks for minBlocksToMove (only count blocks within mining distance)
+        // If no blocks found at all, nothing to do
+        if (nearestBlock == null) return;
+
+        // When allowJump is disabled, prefer blocks that don't require jumping
+        // But only if they're not too much farther (within 3x distance)
+        if (!allowJump.get() && nearestNoJumpBlock != null) {
+            if (nearestNoJumpDistSq <= nearestDistSq * 9.0) {  // 3x distance = 9x squared distance
+                nearestBlock = nearestNoJumpBlock;
+                nearestDistSq = nearestNoJumpDistSq;
+            }
+        }
+
+        // If we have reachable blocks within mining distance, mine them - don't pathfind
+        if (hasBlockWithinMiningDistance && blocksWithinMiningDist > 0) {
+            // Track blocks for minBlocksToMove
             if (initialBlocksInRange == 0) {
                 initialBlocksInRange = blocksWithinMiningDist;
             }
 
-            // Check if we've mined enough blocks within mining distance
+            // Check if we've mined enough blocks
             double remainingPercent = (blocksWithinMiningDist * 100.0) / Math.max(initialBlocksInRange, 1);
             double thresholdPercent = 100.0 - minBlocksToMove.get();
 
-            // Keep mining if we haven't reached threshold
             if (remainingPercent > thresholdPercent) {
-                // Stop pathfinding while mining
+                // Still mining - stop pathfinding
                 if (pathExecutor != null && pathExecutor.isActive()) {
                     pathExecutor.stop();
                     pathExecutor.releaseAllKeys();
@@ -791,16 +853,14 @@ public class SuperMiner extends Module {
                 return;
             }
 
-            // Mined enough, reset and continue to pathfind to next area
+            // Mined enough, reset and continue to pathfind
             initialBlocksInRange = 0;
-            // Don't return - fall through to pathfinding logic
+        } else {
+            // No blocks within mining distance - reset counter and force pathfinding
+            initialBlocksInRange = 0;
         }
 
-        // If we have reachable blocks but they're NOT within miningDistance, we need to walk closer
-        // Don't mine from far away - walk to them first!
-
-        // No blocks within mining distance - need to pathfind to get closer
-        BlockPos nearestBlock = blocksToMine.getFirst();
+        // No blocks within mining distance - MUST pathfind to nearest block!
 
         // Cooldown to prevent spam
         if (pathRecalcCooldown > 0) {
@@ -815,7 +875,7 @@ public class SuperMiner extends Module {
         // Use simple movement if pathfinding failed too many times
         if (failedPathAttempts >= MAX_FAILED_PATH_ATTEMPTS) {
             if (autoWalk.get()) {
-                trySimpleMovement(nearestBlock);
+                trySimpleMovementNoJump(nearestBlock);
             }
             pathRecalcCooldown = 20; // 1 second (was 40)
             failedPathAttempts = 0;
@@ -854,17 +914,25 @@ public class SuperMiner extends Module {
     /**
      * Apply movement input with sneak support
      * Sneak is held during mining, released when jumping
+     * IMPORTANT: Jumps are disabled to prevent jump-mine-fail loop
      */
     private void applyMovementWithSneak(PathExecutor.MovementInput input, boolean needsJump) {
         if (mc.player == null || mc.options == null) return;
 
-        // Apply movement from pathfinder
-        pathExecutor.applyMovement(input);
+        // Apply movement from pathfinder but BLOCK jumps when allowJump is disabled
+        // This prevents the jump-mine-fail loop where player jumps and tries to mine mid-air
+        PathExecutor.MovementInput noJumpInput = new PathExecutor.MovementInput();
+        noJumpInput.forward = input.forward;
+        noJumpInput.backward = input.backward;
+        noJumpInput.strafe = input.strafe;
+        noJumpInput.jump = allowJump.get() ? input.jump : false;  // Only allow jump if setting enabled
+        noJumpInput.sprint = input.sprint;
 
-        // Handle sneak
+        pathExecutor.applyMovement(noJumpInput);
+
+        // Handle sneak - always sneak when mining
         if (useSneak.get()) {
-            // Release sneak when jumping, hold sneak otherwise
-            mc.options.sneakKey.setPressed(!needsJump);
+            mc.options.sneakKey.setPressed(true);
         }
     }
 
@@ -875,6 +943,18 @@ public class SuperMiner extends Module {
         if (mc.player == null || mc.world == null) return;
 
         BlockPos playerPos = mc.player.getBlockPos();
+
+        // Check if target is too high to reach by walking
+        int heightDiff = target.getY() - playerPos.getY();
+        if (heightDiff > 1) {
+            // Target is 2+ blocks above us - can't jump there
+            // Stop trying to walk to it
+            mc.options.forwardKey.setPressed(false);
+            mc.options.jumpKey.setPressed(false);
+            mc.options.sprintKey.setPressed(false);
+            return;
+        }
+
         double dx = target.getX() + 0.5 - mc.player.getX();
         double dz = target.getZ() + 0.5 - mc.player.getZ();
         double horizontalDist = Math.sqrt(dx * dx + dz * dz);
@@ -912,39 +992,237 @@ public class SuperMiner extends Module {
         }
 
         BlockPos inFront = playerPos.offset(mc.player.getHorizontalFacing());
-        boolean gapAhead = !ru.smole.addon.pathfinder.MovementHelper.isSafeToStandAt(mc.world, inFront);
-        BlockPos twoAhead = inFront.offset(mc.player.getHorizontalFacing());
-        boolean canJumpGap = ru.smole.addon.pathfinder.MovementHelper.isSafeToStandAt(mc.world, twoAhead);
+        BlockPos inFrontUp = inFront.up();
+        BlockPos inFrontUp2 = inFront.up(2);
+        BlockPos belowInFront = inFront.down();
 
-        // If there's a gap we can't jump, stop and wait
-        if (gapAhead && !canJumpGap) {
+        // Check block states
+        BlockState frontState = mc.world.getBlockState(inFront);
+        BlockState frontUpState = mc.world.getBlockState(inFrontUp);
+
+        // Is there a solid block at feet level in front?
+        boolean blockInFront = !frontState.isAir() && frontState.isSolidBlock(mc.world, inFront);
+
+        // If blocked, try to go around by strafing (NEVER jump)
+        if (blockInFront || mc.player.horizontalCollision) {
             mc.options.forwardKey.setPressed(false);
             mc.options.jumpKey.setPressed(false);
+            mc.options.sprintKey.setPressed(false);
+
+            // Try to strafe around the obstacle
+            BlockPos leftPos = playerPos.offset(mc.player.getHorizontalFacing().rotateYCounterclockwise());
+            BlockPos rightPos = playerPos.offset(mc.player.getHorizontalFacing().rotateYClockwise());
+
+            boolean leftOpen = mc.world.getBlockState(leftPos).isAir() &&
+                              mc.world.getBlockState(leftPos.up()).isAir();
+            boolean rightOpen = mc.world.getBlockState(rightPos).isAir() &&
+                               mc.world.getBlockState(rightPos.up()).isAir();
+
+            if (leftOpen && !rightOpen) {
+                mc.options.leftKey.setPressed(true);
+                mc.options.rightKey.setPressed(false);
+            } else if (rightOpen && !leftOpen) {
+                mc.options.leftKey.setPressed(false);
+                mc.options.rightKey.setPressed(true);
+            } else if (leftOpen && rightOpen) {
+                // Both open - pick one (alternate based on time)
+                boolean goLeft = (System.currentTimeMillis() / 500) % 2 == 0;
+                mc.options.leftKey.setPressed(goLeft);
+                mc.options.rightKey.setPressed(!goLeft);
+            } else {
+                // Both blocked - back up
+                mc.options.backKey.setPressed(true);
+                mc.options.leftKey.setPressed(false);
+                mc.options.rightKey.setPressed(false);
+            }
             return;
         }
+        // Clear strafe keys when moving forward normally
+        mc.options.leftKey.setPressed(false);
+        mc.options.rightKey.setPressed(false);
+        mc.options.backKey.setPressed(false);
 
         // Walk forward towards target
         mc.options.forwardKey.setPressed(true);
 
-        // Jump if there's an obstacle or gap in front
-        boolean shouldJump = false;
-        if (mc.player.isOnGround()) {
-            // Jump if block in front (wall)
-            if (mc.player.horizontalCollision) {
-                shouldJump = true;
-            }
-
-            // Jump if gap in front and we can land
-            if (gapAhead && canJumpGap) {
-                shouldJump = true;
-            }
-
-            mc.options.jumpKey.setPressed(shouldJump);
+        // Enable sprint if allowed
+        if (allowSprint.get()) {
+            mc.options.sprintKey.setPressed(true);
         }
 
-        // Handle sneak
+        // NEVER jump when mining - it causes jump-mine-fail loop
+        // If we need to jump, we should find another path instead
+        mc.options.jumpKey.setPressed(false);
+
+        // Handle sneak - always sneak since we're not jumping
         if (useSneak.get()) {
-            mc.options.sneakKey.setPressed(!shouldJump);
+            mc.options.sneakKey.setPressed(true);
+        }
+    }
+
+    /**
+     * Simple movement WITHOUT jumping - just walk towards target.
+     * Used when we want to reach blocks without the jump-mine-fail loop.
+     * If path is blocked, tries to go around but never jumps.
+     */
+    private void trySimpleMovementNoJump(BlockPos target) {
+        if (mc.player == null || mc.world == null) return;
+
+        BlockPos playerPos = mc.player.getBlockPos();
+
+        double dx = target.getX() + 0.5 - mc.player.getX();
+        double dz = target.getZ() + 0.5 - mc.player.getZ();
+        double horizontalDist = Math.sqrt(dx * dx + dz * dz);
+
+        // Never jump
+        mc.options.jumpKey.setPressed(false);
+
+        // If we're very close to target, don't move
+        if (horizontalDist < 1.5) {
+            mc.options.forwardKey.setPressed(false);
+            mc.options.sprintKey.setPressed(false);
+            return;
+        }
+
+        // Calculate target yaw to look at target block
+        float targetYaw = (float) Math.toDegrees(Math.atan2(dz, dx)) - 90f;
+        float currentYaw = mc.player.getYaw();
+
+        // Calculate yaw difference
+        float yawDiff = targetYaw - currentYaw;
+        while (yawDiff > 180) yawDiff -= 360;
+        while (yawDiff < -180) yawDiff += 360;
+
+        // Smoothly rotate player towards target
+        float turnSpeed = 15.0f;
+        if (Math.abs(yawDiff) > turnSpeed) {
+            float newYaw = currentYaw + Math.signum(yawDiff) * turnSpeed;
+            mc.player.setYaw(newYaw);
+        } else {
+            mc.player.setYaw(targetYaw);
+        }
+
+        // If not facing the right direction, just turn
+        if (Math.abs(yawDiff) > 60) {
+            mc.options.forwardKey.setPressed(false);
+            return;
+        }
+
+        BlockPos inFront = playerPos.offset(mc.player.getHorizontalFacing());
+        BlockPos inFrontUp = inFront.up();
+        BlockState frontState = mc.world.getBlockState(inFront);
+        BlockState frontUpState = mc.world.getBlockState(inFrontUp);
+
+        // Is there a solid block blocking the way?
+        boolean blockInFront = !frontState.isAir() && frontState.isSolidBlock(mc.world, inFront);
+        boolean spaceAbove = frontUpState.isAir();
+
+        // If blocked and can't walk through, try to go around (but don't jump)
+        if (blockInFront || mc.player.horizontalCollision) {
+            mc.options.forwardKey.setPressed(false);
+            mc.options.sprintKey.setPressed(false);
+
+            // Try to strafe around
+            BlockPos leftPos = playerPos.offset(mc.player.getHorizontalFacing().rotateYCounterclockwise());
+            BlockPos rightPos = playerPos.offset(mc.player.getHorizontalFacing().rotateYClockwise());
+
+            boolean leftOpen = mc.world.getBlockState(leftPos).isAir() &&
+                              mc.world.getBlockState(leftPos.up()).isAir();
+            boolean rightOpen = mc.world.getBlockState(rightPos).isAir() &&
+                               mc.world.getBlockState(rightPos.up()).isAir();
+
+            if (leftOpen && !rightOpen) {
+                mc.options.leftKey.setPressed(true);
+                mc.options.rightKey.setPressed(false);
+            } else if (rightOpen && !leftOpen) {
+                mc.options.leftKey.setPressed(false);
+                mc.options.rightKey.setPressed(true);
+            } else if (leftOpen && rightOpen) {
+                boolean goLeft = (System.currentTimeMillis() / 500) % 2 == 0;
+                mc.options.leftKey.setPressed(goLeft);
+                mc.options.rightKey.setPressed(!goLeft);
+            } else {
+                // Both blocked - back up
+                mc.options.backKey.setPressed(true);
+                mc.options.leftKey.setPressed(false);
+                mc.options.rightKey.setPressed(false);
+            }
+            return;
+        }
+
+        // Clear strafe keys
+        mc.options.leftKey.setPressed(false);
+        mc.options.rightKey.setPressed(false);
+        mc.options.backKey.setPressed(false);
+
+        // Walk forward
+        mc.options.forwardKey.setPressed(true);
+
+        // Sprint if allowed
+        if (allowSprint.get()) {
+            mc.options.sprintKey.setPressed(true);
+        }
+    }
+
+    /**
+     * Simple walk to nearest block when no blocks are directly reachable.
+     * This is used when useArea is OFF and usePathfinder is OFF.
+     * Scans extended area and walks towards nearest mineable block.
+     */
+    private void handleSimpleWalkToBlocks() {
+        if (mc.player == null || mc.world == null || blocksToMine.isEmpty()) return;
+
+        Vec3d eyePos = mc.player.getEyePos();
+        double rangeSq = range.get() * range.get();
+
+        // Check if we have any directly reachable blocks
+        boolean hasReachableBlock = false;
+        for (BlockPos block : blocksToMine) {
+            Vec3d blockCenter = Vec3d.ofCenter(block);
+            double distSq = eyePos.squaredDistanceTo(blockCenter);
+            if (distSq <= rangeSq && isBlockReachable(eyePos, blockCenter)) {
+                hasReachableBlock = true;
+                break;
+            }
+        }
+
+        // If we have reachable blocks, don't walk - just mine
+        if (hasReachableBlock) {
+            // Release all movement keys
+            mc.options.forwardKey.setPressed(false);
+            mc.options.jumpKey.setPressed(false);
+            mc.options.leftKey.setPressed(false);
+            mc.options.rightKey.setPressed(false);
+            mc.options.backKey.setPressed(false);
+            mc.options.sprintKey.setPressed(false);
+            return;
+        }
+
+        // No reachable blocks - find nearest block we can walk to WITHOUT jumping first
+        // This prevents the jump-mine-fail loop
+        BlockPos nearestBlock = null;
+        double nearestDistSq = Double.MAX_VALUE;
+        BlockPos playerPos = mc.player.getBlockPos();
+
+        // First pass: find blocks reachable WITHOUT jumping
+        for (BlockPos block : blocksToMine) {
+            // Only consider blocks at same level or below (no jump needed)
+            if (!canWalkToBlockNoJump(playerPos, block)) continue;
+
+            Vec3d blockCenter = Vec3d.ofCenter(block);
+            double distSq = eyePos.squaredDistanceTo(blockCenter);
+            if (distSq < nearestDistSq) {
+                nearestDistSq = distSq;
+                nearestBlock = block;
+            }
+        }
+
+        // If no blocks found without jumping, don't try to jump to blocks
+        // Just wait or let pathfinder handle it
+        // This prevents the jump-mine-fail loop
+
+        if (nearestBlock != null) {
+            trySimpleMovementNoJump(nearestBlock);
         }
     }
 
@@ -1044,7 +1322,6 @@ public class SuperMiner extends Module {
                 if (smoothPath.get()) {
                     path = pathfinder.smoothPath(path);
                 }
-                currentPath = path;
                 pathExecutor.setPath(path);
                 needsPathRecalculation = false;
                 failedPathAttempts = 0; // Reset on success
@@ -1411,7 +1688,6 @@ public class SuperMiner extends Module {
 
         if (miningPosition == null) {
             // Can't find any valid position - count as failure
-            currentPath = null;
             failedPathAttempts++;
             needsPathRecalculation = false;
             pathRecalcCooldown = 10; // 0.5 second cooldown (was 100!)
@@ -1428,7 +1704,6 @@ public class SuperMiner extends Module {
 
             if (distSq <= rangeSq && isBlockReachable(eyePos, targetCenter)) {
                 // We can mine from here - stop pathfinding
-                currentPath = null;
                 needsPathRecalculation = false;
                 failedPathAttempts = 0;
                 if (pathExecutor != null) {
@@ -1447,7 +1722,6 @@ public class SuperMiner extends Module {
                 path = pathfinder.smoothPath(path);
             }
 
-            currentPath = path;
             pathExecutor.setPath(path);
             lastPathTarget = target;
             needsPathRecalculation = false;
@@ -1455,7 +1729,6 @@ public class SuperMiner extends Module {
             pathRecalcCooldown = 5; // Small cooldown (was 20)
         } else {
             // A* failed to find path
-            currentPath = null;
             failedPathAttempts++;
             needsPathRecalculation = false;
             pathRecalcCooldown = 10; // 0.5 second cooldown (was 100!)
@@ -1629,13 +1902,109 @@ public class SuperMiner extends Module {
     }
 
     /**
-     * Get the first reachable block from the list (within range and pitch limits)
+     * Get the best reachable block to mine.
+     * Uses "sticky" targeting - keeps mining the same block until it's broken or unreachable.
+     * This prevents the "jumping between blocks" issue.
+     * Also has stuck detection - if same block for too long, try another.
+     * Also sets nextMineTarget to the block that will be mined after current one.
      */
     private BlockPos getFirstReachableBlock() {
-        if (mc.player == null || blocksToMine.isEmpty()) return null;
+        if (mc.player == null || mc.world == null || blocksToMine.isEmpty()) {
+            nextMineTarget = null;
+            return null;
+        }
 
         Vec3d eyePos = mc.player.getEyePos();
+        BlockPos playerPos = mc.player.getBlockPos();
         double rangeSq = range.get() * range.get();
+
+        // IMPORTANT: If we're currently breaking a block, DON'T switch target!
+        // Wait until the block is actually broken (becomes air)
+        if (currentlyBreakingBlock != null && mc.world != null) {
+            BlockState breakingState = mc.world.getBlockState(currentlyBreakingBlock);
+            if (!breakingState.isAir() && breakingState.getHardness(mc.world, currentlyBreakingBlock) >= 0) {
+                // Block still exists and is breakable - keep targeting it
+                Vec3d blockCenter = Vec3d.ofCenter(currentlyBreakingBlock);
+                double distSq = eyePos.squaredDistanceTo(blockCenter);
+
+                // Make sure it's still in range and reachable
+                if (distSq <= rangeSq && isBlockReachable(eyePos, blockCenter)) {
+                    // Update sticky target to match what we're breaking
+                    if (stickyTarget == null || !stickyTarget.equals(currentlyBreakingBlock)) {
+                        stickyTarget = currentlyBreakingBlock;
+                        stickyTargetTicks = 0;
+                    }
+                    return currentlyBreakingBlock;
+                }
+            }
+        }
+
+        // First, check if sticky target is still valid
+        if (stickyTarget != null) {
+            stickyTargetTicks++;
+
+            // Check for stuck - if targeting same block too long, force switch
+            if (stickyTargetTicks > MAX_STICKY_TICKS) {
+                stickyTarget = null;
+                stickyTargetTicks = 0;
+                currentlyBreakingBlock = null;
+                breakingBlockTicks = 0;
+                // Will find new target below
+            } else {
+                Vec3d blockCenter = Vec3d.ofCenter(stickyTarget);
+                double distSq = eyePos.squaredDistanceTo(blockCenter);
+
+                // Check if still in range
+                if (distSq <= rangeSq) {
+                    // Check if block is still there and breakable
+                    BlockState state = mc.world.getBlockState(stickyTarget);
+                    if (!state.isAir() && state.getHardness(mc.world, stickyTarget) >= 0) {
+                        // Check if still reachable (no unbreakable blocks in the way)
+                        if (isBlockReachable(eyePos, blockCenter)) {
+                            // Block is valid - keep mining it! Don't switch to another block
+                            // even if a closer one appears
+                            findNextMineTarget(stickyTarget, eyePos, playerPos, rangeSq);
+                            return stickyTarget; // Keep mining same block
+                        }
+                    }
+                }
+                // Sticky target is no longer valid, clear it
+                stickyTarget = null;
+                stickyTargetTicks = 0;
+                currentlyBreakingBlock = null;
+                breakingBlockTicks = 0;
+            }
+        }
+
+        // If we had a nextMineTarget, try to use it first (for consistency with render)
+        if (nextMineTarget != null) {
+            Vec3d blockCenter = Vec3d.ofCenter(nextMineTarget);
+            double distSq = eyePos.squaredDistanceTo(blockCenter);
+
+            if (distSq <= rangeSq) {
+                BlockState state = mc.world.getBlockState(nextMineTarget);
+                if (!state.isAir() && state.getHardness(mc.world, nextMineTarget) >= 0) {
+                    if (isBlockAccessible(playerPos, nextMineTarget) && isBlockReachable(eyePos, blockCenter)) {
+                        if (blocksToMine.contains(nextMineTarget)) {
+                            // Use nextMineTarget as new sticky target
+                            stickyTarget = nextMineTarget;
+                            stickyTargetTicks = 0;
+                            // Find new next target
+                            findNextMineTarget(stickyTarget, eyePos, playerPos, rangeSq);
+                            return stickyTarget;
+                        }
+                    }
+                }
+            }
+            // nextMineTarget is no longer valid
+            nextMineTarget = null;
+        }
+
+        // Find new target - closest reachable block
+        BlockPos firstTarget = null;
+        double firstDistSq = Double.MAX_VALUE;
+        BlockPos secondTarget = null;
+        double secondDistSq = Double.MAX_VALUE;
 
         for (BlockPos pos : blocksToMine) {
             Vec3d blockCenter = Vec3d.ofCenter(pos);
@@ -1644,13 +2013,134 @@ public class SuperMiner extends Module {
             // Must be within range
             if (distSq > rangeSq) continue;
 
-            // Must be reachable (pitch within limits)
+            // Double check block is still valid (not air, not unbreakable)
+            BlockState state = mc.world.getBlockState(pos);
+            if (state.isAir()) continue;
+            if (state.getHardness(mc.world, pos) < 0) continue; // Skip bedrock/unbreakable
+
+            // Check if block is accessible (not too high to reach)
+            if (!isBlockAccessible(playerPos, pos)) continue;
+
+            // Must be reachable (pitch within limits + no unbreakable blocks in way)
             if (!isBlockReachable(eyePos, blockCenter)) continue;
 
-            return pos;
+            // Track closest and second closest
+            if (distSq < firstDistSq) {
+                // Current first becomes second
+                secondTarget = firstTarget;
+                secondDistSq = firstDistSq;
+                // New first
+                firstTarget = pos;
+                firstDistSq = distSq;
+            } else if (distSq < secondDistSq) {
+                secondTarget = pos;
+                secondDistSq = distSq;
+            }
         }
 
+        if (firstTarget != null) {
+            stickyTarget = firstTarget;
+            stickyTargetTicks = 0;
+            nextMineTarget = secondTarget; // May be null if only one target
+            return firstTarget;
+        }
+
+        // No reachable blocks found - clear all
+        stickyTarget = null;
+        stickyTargetTicks = 0;
+        nextMineTarget = null;
         return null;
+    }
+
+    /**
+     * Find the next block to mine after the current one.
+     * Finds the closest reachable block that isn't the current target.
+     */
+    private void findNextMineTarget(BlockPos currentBlock, Vec3d eyePos, BlockPos playerPos, double rangeSq) {
+        nextMineTarget = null;
+        double bestDistSq = Double.MAX_VALUE;
+
+        for (BlockPos pos : blocksToMine) {
+            // Skip current block
+            if (pos.equals(currentBlock)) continue;
+
+            Vec3d blockCenter = Vec3d.ofCenter(pos);
+            double distSq = eyePos.squaredDistanceTo(blockCenter);
+
+            // Must be within range
+            if (distSq > rangeSq) continue;
+
+            // Skip if not closer than current best
+            if (distSq >= bestDistSq) continue;
+
+            // Double check block is still valid
+            BlockState state = mc.world.getBlockState(pos);
+            if (state.isAir()) continue;
+            if (state.getHardness(mc.world, pos) < 0) continue;
+
+            // Check if block is accessible
+            if (!isBlockAccessible(playerPos, pos)) continue;
+
+            // Must be reachable (this checks for walls/obstacles)
+            if (!isBlockReachable(eyePos, blockCenter)) continue;
+
+            // This is the new best next target
+            nextMineTarget = pos;
+            bestDistSq = distSq;
+        }
+    }
+
+    /**
+     * Check if a block is accessible for MINING - can the player look at and hit the block?
+     * This is about reach distance and line of sight, not about walking to it.
+     */
+    private boolean isBlockAccessible(BlockPos playerPos, BlockPos blockPos) {
+        int heightDiff = blockPos.getY() - playerPos.getY();
+
+        // Block is at same level or below - always accessible for mining
+        if (heightDiff <= 0) return true;
+
+        // Block is 1-2 blocks above - accessible by looking up
+        if (heightDiff <= 2) return true;
+
+        // Block is 3+ blocks above - check if we're close enough horizontally to look up at it
+        double horizontalDistSq =
+            (blockPos.getX() - playerPos.getX()) * (blockPos.getX() - playerPos.getX()) +
+            (blockPos.getZ() - playerPos.getZ()) * (blockPos.getZ() - playerPos.getZ());
+
+        // If within 2 blocks horizontally, we can reach blocks up to 4 high by looking up
+        if (horizontalDistSq <= 4 && heightDiff <= 4) return true;
+
+        // Block is too high to reach
+        return false;
+    }
+
+    /**
+     * Check if player can WALK to a block position WITHOUT jumping.
+     * Used to find blocks that can be reached by just walking.
+     */
+    private boolean canWalkToBlockNoJump(BlockPos playerPos, BlockPos targetPos) {
+        int heightDiff = targetPos.getY() - playerPos.getY();
+
+        // Can walk to blocks at same level or below (no jump needed)
+        return heightDiff <= 0;
+    }
+
+    /**
+     * Check if player can WALK to a block position (may require 1 block jump).
+     * Player can only jump 1 block high without effects.
+     */
+    private boolean canWalkToBlock(BlockPos playerPos, BlockPos targetPos) {
+        int heightDiff = targetPos.getY() - playerPos.getY();
+
+        // Can walk to blocks at same level or below
+        if (heightDiff <= 0) return true;
+
+        // Can jump up 1 block only if jump is allowed
+        if (heightDiff == 1 && allowJump.get()) return true;
+
+        // Can't reach blocks 2+ blocks above by walking
+        return false;
     }
 
     /**
@@ -1679,7 +2169,7 @@ public class SuperMiner extends Module {
     }
 
     /**
-     * Direct rotation - move directly to target block
+     * Direct rotation - move directly to target block with smooth interpolation
      */
     private void updateDirectRotation() {
         // Find the first reachable block
@@ -1696,9 +2186,12 @@ public class SuperMiner extends Module {
         // Clamp pitch to user-defined range
         targetPitch = MathHelper.clamp(targetPitch, minP, maxP);
 
-        float speed = rotationSpeed.get().floatValue();
-        serverYaw = lerpAngle(serverYaw, targetYaw, speed);
-        serverPitch = lerpAngle(serverPitch, targetPitch, speed);
+        // Use smooth interpolation - speed is now a smoothing factor (lower = smoother)
+        float smoothFactor = rotationSpeed.get().floatValue() / 180f; // Normalize to 0-1 range
+        smoothFactor = MathHelper.clamp(smoothFactor, 0.05f, 1.0f);
+
+        serverYaw = smoothLerpAngle(serverYaw, targetYaw, smoothFactor);
+        serverPitch = smoothLerpAngle(serverPitch, targetPitch, smoothFactor);
 
         // Also update base for when switching patterns
         baseYaw = serverYaw;
@@ -1706,7 +2199,30 @@ public class SuperMiner extends Module {
     }
 
     /**
-     * Simple linear interpolation for angles
+     * Smooth interpolation for angles using exponential easing
+     * This creates natural-looking movement that slows down as it approaches target
+     */
+    private float smoothLerpAngle(float current, float target, float smoothFactor) {
+        float diff = wrapDegrees(target - current);
+
+        // Exponential smoothing - moves faster when far, slower when close
+        float delta = diff * smoothFactor;
+
+        // Ensure minimum movement to eventually reach target
+        if (Math.abs(diff) > 0.1f && Math.abs(delta) < 0.1f) {
+            delta = Math.signum(diff) * 0.1f;
+        }
+
+        // Snap to target if very close
+        if (Math.abs(diff) < 0.5f) {
+            return target;
+        }
+
+        return current + delta;
+    }
+
+    /**
+     * Simple linear interpolation for angles (used by patterns)
      */
     private float lerpAngle(float current, float target, float speed) {
         float diff = wrapDegrees(target - current);
@@ -1762,6 +2278,11 @@ public class SuperMiner extends Module {
         // not just those within mining range
         boolean includeAllInArea = useArea.get() && usePathfinder.get();
 
+        // Extended scan - when not using area, scan larger radius to find blocks to walk to
+        // This is used when no blocks are directly reachable
+        double extendedRange = range.get() * 3; // Scan 3x range
+        double extendedRangeSq = extendedRange * extendedRange;
+
         int minX, minY, minZ, maxX, maxY, maxZ;
 
         if (useArea.get()) {
@@ -1772,7 +2293,8 @@ public class SuperMiner extends Module {
             maxY = Math.max(pos1.get().getY(), pos2.get().getY());
             maxZ = Math.max(pos1.get().getZ(), pos2.get().getZ());
         } else {
-            int radius = (int) Math.ceil(range.get());
+            // Use extended range for scanning when not using area
+            int radius = (int) Math.ceil(extendedRange);
             minX = playerPos.getX() - radius;
             minY = playerPos.getY() - radius;
             minZ = playerPos.getZ() - radius;
@@ -1819,19 +2341,16 @@ public class SuperMiner extends Module {
                     Vec3d blockCenter = Vec3d.ofCenter(pos);
                     double distSq = eyePos.squaredDistanceTo(blockCenter);
 
-                    // Only filter by range if not using area+pathfinder
-                    if (!includeAllInArea && distSq > rangeSq) continue;
+                    // Skip blocks outside extended range
+                    if (!useArea.get() && distSq > extendedRangeSq) continue;
 
-                    // Check if block is within pitch limits (only for blocks within range)
-                    // For distant blocks with pathfinder, we'll check when we get there
-                    if (distSq <= rangeSq && !isBlockWithinPitchLimits(eyePos, blockCenter)) continue;
+                    // Only filter by range if using area without pathfinder
+                    if (useArea.get() && !includeAllInArea && distSq > rangeSq) continue;
 
-                    // Full reachability check for blocks within mining range (includes raycast)
-                    if (distSq <= rangeSq && !isBlockReachable(eyePos, blockCenter)) continue;
-
+                    // Check basic block validity
                     BlockState state = mc.world.getBlockState(pos);
                     if (state.isAir()) continue;
-                    if (state.getHardness(mc.world, pos) < 0) continue;
+                    if (state.getHardness(mc.world, pos) < 0) continue; // Skip bedrock/unbreakable
 
                     Block block = state.getBlock();
                     if (listMode.get() == ListMode.Whitelist) {
@@ -1840,152 +2359,168 @@ public class SuperMiner extends Module {
                         if (blacklist.get().contains(block)) continue;
                     }
 
-                    if (onlyInstaMine.get()) {
-                        float breakSpeed = state.calcBlockBreakingDelta(mc.player, mc.world, pos);
-                        if (breakSpeed < 1.0f) continue;
-                    }
-
+                    // Add block to list - reachability will be checked when selecting target
                     blocksToMine.add(pos);
                 }
             }
         }
 
-        blocksToMine.sort(Comparator.comparingDouble(pos ->
-                eyePos.squaredDistanceTo(Vec3d.ofCenter(pos))
-        ));
+        // Sort blocks by distance, but prefer blocks that don't require jumping
+        // Blocks requiring jump (above player level) get a distance penalty
+        BlockPos sortPlayerPos = mc.player.getBlockPos();
+        blocksToMine.sort(Comparator.comparingDouble(pos -> {
+            double baseDist = eyePos.squaredDistanceTo(Vec3d.ofCenter(pos));
+
+            // If jump is disabled, heavily penalize blocks that require jumping
+            if (!allowJump.get()) {
+                int heightDiff = pos.getY() - sortPlayerPos.getY();
+                if (heightDiff > 0) {
+                    // Block is above player - requires jump to walk to
+                    // Add significant penalty to prefer walkable blocks
+                    baseDist += 1000.0 * heightDiff;
+                }
+            }
+
+            return baseDist;
+        }));
     }
 
     /**
-     * Click mode - sends mining packets directly
-     * Uses START_DESTROY_BLOCK and optionally STOP_DESTROY_BLOCK for instant break
+     * Click mode - simulates clicking LMB once per block.
+     * Uses keybinds to trigger attack action naturally.
      */
     private void mineBlockClick(BlockPos pos) {
-        if (mc.player == null || mc.world == null || mc.getNetworkHandler() == null) return;
+        if (mc.player == null || mc.world == null) return;
         if (pos == null) return;
 
-        // STRICT VALIDATION: Only mine if we're actually looking at the block
-        if (!isActuallyLookingAt(pos)) {
-            return; // Wait for rotation to complete
-        }
+        // Simulate a single click by pressing and releasing attack key
+        // This triggers Minecraft's natural attack/mining logic
+        KeyBinding attackKey = mc.options.attackKey;
+        IKeyBindingAccessor accessor = (IKeyBindingAccessor) attackKey;
 
-        Direction direction = getBlockDirection(pos);
+        // Increment timesPressed to register a click (like KeyBinding.onTick does)
+        accessor.setTimesPressed(accessor.getTimesPressed() + 1);
+        attackKey.setPressed(true);
 
-        // Send START packet
-        mc.getNetworkHandler().sendPacket(new PlayerActionC2SPacket(
-                PlayerActionC2SPacket.Action.START_DESTROY_BLOCK, pos, direction));
-
-        // Send STOP packet for instant break (OpPrison servers)
-        if (instantBreak.get()) {
-            mc.getNetworkHandler().sendPacket(new PlayerActionC2SPacket(
-                    PlayerActionC2SPacket.Action.STOP_DESTROY_BLOCK, pos, direction));
-        }
-
-        // Swing hand for visual feedback
-        mc.player.swingHand(Hand.MAIN_HAND);
-
-        // Visual block breaking effect
-        mc.world.setBlockBreakingInfo(mc.player.getId(), pos, 10);
+        // Will be released next tick when we don't call this method
     }
 
     /**
      * Hold mode - simulates holding LMB continuously.
-     * Keeps attack key pressed and mines blocks we're looking at.
+     * Just keeps the attack key pressed and lets Minecraft handle the mining.
+     * This is exactly how a real player holds left mouse button.
+     * Optionally resets the hold periodically to prevent stuck mining.
      *
-     * @param pos The block position we're looking at
+     * @param pos The block position we're looking at (used for validation)
      */
     private void mineBlockHold(BlockPos pos) {
-        if (mc.player == null || mc.world == null || mc.interactionManager == null) return;
+        if (mc.player == null || mc.world == null) return;
 
-        // If there are blocks to mine, keep mining
-        if (!blocksToMine.isEmpty()) {
-            // Keep attack key pressed - this is the key for Hold mode!
+        // Check what block we're actually looking at right now
+        BlockPos lookingAt = getBlockLookingAt();
+
+        // Track the block we're currently breaking
+        if (lookingAt != null && blocksToMine.contains(lookingAt)) {
+            BlockState lookingAtState = mc.world.getBlockState(lookingAt);
+            if (!lookingAtState.isAir() && lookingAtState.getHardness(mc.world, lookingAt) >= 0) {
+                // We're looking at a valid block to mine
+                if (currentlyBreakingBlock == null || !currentlyBreakingBlock.equals(lookingAt)) {
+                    // Started breaking a new block
+                    currentlyBreakingBlock = lookingAt;
+                    breakingBlockTicks = 0;
+                } else {
+                    // Still breaking the same block
+                    breakingBlockTicks++;
+                }
+            }
+        }
+
+        // Check if the block we were breaking is now air (broken!)
+        if (currentlyBreakingBlock != null) {
+            BlockState breakingState = mc.world.getBlockState(currentlyBreakingBlock);
+            if (breakingState.isAir()) {
+                // Block was broken! Now we can switch target
+                currentlyBreakingBlock = null;
+                breakingBlockTicks = 0;
+            }
+        }
+
+        // Check if we have a valid block to mine (not just any block in the list)
+        // We need a block that is actually reachable right now
+        BlockPos reachableTarget = getFirstReachableBlock();
+        boolean hasReachableBlock = reachableTarget != null;
+
+        // If there are reachable blocks to mine, keep the attack key pressed
+        if (hasReachableBlock) {
+            // Handle hold reset if enabled
+            if (holdReset.get()) {
+                holdResetTimer++;
+                int resetIntervalTicks = (int) (holdResetInterval.get() * 20); // Convert seconds to ticks
+
+                // Check if we're in the brief pause after releasing
+                if (isInResetPause) {
+                    resetPauseTicks++;
+                    // Keep key released for 2 ticks (100ms) to simulate real release
+                    if (resetPauseTicks >= 2) {
+                        isInResetPause = false;
+                        resetPauseTicks = 0;
+                        // Re-press the key
+                        setAttackKeyPressed(true);
+                        attackKeyPressed = true;
+                    }
+                    return;
+                }
+
+                // Check if it's time to reset
+                if (holdResetTimer >= resetIntervalTicks) {
+                    holdResetTimer = 0;
+                    isInResetPause = true;
+                    // Release the key
+                    setAttackKeyPressed(false);
+                    attackKeyPressed = false;
+                    return;
+                }
+            }
+
+            // Keep attack key pressed - Minecraft will handle the mining automatically
+            // Just like a real player holding LMB
             if (!attackKeyPressed) {
                 setAttackKeyPressed(true);
                 attackKeyPressed = true;
             }
-
-            // For Hold mode: attack the block we're looking at
-            // The key is already pressed, we just need to call attackBlock
-            // Use isActuallyLookingAt to ensure we only mine blocks we're really aiming at
-            if (pos != null && !mc.world.getBlockState(pos).isAir() && blocksToMine.contains(pos)) {
-                if (isActuallyLookingAt(pos)) {
-                    Direction direction = getBlockDirection(pos);
-                    mc.interactionManager.attackBlock(pos, direction);
-                    mc.player.swingHand(Hand.MAIN_HAND);
-                }
-            }
-            // If not looking at valid block, key stays pressed but we don't attack
-            // This mimics a player holding LMB while rotating
         } else {
-            // No blocks to mine - release
+            // No reachable blocks - release and reset timers
+            // This allows the player to walk to other blocks
             if (attackKeyPressed) {
                 setAttackKeyPressed(false);
                 attackKeyPressed = false;
             }
+            holdResetTimer = 0;
+            isInResetPause = false;
+            resetPauseTicks = 0;
         }
     }
 
-    /**
-     * Verify that server rotation is actually pointing at the target block
-     * Uses a tighter check than getBlockLookingAt to ensure accuracy
-     */
-    private boolean isActuallyLookingAt(BlockPos targetPos) {
-        if (mc.player == null || mc.world == null) return false;
-
-        Vec3d eyePos = mc.player.getEyePos();
-        Vec3d lookVec = getVectorForRotation(serverPitch, serverYaw);
-
-        // Raycast with server rotation
-        Vec3d endPos = eyePos.add(lookVec.multiply(range.get()));
-        BlockHitResult hitResult = mc.world.raycast(new RaycastContext(
-                eyePos,
-                endPos,
-                RaycastContext.ShapeType.COLLIDER,
-                RaycastContext.FluidHandling.NONE,
-                mc.player
-        ));
-
-        if (hitResult.getType() != HitResult.Type.BLOCK) {
-            return false;
-        }
-
-        // Check if we hit the exact block we're trying to mine
-        return hitResult.getBlockPos().equals(targetPos);
-    }
-
-    /**
-     * Get the best direction to hit a block from
-     */
-    private Direction getBlockDirection(BlockPos pos) {
-        if (mc.player == null) return Direction.UP;
-
-        Vec3d eyePos = mc.player.getEyePos();
-        Vec3d blockCenter = Vec3d.ofCenter(pos);
-
-        double diffX = blockCenter.x - eyePos.x;
-        double diffY = blockCenter.y - eyePos.y;
-        double diffZ = blockCenter.z - eyePos.z;
-
-        double absX = Math.abs(diffX);
-        double absY = Math.abs(diffY);
-        double absZ = Math.abs(diffZ);
-
-        if (absY > absX && absY > absZ) {
-            return diffY > 0 ? Direction.DOWN : Direction.UP;
-        } else if (absX > absZ) {
-            return diffX > 0 ? Direction.WEST : Direction.EAST;
-        } else {
-            return diffZ > 0 ? Direction.NORTH : Direction.SOUTH;
-        }
-    }
 
 
     /**
      * Sets the attack key state - simulates holding/releasing left mouse button
+     * Based on reference KeybindHandler.realSetKeyBindState
      */
     private void setAttackKeyPressed(boolean pressed) {
         KeyBinding attackKey = mc.options.attackKey;
-        attackKey.setPressed(pressed);
+        if (pressed) {
+            // Simulate key press - need to call both setPressed AND timesPressed
+            // This is how the reference does it with KeyBinding.onTick() + setKeyBindState()
+            if (!attackKey.isPressed()) {
+                // Increment timesPressed to simulate a fresh key press
+                IKeyBindingAccessor accessor = (IKeyBindingAccessor) attackKey;
+                accessor.setTimesPressed(accessor.getTimesPressed() + 1);
+            }
+            attackKey.setPressed(true);
+        } else {
+            attackKey.setPressed(false);
+        }
     }
 
     /**
@@ -2056,12 +2591,6 @@ public class SuperMiner extends Module {
             return false;
         }
 
-        // Blocks directly below player - these are reachable if within range
-        // Player can look down at blocks under their feet
-        if (dy < 0 && dy > -3.0 && horizontalDist < 1.0) {
-            // Block is below player and close - always reachable by looking down
-            return true;
-        }
 
         // Blocks very far below with small horizontal distance
         if (dy < -4.0 && horizontalDist < 0.3) {
@@ -2094,7 +2623,7 @@ public class SuperMiner extends Module {
         }
 
         // Raycast check - ensure we can actually hit this block (no obstacles in the way)
-        if (mc.world != null) {
+        if (mc.world != null && mc.player != null) {
             // Get the block position from blockCenter
             BlockPos targetBlockPos = new BlockPos(
                     (int) Math.floor(blockCenter.x),
@@ -2102,28 +2631,98 @@ public class SuperMiner extends Module {
                     (int) Math.floor(blockCenter.z)
             );
 
-            // Perform raycast from eye to target point
-            net.minecraft.world.RaycastContext raycastContext = new net.minecraft.world.RaycastContext(
+            // First, check for any unbreakable blocks between player and target
+            // This catches blocks that turned into bedrock temporarily
+            if (hasUnbreakableBlockBetween(eyePos, targetPoint, targetBlockPos)) {
+                return false;
+            }
+
+            // Perform raycast from eye to target point using COLLIDER for accurate hit detection
+            RaycastContext raycastContext = new RaycastContext(
                     eyePos,
                     targetPoint,
-                    net.minecraft.world.RaycastContext.ShapeType.OUTLINE,
-                    net.minecraft.world.RaycastContext.FluidHandling.NONE,
+                    RaycastContext.ShapeType.COLLIDER,
+                    RaycastContext.FluidHandling.NONE,
                     mc.player
             );
 
-            net.minecraft.util.hit.BlockHitResult hitResult = mc.world.raycast(raycastContext);
+            BlockHitResult hitResult = mc.world.raycast(raycastContext);
 
             // Check if we hit the target block or something else
-            if (hitResult != null && hitResult.getType() == net.minecraft.util.hit.HitResult.Type.BLOCK) {
+            if (hitResult != null && hitResult.getType() == HitResult.Type.BLOCK) {
                 BlockPos hitPos = hitResult.getBlockPos();
-                // If we hit a different block, the target is not reachable
+                // If we hit a different block, the target is NOT reachable
+                // We can't mine through walls!
                 if (!hitPos.equals(targetBlockPos)) {
-                    return false;
+                    // Check if the hit block is adjacent to target (we might be hitting the edge)
+                    int hitDx = Math.abs(hitPos.getX() - targetBlockPos.getX());
+                    int hitDy = Math.abs(hitPos.getY() - targetBlockPos.getY());
+                    int hitDz = Math.abs(hitPos.getZ() - targetBlockPos.getZ());
+
+                    // If hit block is not adjacent to target, it's definitely blocking
+                    if (hitDx > 1 || hitDy > 1 || hitDz > 1) {
+                        return false; // Block in the way
+                    }
+
+                    // If adjacent, check if hit block is in our mining list
+                    // If it's in the list, we'll mine it first (sorted by distance)
+                    if (!blocksToMine.contains(hitPos)) {
+                        return false; // Hit a block that we won't mine - can't reach target
+                    }
                 }
             }
+            // Don't fail on MISS - block might still be reachable
         }
 
         return true;
+    }
+
+    /**
+     * Check if there are any unbreakable blocks (bedrock, etc.) between the player's eye and the target.
+     * This catches blocks that temporarily turned into bedrock after being mined.
+     * Uses simple ray marching to check blocks along the path.
+     */
+    private boolean hasUnbreakableBlockBetween(Vec3d start, Vec3d end, BlockPos targetPos) {
+        if (mc.world == null) return false;
+
+        Vec3d direction = end.subtract(start);
+        double distance = direction.length();
+
+        if (distance < 0.1) return false;
+
+        // Normalize direction
+        Vec3d step = direction.normalize().multiply(0.3); // Step by 0.3 blocks for more precision
+        Vec3d current = start.add(step); // Start one step ahead to avoid checking player's position
+
+        int maxSteps = (int) (distance / 0.3) + 1;
+
+        for (int i = 0; i < maxSteps; i++) {
+            BlockPos checkPos = new BlockPos(
+                    (int) Math.floor(current.x),
+                    (int) Math.floor(current.y),
+                    (int) Math.floor(current.z)
+            );
+
+            // Skip the target block itself - we want to reach it
+            if (!checkPos.equals(targetPos)) {
+                BlockState state = mc.world.getBlockState(checkPos);
+
+                // Only block if this is an UNBREAKABLE block (hardness < 0, like bedrock)
+                // This catches blocks that temporarily turned into bedrock
+                if (!state.isAir() && state.getHardness(mc.world, checkPos) < 0) {
+                    return true; // Found unbreakable block in the way
+                }
+            }
+
+            current = current.add(step);
+
+            // Stop if we've gone past the target
+            if (current.squaredDistanceTo(start) > distance * distance) {
+                break;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -2214,21 +2813,34 @@ public class SuperMiner extends Module {
     private void onRender(Render3DEvent event) {
         if (!render.get()) return;
 
-        // Render current target (bright)
-        if (currentTarget != null) {
-            event.renderer.box(currentTarget, sideColor.get(), lineColor.get(), shapeMode.get(), 0);
+        // Render current target (the block being mined right now)
+        if (renderCurrentTarget.get() && currentTarget != null) {
+            event.renderer.box(currentTarget, currentTargetSideColor.get(), currentTargetLineColor.get(), shapeMode.get(), 0);
         }
 
-        // Render blocks to mine (more visible than before)
-        SettingColor fadedSide = new SettingColor(sideColor.get().r, sideColor.get().g, sideColor.get().b, 40);
-        SettingColor fadedLine = new SettingColor(lineColor.get().r, lineColor.get().g, lineColor.get().b, 150);
+        // Render next mine target (the next block that will be mined)
+        if (renderNextTarget.get() && nextMineTarget != null && !nextMineTarget.equals(currentTarget)) {
+            event.renderer.box(nextMineTarget, nextTargetSideColor.get(), nextTargetLineColor.get(), shapeMode.get(), 0);
 
-        int renderCount = 0;
-        for (BlockPos pos : blocksToMine) {
-            if (renderCount >= 20) break; // Render up to 20 blocks
-            if (!pos.equals(currentTarget)) {
+            // Draw line from current target to next target
+            if (currentTarget != null) {
+                event.renderer.line(
+                    currentTarget.getX() + 0.5, currentTarget.getY() + 0.5, currentTarget.getZ() + 0.5,
+                    nextMineTarget.getX() + 0.5, nextMineTarget.getY() + 0.5, nextMineTarget.getZ() + 0.5,
+                    nextTargetLineColor.get()
+                );
+            }
+        }
+
+        // Render all blocks to mine (optional, disabled by default)
+        if (renderBlocksToMine.get()) {
+            SettingColor fadedSide = new SettingColor(sideColor.get().r, sideColor.get().g, sideColor.get().b, 40);
+            SettingColor fadedLine = new SettingColor(lineColor.get().r, lineColor.get().g, lineColor.get().b, 150);
+
+            for (BlockPos pos : blocksToMine) {
+                // Skip blocks already rendered as current or next target
+                if (pos.equals(currentTarget) || pos.equals(nextMineTarget)) continue;
                 event.renderer.box(pos, fadedSide, fadedLine, shapeMode.get(), 0);
-                renderCount++;
             }
         }
 
