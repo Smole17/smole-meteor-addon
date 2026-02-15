@@ -1,27 +1,12 @@
 package ru.smole.addon;
 
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.Logger;
-
 import meteordevelopment.meteorclient.addons.MeteorAddon;
 import meteordevelopment.meteorclient.systems.modules.Category;
 import meteordevelopment.meteorclient.systems.modules.Modules;
 import net.minecraft.item.Items;
-import ru.smole.addon.feature.AdvancedSpam;
-import ru.smole.addon.feature.AutoGGTrigger;
-import ru.smole.addon.feature.AutoInventoryClick;
-import ru.smole.addon.feature.BetterMine;
-import ru.smole.addon.feature.CopyTitle;
-import ru.smole.addon.feature.EnchantedGensFishing;
-import ru.smole.addon.feature.MeleeGiftAura;
-import ru.smole.addon.feature.NoRenderEntityWithTag;
-import ru.smole.addon.feature.OPLegendsDungeonsPrestigeAbuse;
-import ru.smole.addon.feature.OneAura;
-import ru.smole.addon.feature.RLAutoSell;
-import ru.smole.addon.feature.RightAura;
-import ru.smole.addon.feature.SmoleInstaMine;
-import ru.smole.addon.feature.SuperMiner;
-import ru.smole.addon.feature.SuperNuker;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+import ru.smole.addon.feature.*;
 
 public class SmoleAddon extends MeteorAddon {
 
@@ -47,6 +32,7 @@ public class SmoleAddon extends MeteorAddon {
         Modules.get().add(new OPLegendsDungeonsPrestigeAbuse());
         Modules.get().add(new MeleeGiftAura());
         Modules.get().add(new SuperMiner());
+        Modules.get().add(new PetRNGFishing());
     }
 
     @Override
