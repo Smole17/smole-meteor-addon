@@ -15,7 +15,7 @@ public class SmoleAddon extends MeteorAddon {
 
     @Override
     public void onInitialize() {
-        LOG.info("Initializing Smole Addon");
+        LOG.info("Initializing Smole Meteor Addon");
 
         Modules.get().add(new RLAutoSell());
         Modules.get().add(new SuperNuker());
