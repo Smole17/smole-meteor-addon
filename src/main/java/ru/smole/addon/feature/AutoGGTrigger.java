@@ -1,5 +1,8 @@
 package ru.smole.addon.feature;
 
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.regex.Pattern;
+
 import lombok.val;
 import meteordevelopment.meteorclient.events.game.ReceiveMessageEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
@@ -11,8 +14,6 @@ import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.meteorclient.utils.player.ChatUtils;
 import meteordevelopment.orbit.EventHandler;
 import ru.smole.addon.SmoleAddon;
-
-import java.util.concurrent.ThreadLocalRandom;
 
 public class AutoGGTrigger extends Module {
 
@@ -38,15 +39,17 @@ public class AutoGGTrigger extends Module {
 
     private final Setting<String> verifyTriggerMessage = sgGeneral.add(new StringSetting.Builder()
             .name("verify-trigger-message")
-            .description("Message to verify gg context.")
+            .description("Pattern to verify gg context.")
             .defaultValue("\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329 GG WAVE ACTIVATED!")
+            .onChanged(v -> verifyTriggerPattern = Pattern.compile(v))
             .build()
     );
 
     private final Setting<String> ggTriggerMessage = sgGeneral.add(new StringSetting.Builder()
             .name("GG-trigger-message")
-            .description("Message to define gg trigger.")
+            .description("Pattern to define gg trigger.")
             .defaultValue("\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329\uE329 Congratulate them with 'gg'!")
+            .onChanged(v -> ggTriggerPattern = Pattern.compile(v))
             .build()
     );
 
@@ -57,8 +60,10 @@ public class AutoGGTrigger extends Module {
             .build()
     );
 
+    private Pattern verifyTriggerPattern = Pattern.compile(verifyTriggerMessage.get());
+    private Pattern ggTriggerPattern = Pattern.compile(ggTriggerMessage.get());
 
-    private String pastPurchase = "";
+    private boolean verified;
     private int ticksLeft;
     private boolean timerTicking;
 
@@ -78,24 +83,35 @@ public class AutoGGTrigger extends Module {
 
     @EventHandler
     public void onChat(ReceiveMessageEvent event) {
-        val text = event.getMessage().getString().trim();
+        try {
+            val msg = event.getMessage();
+            if (msg == null) return;
+            val raw = msg.getString();
+            if (raw == null) return;
+            val text = raw.trim();
 
-        if (text.endsWith(verifyTriggerMessage.get())) {
-            pastPurchase = text;
-            return;
+            if (verifyTriggerPattern.matcher(text).find()) {
+                verified = true;
+                return;
+            }
+
+            if (!verified || !ggTriggerPattern.matcher(text).find()) return;
+
+            val jitter = random.get();
+            ticksLeft = delay.get() + (jitter > 0 ? ThreadLocalRandom.current().nextInt(jitter) : 0);
+            timerTicking = true;
+        } catch (Throwable ignored) {
+            // Never let a throw escape a chat listener: Meteor reports listener exceptions
+            // via ChatUtils.error, which posts to chat and re-enters ReceiveMessageEvent,
+            // producing unbounded recursion and StackOverflowError.
         }
-
-        if (!pastPurchase.endsWith(verifyTriggerMessage.get()) || !text.endsWith(ggTriggerMessage.get())) return;
-
-        ticksLeft = delay.get() + ThreadLocalRandom.current().nextInt(random.get());
-        timerTicking = true;
     }
 
     private void onTick() {
         if (!timerTicking || ticksLeft-- > 0) return;
 
         timerTicking = false;
-        pastPurchase = "";
+        verified = false;
 
         ChatUtils.sendPlayerMsg(ggMessage.get());
     }

@@ -8,7 +8,7 @@ import ru.smole.addon.event.inventory.InventoryOpenEvent;
 public class CopyTitle extends Module {
 
     public CopyTitle() {
-        super(SmoleAddon.CATEGORY, "CopyTitle", "Copy opened gui titles");
+        super(SmoleAddon.CATEGORY, "copy-title", "Copy opened gui titles");
     }
 
     @EventHandler

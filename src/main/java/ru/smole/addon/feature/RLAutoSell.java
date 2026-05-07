@@ -2,7 +2,12 @@ package ru.smole.addon.feature;
 
 import lombok.val;
 import meteordevelopment.meteorclient.events.world.TickEvent;
-import meteordevelopment.meteorclient.settings.*;
+import meteordevelopment.meteorclient.settings.BoolSetting;
+import meteordevelopment.meteorclient.settings.DoubleSetting;
+import meteordevelopment.meteorclient.settings.IntSetting;
+import meteordevelopment.meteorclient.settings.Setting;
+import meteordevelopment.meteorclient.settings.SettingGroup;
+import meteordevelopment.meteorclient.settings.StringSetting;
 import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.meteorclient.utils.player.ChatUtils;
 import meteordevelopment.orbit.EventHandler;
@@ -69,7 +74,7 @@ public class RLAutoSell extends Module {
     );
 
     public RLAutoSell() {
-        super(SmoleAddon.CATEGORY, "rl-autosell", "AutoSell for RL PrisonEvo type servers");
+        super(SmoleAddon.CATEGORY, "RedLine-autosell", "AutoSell for RL PrisonEvo type servers");
     }
 
     @Override

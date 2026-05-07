@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.function.Predicate;
+
 import meteordevelopment.meteorclient.events.packets.PacketEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.pathing.PathManagers;
@@ -58,10 +59,10 @@ public class RightAura extends Module {
 
     // General
 
-    private final Setting<KillAura.Weapon> weapon = sgGeneral.add(new EnumSetting.Builder<KillAura.Weapon>()
+    private final Setting<Weapon> weapon = sgGeneral.add(new EnumSetting.Builder<Weapon>()
             .name("weapon")
             .description("Only clicks an entity when a specified weapon is in your hand.")
-            .defaultValue(KillAura.Weapon.All)
+            .defaultValue(Weapon.All)
             .build()
     );
 
@@ -234,7 +235,7 @@ public class RightAura extends Module {
     private boolean wasPathing = false;
 
     public RightAura() {
-        super(SmoleAddon.CATEGORY, "RightAura", "Clicks specified entities around you.");
+        super(SmoleAddon.CATEGORY, "right-aura", "Clicks specified entities around you.");
     }
 
     @Override
@@ -371,7 +372,7 @@ public class RightAura extends Module {
 
         hitTimer = 0;
     }
-    
+
     private boolean itemInHand() {
         return switch (weapon.get()) {
             case Axe -> mc.player.getMainHandStack().getItem() instanceof AxeItem;
@@ -392,5 +393,14 @@ public class RightAura extends Module {
     public String getInfoString() {
         if (!targets.isEmpty()) return EntityUtils.getName(getTarget());
         return null;
+    }
+
+    public enum Weapon {
+        Sword,
+        Axe,
+        Mace,
+        Trident,
+        All,
+        Any
     }
 }

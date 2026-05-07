@@ -1,9 +1,15 @@
 package ru.smole.addon.feature;
 
+import java.util.regex.Pattern;
+
 import lombok.val;
 import meteordevelopment.meteorclient.events.game.ReceiveMessageEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
-import meteordevelopment.meteorclient.settings.*;
+import meteordevelopment.meteorclient.settings.BoolSetting;
+import meteordevelopment.meteorclient.settings.IntSetting;
+import meteordevelopment.meteorclient.settings.Setting;
+import meteordevelopment.meteorclient.settings.SettingGroup;
+import meteordevelopment.meteorclient.settings.StringSetting;
 import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.meteorclient.utils.player.ChatUtils;
 import meteordevelopment.orbit.EventHandler;
@@ -12,8 +18,6 @@ import net.minecraft.screen.slot.SlotActionType;
 import ru.smole.addon.SmoleAddon;
 import ru.smole.addon.event.inventory.InventoryOpenEvent;
 import ru.smole.addon.util.TextUtil;
-
-import java.util.regex.Pattern;
 
 public class OPLegendsDungeonsPrestigeAbuse extends Module {
 
@@ -72,7 +76,7 @@ public class OPLegendsDungeonsPrestigeAbuse extends Module {
     private double ticksLeft = -1;
 
     public OPLegendsDungeonsPrestigeAbuse() {
-        super(SmoleAddon.CATEGORY, "OP-legends-dungeons-prestige-abuse", "Abuse prestige reset money with Eggsplosion enchant. You should toggle message notification on.");
+        super(SmoleAddon.CATEGORY, "OPLegends-dungeons-prestige-abuse", "Abuse prestige reset money with Eggsplosion enchant. You should toggle message notification on.");
     }
 
     @Override

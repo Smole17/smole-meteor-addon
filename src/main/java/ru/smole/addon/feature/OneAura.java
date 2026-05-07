@@ -1,6 +1,7 @@
 package ru.smole.addon.feature;
 
 import java.util.Set;
+
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.settings.BoolSetting;
 import meteordevelopment.meteorclient.settings.DoubleSetting;
@@ -76,7 +77,7 @@ public class OneAura extends Module {
     );
 
     public OneAura() {
-        super(SmoleAddon.CATEGORY, "OneAura", "KillAura but killing only one and only once");
+        super(SmoleAddon.CATEGORY, "one-aura", "KillAura but killing only one and only once");
     }
 
     private Entity primary;

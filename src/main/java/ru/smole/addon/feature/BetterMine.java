@@ -1,13 +1,17 @@
 package ru.smole.addon.feature;
 
-import meteordevelopment.meteorclient.settings.*;
+import meteordevelopment.meteorclient.settings.BoolSetting;
+import meteordevelopment.meteorclient.settings.DoubleSetting;
+import meteordevelopment.meteorclient.settings.IntSetting;
+import meteordevelopment.meteorclient.settings.Setting;
+import meteordevelopment.meteorclient.settings.SettingGroup;
 import meteordevelopment.meteorclient.systems.modules.Module;
 import ru.smole.addon.SmoleAddon;
 
 public class BetterMine extends Module {
 
     public BetterMine() {
-        super(SmoleAddon.CATEGORY, "BetterMine", "Feel yourself like superhero");
+        super(SmoleAddon.CATEGORY, "better-mine", "Feel yourself like superhero");
     }
 
     private final SettingGroup sgGeneral = settings.getDefaultGroup();

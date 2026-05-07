@@ -73,7 +73,7 @@ public class EnchantedGensFishing extends Module {
     private int autoCastCheckTimer;
     
     public EnchantedGensFishing() {
-        super(SmoleAddon.CATEGORY, "enchanted-gens-auto-fish", "Automatically fishes for you on EnchantedMC gens.");
+        super(SmoleAddon.CATEGORY, "enchantedMC-gens-auto-fish", "Automatically fishes for you on EnchantedMC gens.");
     }
     
     @Override

@@ -128,7 +128,7 @@ public class MeleeGiftAura extends Module {
     private boolean wasPathing = false;
 
     public MeleeGiftAura() {
-        super(SmoleAddon.CATEGORY, "MeleeGiftAura", "Clicks gifts on MeleeSim around you.");
+        super(SmoleAddon.CATEGORY, "MeleeSim-gift-aura", "Clicks gifts on MeleeSim around you.");
     }
 
     @Override

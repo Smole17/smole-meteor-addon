@@ -1,18 +1,15 @@
 package ru.smole.addon.feature;
 
-import lombok.val;
+import java.util.Set;
+
 import meteordevelopment.meteorclient.settings.EntityTypeListSetting;
 import meteordevelopment.meteorclient.settings.Setting;
 import meteordevelopment.meteorclient.settings.SettingGroup;
 import meteordevelopment.meteorclient.settings.StringSetting;
-import meteordevelopment.meteorclient.systems.modules.Categories;
 import meteordevelopment.meteorclient.systems.modules.Module;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.EntityType;
-import net.minecraft.text.Text;
 import ru.smole.addon.SmoleAddon;
-
-import java.util.Set;
 
 public class NoRenderEntityWithTag extends Module {
 
@@ -29,7 +26,7 @@ public class NoRenderEntityWithTag extends Module {
             .build());
 
     public NoRenderEntityWithTag() {
-        super(SmoleAddon.CATEGORY, "no-entity-w-tag", "Disables entities with certain name tag.");
+        super(SmoleAddon.CATEGORY, "no-tagged-entity", "Disables entities with certain name tag.");
     }
 
     public boolean noEntity(Entity entity) {
