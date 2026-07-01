@@ -4,6 +4,7 @@ import java.util.List;
 
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
 
@@ -28,12 +29,6 @@ public class PathExecutor {
     private int stuckTicks = 0;
     private static final int STUCK_THRESHOLD = 40; // 2 seconds (was 1 second)
     private static final double STUCK_DISTANCE = 0.1;
-    private int recalcAttempts = 0;
-    private static final int MAX_RECALC_ATTEMPTS = 3; // Stop trying after 3 failed attempts
-
-    // Smoothing
-    private int ticksSinceLastWaypoint = 0;
-    private static final int MAX_TICKS_PER_WAYPOINT = 200; // 10 seconds max per waypoint (was 5)
 
     public PathExecutor() {
     }
@@ -54,8 +49,6 @@ public class PathExecutor {
         this.active = path != null && !path.isEmpty();
         this.stuckTicks = 0;
         this.lastPosition = null;
-        this.ticksSinceLastWaypoint = 0;
-        this.recalcAttempts = 0; // Reset attempts on new path
     }
 
     /**
@@ -107,23 +100,6 @@ public class PathExecutor {
     }
 
     /**
-     * Request path recalculation (called when stuck)
-     * Returns false if we've tried too many times
-     */
-    public boolean needsRecalculation() {
-        if (recalcAttempts >= MAX_RECALC_ATTEMPTS) {
-            // Tried too many times, give up pathfinding
-            return false;
-        }
-
-        boolean needsRecalc = isStuck() || ticksSinceLastWaypoint >= MAX_TICKS_PER_WAYPOINT;
-        if (needsRecalc) {
-            recalcAttempts++;
-        }
-        return needsRecalc;
-    }
-
-    /**
      * Tick the path executor - returns movement inputs
      *
      * @return MovementInput with forward, strafe, jump, sprint values
@@ -145,7 +121,6 @@ public class PathExecutor {
             }
         }
         lastPosition = playerPos;
-        ticksSinceLastWaypoint++;
 
         BlockPos target = getCurrentTarget();
 
@@ -161,7 +136,6 @@ public class PathExecutor {
             }
             target = getCurrentTarget();
             stuckTicks = 0;
-            ticksSinceLastWaypoint = 0;
         }
 
         if (target == null) {
@@ -175,18 +149,12 @@ public class PathExecutor {
         double horizontalDist = getHorizontalDistance(playerPos, targetCenter);
         double verticalDist = Math.abs(targetCenter.y - playerPos.y);
 
-        // More lenient reach check - consider reached if close horizontally and not too far vertically
-        boolean reachedWaypoint = horizontalDist < reachDistance && verticalDist < 2.0;
-
-        // Also consider reached if we're on the same block
         BlockPos playerBlock = mc.player.getBlockPos();
-        if (playerBlock.equals(target) || playerBlock.equals(target.down())) {
-            reachedWaypoint = true;
-        }
+        boolean reachedWaypoint = WalkMath.isWaypointReached(
+                playerBlock.equals(target), horizontalDist, verticalDist, reachDistance);
 
         if (reachedWaypoint) {
             currentIndex++;
-            ticksSinceLastWaypoint = 0;
             stuckTicks = 0;
 
             if (currentIndex >= path.size()) {
@@ -227,8 +195,8 @@ public class PathExecutor {
                 input.forward = true;
             }
         } else {
-            // Target is behind - move forward anyway (player should turn)
-            input.forward = true;
+            // Target is far off-angle: turn in place (the caller applies
+            // input.targetYaw/targetPitch); walking now would leave the path.
         }
 
         // Jump if target is above us or if we need to cross a gap
@@ -252,13 +220,16 @@ public class PathExecutor {
                 shouldJump = true;
             }
 
-            // Jump if there's a gap in front (air below the next block)
+            // Jump if there's a gap toward the waypoint (probe the block in the
+            // MOVEMENT direction — the look direction may briefly differ while
+            // the turn catches up).
             if (mc.player.isOnGround() && horizontalDist > 1.0 && horizontalDist < 4.0) {
-                // Check if there's a gap between player and target
                 BlockPos playerFeet = mc.player.getBlockPos();
-                BlockPos inFront = playerFeet.offset(mc.player.getHorizontalFacing());
+                Direction moveDir = Math.abs(dx) > Math.abs(dz)
+                        ? (dx > 0 ? Direction.EAST : Direction.WEST)
+                        : (dz > 0 ? Direction.SOUTH : Direction.NORTH);
+                BlockPos inFront = playerFeet.offset(moveDir);
                 if (mc.world != null && !MovementHelper.isSafeToStandAt(mc.world, inFront)) {
-                    // There's a gap - need to jump
                     shouldJump = true;
                 }
             }
@@ -274,9 +245,10 @@ public class PathExecutor {
             input.sprint = true;
         }
 
-        // Calculate target rotation (for server-side rotation if needed)
+        // Walk rotation: yaw toward the waypoint, mild pitch toward its top
+        // face. The caller (SuperMiner.applyPathfindingMovement) applies these.
         input.targetYaw = targetYaw;
-        input.targetPitch = (float) -Math.toDegrees(Math.atan2(dy, horizontalDist));
+        input.targetPitch = WalkMath.computeWalkPitch(mc.player.getEyeY(), target.getY() + 1.0, horizontalDist);
 
         return input;
     }
@@ -289,7 +261,7 @@ public class PathExecutor {
 
         // Set movement keys
         mc.options.forwardKey.setPressed(input.forward);
-        mc.options.backKey.setPressed(input.backward);
+        mc.options.backKey.setPressed(false);
         mc.options.leftKey.setPressed(input.strafe < -0.1);
         mc.options.rightKey.setPressed(input.strafe > 0.1);
         mc.options.jumpKey.setPressed(input.jump);
@@ -314,7 +286,6 @@ public class PathExecutor {
      */
     public static class MovementInput {
         public boolean forward = false;
-        public boolean backward = false;
         public float strafe = 0; // -1 = left, 1 = right
         public boolean jump = false;
         public boolean sprint = false;

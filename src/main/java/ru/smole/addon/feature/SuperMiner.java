@@ -1412,7 +1412,6 @@ public class SuperMiner extends Module {
 
         PathExecutor.MovementInput adjusted = new PathExecutor.MovementInput();
         adjusted.forward = input.forward;
-        adjusted.backward = input.backward;
         adjusted.strafe = input.strafe;
         adjusted.jump = allowJump.get() && input.jump;
         adjusted.sprint = input.sprint;
