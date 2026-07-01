@@ -3,9 +3,11 @@ package ru.smole.addon.pathfinder;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.PriorityQueue;
+import java.util.Set;
 
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.util.math.BlockPos;
@@ -29,6 +31,7 @@ public class AStarPathfinder {
     private final int maxFallHeight;
     private final boolean allowDiagonal;
     private final boolean allowJump;
+    private final int[][] moves;
 
     private boolean calculating = false;
 
@@ -41,6 +44,7 @@ public class AStarPathfinder {
         this.maxFallHeight = maxFallHeight;
         this.allowDiagonal = allowDiagonal;
         this.allowJump = allowJump;
+        this.moves = buildMoves();
     }
 
     /**
@@ -56,79 +60,71 @@ public class AStarPathfinder {
     public List<BlockPos> findPath(World world, BlockPos start, BlockPos goal) {
         calculating = true;
 
-        // Open set (nodes to evaluate) - priority queue sorted by fCost
         PriorityQueue<PathNode> openSet = new PriorityQueue<>(
                 Comparator.comparingDouble(n -> n.fCost)
         );
-
-        // Closed set (already evaluated nodes)
         Map<Long, PathNode> allNodes = new HashMap<>();
+        Set<Long> closed = new HashSet<>();
 
-        // Initialize start node
         PathNode startNode = new PathNode(start.getX(), start.getY(), start.getZ(), goal);
         startNode.gCost = 0;
         startNode.fCost = startNode.hCost;
         openSet.add(startNode);
-        allNodes.put(PathNode.hash(start.getX(), start.getY(), start.getZ()), startNode);
+        allNodes.put(BlockPos.asLong(start.getX(), start.getY(), start.getZ()), startNode);
 
-        // Track closest node to goal (for partial path)
         PathNode closestNode = startNode;
         double closestDistance = startNode.hCost;
 
         int iterations = 0;
 
         while (!openSet.isEmpty() && calculating && iterations < maxIterations) {
-            iterations++;
-
             PathNode current = openSet.poll();
 
-            // Update closest node
+            // Lazy deletion: a node can sit in the queue multiple times with
+            // stale priorities; only the first (best) poll is expanded.
+            if (!closed.add(BlockPos.asLong(current.x, current.y, current.z))) continue;
+
+            iterations++;
+
             if (current.hCost < closestDistance) {
                 closestNode = current;
                 closestDistance = current.hCost;
             }
 
-            // Check if we reached the goal
             if (current.x == goal.getX() && current.y == goal.getY() && current.z == goal.getZ()) {
                 calculating = false;
                 return reconstructPath(current);
             }
 
-            // Evaluate neighbors
-            for (int[] move : getMoves()) {
+            for (int[] move : moves) {
                 int nx = current.x + move[0];
                 int ny = current.y + move[1];
                 int nz = current.z + move[2];
 
-                // Calculate movement cost
+                long key = BlockPos.asLong(nx, ny, nz);
+                if (closed.contains(key)) continue;
+
                 double moveCost = calculateMoveCost(world, current.x, current.y, current.z, nx, ny, nz, move);
                 if (moveCost >= INF_COST) continue;
 
-                long hash = PathNode.hash(nx, ny, nz);
-                PathNode neighbor = allNodes.get(hash);
-
+                PathNode neighbor = allNodes.get(key);
                 if (neighbor == null) {
                     neighbor = new PathNode(nx, ny, nz, goal);
-                    allNodes.put(hash, neighbor);
+                    allNodes.put(key, neighbor);
                 }
 
                 double tentativeG = current.gCost + moveCost;
-
                 if (tentativeG < neighbor.gCost) {
                     neighbor.parent = current;
                     neighbor.gCost = tentativeG;
                     neighbor.fCost = tentativeG + neighbor.hCost;
-
-                    if (!openSet.contains(neighbor)) {
-                        openSet.add(neighbor);
-                    }
+                    openSet.add(neighbor); // re-insert; stale copies skipped via `closed`
                 }
             }
         }
 
         calculating = false;
 
-        // Return partial path to closest node if no complete path found
         if (closestNode != startNode && closestDistance < startNode.hCost) {
             return reconstructPath(closestNode);
         }
@@ -140,7 +136,7 @@ public class AStarPathfinder {
      * Get all possible movement directions
      * Based on reference pathfinder Moves enum
      */
-    private int[][] getMoves() {
+    private int[][] buildMoves() {
         List<int[]> moves = new ArrayList<>();
 
         // TRAVERSE - Cardinal directions (flat) - like TRAVERSE_NORTH/SOUTH/EAST/WEST
@@ -163,22 +159,6 @@ public class AStarPathfinder {
             moves.add(new int[]{-1, 1, 0});
             moves.add(new int[]{0, 1, 1});
             moves.add(new int[]{0, 1, -1});
-
-            // Gap jumps (jump over 1 block gap) - horizontal distance 2
-            moves.add(new int[]{2, 0, 0});
-            moves.add(new int[]{-2, 0, 0});
-            moves.add(new int[]{0, 0, 2});
-            moves.add(new int[]{0, 0, -2});
-
-            // Gap jumps with elevation change (+1 or -1)
-            moves.add(new int[]{2, 1, 0});
-            moves.add(new int[]{-2, 1, 0});
-            moves.add(new int[]{0, 1, 2});
-            moves.add(new int[]{0, 1, -2});
-            moves.add(new int[]{2, -1, 0});
-            moves.add(new int[]{-2, -1, 0});
-            moves.add(new int[]{0, -1, 2});
-            moves.add(new int[]{0, -1, -2});
 
             // Diagonal ascend (jump up 1 while moving diagonally)
             if (allowDiagonal) {
@@ -228,42 +208,31 @@ public class AStarPathfinder {
      */
     private double calculateMoveCost(World world, int fromX, int fromY, int fromZ, int toX, int toY, int toZ, int[] move) {
         BlockPos to = new BlockPos(toX, toY, toZ);
-        BlockPos from = new BlockPos(fromX, fromY, fromZ);
 
         // Check if chunk is loaded
         if (!world.isChunkLoaded(toX >> 4, toZ >> 4)) {
             return INF_COST;
         }
 
-        // Calculate horizontal distance
-        int horizDist = Math.abs(move[0]) + Math.abs(move[2]);
         boolean isDiagonal = move[0] != 0 && move[2] != 0;
         boolean isAscending = move[1] > 0;
         boolean isDescending = move[1] < 0;
 
-        // Check head clearance for any vertical movement or jump
-        if (isAscending || horizDist >= 2) {
-            BlockPos headSpace = new BlockPos(fromX, fromY + 2, fromZ);
-            if (!MovementHelper.canWalkThrough(world, headSpace)) {
-                return INF_COST;
-            }
-        }
-
-        // Check destination walkability
-        if (!MovementHelper.canWalkThrough(world, new BlockPos(toX, toY + 1, toZ)) ||
-                !MovementHelper.canWalkThrough(world, new BlockPos(toX, toY + 2, toZ))) {
+        // Jump arc needs headroom above the CURRENT position only; the
+        // destination itself is validated by isSafeToStandAt (2 blocks tall).
+        if (isAscending && !MovementHelper.canWalkThrough(world, new BlockPos(fromX, fromY + 2, fromZ))) {
             return INF_COST;
         }
 
         // Check if destination is valid (can stand there)
         if (!MovementHelper.isSafeToStandAt(world, to)) {
-            // Maybe we can fall to a safe position (only for horizontal moves without Y change)
-            if (move[1] == 0 && horizDist <= 2) {
+            // Maybe we can fall to a safe position (only for flat cardinal moves)
+            if (move[1] == 0 && !isDiagonal) {
+                if (!MovementHelper.canFitAt(world, to)) return INF_COST;
                 int fallDist = MovementHelper.getFallDistance(world, to);
                 if (fallDist > 0 && fallDist <= maxFallHeight) {
                     BlockPos landingPos = to.down(fallDist);
                     if (MovementHelper.isSafeToStandAt(world, landingPos)) {
-                        // Check path through air is clear
                         boolean canFall = true;
                         for (int i = 1; i < fallDist; i++) {
                             if (!MovementHelper.canWalkThrough(world, to.down(i))) {
@@ -282,52 +251,19 @@ public class AStarPathfinder {
 
         double cost;
 
-        // Gap jump (2 blocks horizontal in one direction)
-        if (horizDist == 2 && !isDiagonal) {
-            // Check that we can pass through the air above the gap
-            int midX = fromX + move[0] / 2;
-            int midZ = fromZ + move[2] / 2;
-            BlockPos midLow = new BlockPos(midX, fromY, midZ);
-            BlockPos midHigh = new BlockPos(midX, fromY + 1, midZ);
-            BlockPos midTop = new BlockPos(midX, fromY + 2, midZ);
-
-            if (!MovementHelper.canWalkThrough(world, midLow) ||
-                    !MovementHelper.canWalkThrough(world, midHigh) ||
-                    !MovementHelper.canWalkThrough(world, midTop)) {
-                return INF_COST;
-            }
-
-            // Gap jump with height change
-            if (isAscending) {
-                // Check extra head room at destination
-                if (!MovementHelper.canWalkThrough(world, new BlockPos(toX, toY + 3, toZ))) {
-                    return INF_COST;
-                }
-                cost = JUMP_COST * 2.0;
-            } else if (isDescending) {
-                cost = JUMP_COST * 1.2;
-            } else {
-                cost = JUMP_COST * 1.5;
-            }
-        }
         // Diagonal movement
-        else if (isDiagonal) {
-            // Check both adjacent blocks for diagonal movement
+        if (isDiagonal) {
             BlockPos side1 = new BlockPos(fromX + move[0], fromY, fromZ);
             BlockPos side2 = new BlockPos(fromX, fromY, fromZ + move[2]);
 
-            // Need to be able to fit through at least one side
-            boolean canPassSide1 = MovementHelper.canWalkThrough(world, side1) &&
-                    MovementHelper.canWalkThrough(world, side1.up());
-            boolean canPassSide2 = MovementHelper.canWalkThrough(world, side2) &&
-                    MovementHelper.canWalkThrough(world, side2.up());
+            boolean canPassSide1 = MovementHelper.canFitAt(world, side1);
+            boolean canPassSide2 = MovementHelper.canFitAt(world, side2);
 
             if (!canPassSide1 && !canPassSide2) {
                 return INF_COST;
             }
             cost = DIAGONAL_COST;
 
-            // If diagonal with ascend/descend
             if (isAscending) {
                 cost += JUMP_COST;
             } else if (isDescending) {
@@ -336,10 +272,6 @@ public class AStarPathfinder {
         }
         // Ascending (jumping up 1 block)
         else if (isAscending) {
-            // Extra check for head room above destination
-            if (!MovementHelper.canWalkThrough(world, new BlockPos(toX, toY + 3, toZ))) {
-                return INF_COST;
-            }
             cost = JUMP_COST;
         }
         // Descending (drop down 1+ blocks)
@@ -354,7 +286,6 @@ public class AStarPathfinder {
                 }
             }
 
-            // Cost increases with fall height
             cost = WALK_COST + fallHeight * FALL_COST;
         }
         // Normal horizontal walk
@@ -381,7 +312,9 @@ public class AStarPathfinder {
     }
 
     /**
-     * Smooth the path using line-of-sight checks
+     * Smooth the path using line-of-sight checks. Only same-Y runs may be
+     * merged: collapsing step-ups produced 2-block rises the executor cannot
+     * climb.
      */
     public List<BlockPos> smoothPath(List<BlockPos> path) {
         if (path == null || path.size() <= 2) return path;
@@ -393,9 +326,8 @@ public class AStarPathfinder {
         while (current < path.size() - 1) {
             int furthest = current + 1;
 
-            // Find furthest visible point
             for (int i = path.size() - 1; i > current + 1; i--) {
-                if (hasLineOfSight(path.get(current), path.get(i))) {
+                if (isSameYRun(path, current, i) && hasLineOfSight(path.get(current), path.get(i))) {
                     furthest = i;
                     break;
                 }
@@ -406,6 +338,14 @@ public class AStarPathfinder {
         }
 
         return smoothed;
+    }
+
+    private boolean isSameYRun(List<BlockPos> path, int from, int to) {
+        int y = path.get(from).getY();
+        for (int i = from + 1; i <= to; i++) {
+            if (path.get(i).getY() != y) return false;
+        }
+        return true;
     }
 
     /**

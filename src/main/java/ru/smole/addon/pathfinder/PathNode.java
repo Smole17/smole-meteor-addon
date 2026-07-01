@@ -11,7 +11,6 @@ public class PathNode {
     public double hCost;                      // Heuristic cost to goal
     public double fCost = Double.MAX_VALUE;  // Total cost (g + h)
     public PathNode parent = null;
-    public int heapIndex = -1;
 
     public PathNode(int x, int y, int z, BlockPos goal) {
         this.x = x;
@@ -36,14 +35,6 @@ public class PathNode {
         return new BlockPos(x, y, z);
     }
 
-    public static long hash(int x, int y, int z) {
-        long hash = 3241L;
-        hash = 3457689L * hash + x;
-        hash = 8734625L * hash + y;
-        hash = 2873465L * hash + z;
-        return hash;
-    }
-
     @Override
     public boolean equals(Object obj) {
         if (!(obj instanceof PathNode other)) return false;
@@ -52,7 +43,7 @@ public class PathNode {
 
     @Override
     public int hashCode() {
-        return (int) hash(x, y, z);
+        return Long.hashCode(BlockPos.asLong(x, y, z));
     }
 
     @Override
