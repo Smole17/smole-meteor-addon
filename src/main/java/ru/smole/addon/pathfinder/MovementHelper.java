@@ -41,17 +41,23 @@ public class MovementHelper {
         // Air is always passable
         if (state.isAir()) return true;
 
-        // Check if block has no collision (most reliable check)
+        // Hazards FIRST: fire, cobweb, portals, berry bushes, powder snow and
+        // source fluids all have empty collision shapes, so they must be
+        // rejected before the empty-collision-shape shortcut below — otherwise
+        // the pathfinder walks through lava and cobwebs.
+        if (block == Blocks.FIRE || block == Blocks.SOUL_FIRE) return false;
+        if (block == Blocks.COBWEB) return false;
+        if (block == Blocks.END_PORTAL || block == Blocks.NETHER_PORTAL) return false;
+        if (block == Blocks.SWEET_BERRY_BUSH) return false;
+        if (block == Blocks.POWDER_SNOW) return false;
+        if (!state.getFluidState().isEmpty()) return false;
+
+        // No collision -> passable (plants, grass, torches, etc.)
         if (state.getCollisionShape(world, pos).isEmpty()) return true;
 
         // Flowers, grass, etc are passable
         if (block instanceof PlantBlock) return true;
         if (block instanceof TallPlantBlock) return true;
-
-        // Fire, cobweb, portals are not passable
-        if (block == Blocks.FIRE) return false;
-        if (block == Blocks.COBWEB) return false;
-        if (block == Blocks.END_PORTAL) return false;
 
         // Open doors/gates are passable
         if (block instanceof DoorBlock) {
@@ -63,12 +69,6 @@ public class MovementHelper {
 
         // Trapdoors are not passable (unless open and horizontal)
         if (block instanceof TrapdoorBlock) {
-            return false;
-        }
-
-        // Fluids - only walk through if at surface
-        FluidState fluidState = state.getFluidState();
-        if (!fluidState.isEmpty()) {
             return false;
         }
 
@@ -196,6 +196,9 @@ public class MovementHelper {
         int fall = 0;
         BlockPos check = pos.down();
         while (!canStandOn(world, check) && fall < 256) {
+            // A block we can neither stand on nor pass through is a hazard or
+            // obstruction (lava, fire, cobweb, closed trapdoor...): no landing.
+            if (!canWalkThrough(world, check)) return Integer.MAX_VALUE;
             fall++;
             check = check.down();
         }
