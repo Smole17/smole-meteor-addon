@@ -7,31 +7,55 @@ import java.util.Map;
 
 /**
  * Pure sweep-aim controller: leads the crosshair across a field of aim
- * candidates with a bounded per-tick turn, greedy nearest-angle target
- * selection, stuck-target exclusion, and distance-attenuated jitter.
- * Deliberately free of Minecraft classes so it is unit-testable.
+ * candidates with a bounded per-tick turn that eases out near the target,
+ * cost-based target selection (angle from current look + caller-supplied
+ * bias), a break-time-aware stuck exclusion, and distance-attenuated jitter
+ * that dies completely in a dead zone around the aim point so break progress
+ * can accumulate. Deliberately free of Minecraft classes so it is
+ * unit-testable.
  */
 public final class SweepAimController {
 
-    /** An aimable block: id is BlockPos.asLong(), yaw/pitch aim at its target point. */
-    public record Candidate(long id, float yaw, float pitch) {}
+    /**
+     * An aimable block: id is BlockPos.asLong(), yaw/pitch aim at its target
+     * point. costBias (degrees) raises the selection score of slow or far
+     * blocks so quick nearby ones win; breakTicks is the expected number of
+     * ticks the current tool needs to break the block and extends the
+     * anti-stuck budget accordingly.
+     */
+    public record Candidate(long id, float yaw, float pitch, float costBias, int breakTicks) {
+        public Candidate(long id, float yaw, float pitch) {
+            this(id, yaw, pitch, 0f, 1);
+        }
+    }
 
     public record Aim(float yaw, float pitch) {}
 
     public static final long NO_TARGET = Long.MIN_VALUE;
 
-    private final int maxTargetTicks;
+    /** Below this angular distance the crosshair rests on the aim point:
+     *  jitter is fully suppressed so the block actually breaks. */
+    private static final float DEAD_ZONE_DEG = 2.5f;
+    /** Ease-out: inside this distance the per-tick step shrinks with distance. */
+    private static final float SLOWDOWN_RADIUS_DEG = 40f;
+    private static final float MIN_STEP_FACTOR = 0.25f;
+    /** A glide that never lands (occluded aim point, absurd rotation speed)
+     *  is abandoned eventually, independent of the dwell budget. */
+    private static final int TRAVEL_CAP_TICKS = 100;
+
+    private final int failsafeTicks;
     private final int exclusionTtl;
     private final float jitterFalloffDeg;
 
     private long targetId = NO_TARGET;
-    private int targetTicks = 0;
+    private int dwellTicks = 0;
+    private int travelTicks = 0;
     private final Map<Long, Integer> excluded = new HashMap<>();
 
-    public SweepAimController(int maxTargetTicks, int exclusionTtl, float jitterFalloffDeg) {
-        this.maxTargetTicks = maxTargetTicks;
+    public SweepAimController(int failsafeTicks, int exclusionTtl, float jitterFalloffDeg) {
+        this.failsafeTicks = failsafeTicks;
         this.exclusionTtl = exclusionTtl;
-        this.jitterFalloffDeg = jitterFalloffDeg;
+        this.jitterFalloffDeg = Math.max(jitterFalloffDeg, DEAD_ZONE_DEG + 0.001f);
     }
 
     public long targetId() {
@@ -40,14 +64,15 @@ public final class SweepAimController {
 
     public void reset() {
         targetId = NO_TARGET;
-        targetTicks = 0;
+        dwellTicks = 0;
+        travelTicks = 0;
         excluded.clear();
     }
 
     /**
      * One tick of the sweep. Candidates are the currently reachable filtered
      * blocks; a candidate disappearing from the list means it broke (or became
-     * unreachable) and the sweep flows on to the nearest remaining one.
+     * unreachable) and the sweep flows on to the best remaining one.
      */
     public Aim tick(float curYaw, float curPitch, float maxStepDeg,
                     float jitterYaw, float jitterPitch, List<Candidate> candidates) {
@@ -56,28 +81,47 @@ public final class SweepAimController {
 
         Candidate target = find(candidates, targetId);
 
-        // Anti-stuck: a target that survives too long under the crosshair is
-        // temporarily excluded (unbreakable, or raycast keeps missing it).
-        if (target != null && ++targetTicks > maxTargetTicks) {
-            excluded.put(targetId, exclusionTtl);
-            target = null;
+        // Anti-stuck: the dwell budget scales with the block's expected break
+        // time and only counts while the crosshair rests on the target — a
+        // long glide at a low rotation speed is not "stuck". The travel cap
+        // abandons targets the crosshair never manages to land on.
+        if (target != null) {
+            boolean onTarget = angularDistance(curYaw, curPitch, target.yaw(), target.pitch()) <= DEAD_ZONE_DEG;
+            if (onTarget ? ++dwellTicks > targetBudget(target) : ++travelTicks > TRAVEL_CAP_TICKS) {
+                excluded.put(targetId, exclusionTtl);
+                target = null;
+            }
         }
 
         if (target == null) {
-            target = selectNearest(curYaw, curPitch, candidates);
+            target = selectBest(curYaw, curPitch, candidates);
             targetId = target == null ? NO_TARGET : target.id();
-            targetTicks = 0;
+            dwellTicks = 0;
+            travelTicks = 0;
         }
 
         if (target == null) return new Aim(curYaw, curPitch);
 
         float distance = angularDistance(curYaw, curPitch, target.yaw(), target.pitch());
-        float yaw = stepAngle(curYaw, target.yaw(), maxStepDeg);
-        float pitch = stepAngle(curPitch, target.pitch(), maxStepDeg);
 
-        // Jitter fades out near the target so the crosshair actually lands.
-        float attenuation = Math.min(1f, distance / jitterFalloffDeg);
+        // Ease-out landing: full speed far away, decelerating close in, so
+        // the crosshair settles on the block instead of ticking past it.
+        float ease = Math.max(MIN_STEP_FACTOR, Math.min(1f, distance / SLOWDOWN_RADIUS_DEG));
+        float step = maxStepDeg * ease;
+        float yaw = stepAngle(curYaw, target.yaw(), step);
+        float pitch = stepAngle(curPitch, target.pitch(), step);
+
+        // Jitter fades toward the target and dies inside the dead zone; the
+        // returned aim feeds back as next tick's position, so any residual
+        // jitter on target would wobble the crosshair off the block forever.
+        float attenuation = distance <= DEAD_ZONE_DEG
+            ? 0f
+            : Math.min(1f, (distance - DEAD_ZONE_DEG) / (jitterFalloffDeg - DEAD_ZONE_DEG));
         return new Aim(yaw + jitterYaw * attenuation, pitch + jitterPitch * attenuation);
+    }
+
+    private int targetBudget(Candidate target) {
+        return failsafeTicks + Math.max(0, target.breakTicks() - 1);
     }
 
     private void tickExclusions() {
@@ -104,14 +148,14 @@ public final class SweepAimController {
         return null;
     }
 
-    private Candidate selectNearest(float yaw, float pitch, List<Candidate> candidates) {
+    private Candidate selectBest(float yaw, float pitch, List<Candidate> candidates) {
         Candidate best = null;
-        float bestDist = Float.MAX_VALUE;
+        float bestScore = Float.MAX_VALUE;
         for (Candidate c : candidates) {
             if (excluded.containsKey(c.id())) continue;
-            float dist = angularDistance(yaw, pitch, c.yaw(), c.pitch());
-            if (dist < bestDist) {
-                bestDist = dist;
+            float score = angularDistance(yaw, pitch, c.yaw(), c.pitch()) + c.costBias();
+            if (score < bestScore) {
+                bestScore = score;
                 best = c;
             }
         }

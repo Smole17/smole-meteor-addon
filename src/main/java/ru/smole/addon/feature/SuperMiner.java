@@ -36,6 +36,7 @@ import ru.smole.addon.SmoleAddon;
 import ru.smole.addon.feature.superminer.ListMode;
 import ru.smole.addon.feature.superminer.MineMode;
 import ru.smole.addon.feature.superminer.SweepAimController;
+import ru.smole.addon.feature.superminer.WalkTargetExclusions;
 import ru.smole.addon.feature.superminer.pattern.EllipsePattern;
 import ru.smole.addon.feature.superminer.pattern.HeartPattern;
 import ru.smole.addon.feature.superminer.pattern.LimaconPattern;
@@ -68,10 +69,14 @@ public class SuperMiner extends Module {
     // =========================================================================
 
     private static final int SCAN_INTERVAL = 10;
-    private static final int MAX_TARGET_TICKS = 100;
+    // Sweep target budget = expected break ticks + this margin (MightyMiner uses 40)
+    private static final int SWEEP_FAILSAFE_TICKS = 40;
+    private static final int MAX_BREAK_TICKS = 1200;
+    private static final int EMPTY_CANDIDATE_GRACE = 3;
     private static final int STUCK_THRESHOLD = 40;
     private static final int MAX_PATH_FAILURES = 3;
     private static final int LAYER_STUCK_THRESHOLD = 60;
+    private static final int WALK_EXCLUSION_TTL = 600; // 30s: retry failed walk targets later
 
     // =========================================================================
     // Settings
@@ -534,6 +539,7 @@ public class SuperMiner extends Module {
     // Sweep mining
     private SweepAimController sweep;
     private final Map<PatternType, RotationPattern> patternCache = new EnumMap<>(PatternType.class);
+    private int emptyCandidateTicks = 0;
 
     // Mining action
     private boolean attackKeyPressed = false;
@@ -549,8 +555,14 @@ public class SuperMiner extends Module {
     private BlockPos lastPathTarget = null;
     private int initialBlocksInRange = 0;
     private int walkingStuckTicks = 0;
-    private Vec3d lastWalkingPos = null;
+    private BlockPos progressDest = null;
+    private double bestProgressDist = Double.MAX_VALUE;
     private static final int WALKING_STUCK_THRESHOLD = 60; // 3 seconds
+
+    // Walk-target exclusions + cached stand spot for the current walk target
+    private WalkTargetExclusions walkExclusions = new WalkTargetExclusions(WALK_EXCLUSION_TTL);
+    private BlockPos standSpotTarget = null;
+    private BlockPos standSpotCache = null;
 
     // Layer mining
     private int currentLayerIndex = 0;
@@ -620,8 +632,13 @@ public class SuperMiner extends Module {
         lastPathTarget = null;
         initialBlocksInRange = 0;
 
-        sweep = new SweepAimController(MAX_TARGET_TICKS, 100, 15f);
+        sweep = new SweepAimController(SWEEP_FAILSAFE_TICKS, 100, 15f);
         patternCache.clear();
+        emptyCandidateTicks = 0;
+
+        walkExclusions = new WalkTargetExclusions(WALK_EXCLUSION_TTL);
+        standSpotTarget = null;
+        standSpotCache = null;
 
         currentLayerIndex = 0;
         layerStuckCounter = 0;
@@ -695,6 +712,7 @@ public class SuperMiner extends Module {
     private void enterState(MinerState s) {
         switch (s) {
             case MINING -> {
+                emptyCandidateTicks = 0;
                 if (mc.player != null) {
                     serverYaw = mc.player.getYaw();
                     serverPitch = mc.player.getPitch();
@@ -704,13 +722,13 @@ public class SuperMiner extends Module {
                 pathFailures = 0;
                 initialBlocksInRange = 0;
                 walkingStuckTicks = 0;
-                lastWalkingPos = null;
+                progressDest = null;
             }
             case RETURNING -> {
                 pathFailures = 0;
                 returnTarget = null;
                 walkingStuckTicks = 0;
-                lastWalkingPos = null;
+                progressDest = null;
             }
             default -> {}
         }
@@ -732,6 +750,8 @@ public class SuperMiner extends Module {
             scanBlocks();
             scanTicks = 0;
         }
+
+        walkExclusions.tick();
 
         // Handle layer progression
         if (useArea.get() && layerMining.get()) {
@@ -780,8 +800,10 @@ public class SuperMiner extends Module {
             return;
         }
 
-        // Blocks exist but none reachable - need to walk
-        if (!blocksToMine.isEmpty()) {
+        // Blocks exist but none reachable - need to walk. If every candidate
+        // is excluded as unworkable, stand still instead of flapping states;
+        // exclusions expire, so this retries on its own.
+        if (findNearestBlock() != null) {
             setState(MinerState.WALKING);
             tickWalking();
         }
@@ -797,6 +819,26 @@ public class SuperMiner extends Module {
         List<SweepAimController.Candidate> candidates = collectAimCandidates();
 
         if (candidates.isEmpty()) {
+            // A 1-tick raycast flicker must not thrash the state machine:
+            // each MINING exit releases the attack key and resets vanilla
+            // break progress. Hold the state (and LMB, if safe) briefly.
+            if (++emptyCandidateTicks < EMPTY_CANDIDATE_GRACE) {
+                if (mineMode.get() == MineMode.Hold) {
+                    if (pauseMiningWhileMoving.get() && isPlayerMoving()) {
+                        mineBlockHold(false);
+                    } else {
+                        if (!rotate.get()) {
+                            // Keep the crosshair snapshot honest: without it
+                            // the safety raycast runs along last tick's aim.
+                            serverYaw = mc.player.getYaw();
+                            serverPitch = mc.player.getPitch();
+                        }
+                        BlockPos graceCrosshair = getCrosshairBlock();
+                        mineBlockHold(graceCrosshair == null || blocksToMineSet.contains(graceCrosshair));
+                    }
+                }
+                return;
+            }
             targetBlock = null;
             if (blocksToMine.isEmpty()) {
                 setState(MinerState.IDLE);
@@ -805,6 +847,7 @@ public class SuperMiner extends Module {
             }
             return;
         }
+        emptyCandidateTicks = 0;
 
         float minP = minPitch.get().floatValue();
         float maxP = maxPitch.get().floatValue();
@@ -872,12 +915,23 @@ public class SuperMiner extends Module {
             BlockState blockState = mc.world.getBlockState(pos);
             if (blockState.isAir()) continue;
             if (blockState.getHardness(mc.world, pos) < 0) continue;
+
+            float breakDelta = blockState.calcBlockBreakingDelta(mc.player, mc.world, pos);
+            if (breakDelta <= 0f) continue; // current tool cannot make progress
+
             if (!isBlockAccessible(playerPos, pos)) continue;
             if (!isBlockReachable(eyePos, blockCenter)) continue;
 
+            int breakTicks = breakDelta >= 1f ? 1 : Math.min(MAX_BREAK_TICKS, (int) Math.ceil(1f / breakDelta));
+            // Selection bias (degrees, added to the angular distance): a
+            // tiebreaker only — linear distance stays below ~range degrees so
+            // the nearest-angle serpentine sweep keeps its order; slow blocks
+            // are pushed back proportionally to their break time.
+            float costBias = (float) (Math.sqrt(distSq) + breakTicks * 0.5);
+
             Vec3d aimPoint = getTargetPoint(pos);
             candidates.add(new SweepAimController.Candidate(
-                pos.asLong(), getYaw(aimPoint), getPitch(aimPoint)));
+                pos.asLong(), getYaw(aimPoint), getPitch(aimPoint), costBias, breakTicks));
         }
         return candidates;
     }
@@ -924,23 +978,6 @@ public class SuperMiner extends Module {
             return;
         }
 
-        // Stuck detection - if player hasn't moved for too long, re-scan and try IDLE
-        Vec3d currentPos = new Vec3d(mc.player.getX(), mc.player.getY(), mc.player.getZ());
-        if (lastWalkingPos != null && currentPos.squaredDistanceTo(lastWalkingPos) < 0.01) {
-            walkingStuckTicks++;
-            if (walkingStuckTicks >= WALKING_STUCK_THRESHOLD) {
-                // Force re-scan and reset
-                scanBlocks();
-                scanTicks = 0;
-                walkingStuckTicks = 0;
-                setState(MinerState.IDLE);
-                return;
-            }
-        } else {
-            walkingStuckTicks = 0;
-        }
-        lastWalkingPos = currentPos;
-
         // No reachable blocks - find nearest block to walk to
         BlockPos walkTarget = findNearestBlock();
         if (walkTarget == null) {
@@ -953,12 +990,62 @@ public class SuperMiner extends Module {
 
         // Decide: pathfinder or simple movement
         if (usePathfinder.get() && autoWalk.get()) {
+            if (checkNoProgress(walkTarget)) {
+                // Not getting any closer for 3s - drop this target for a while
+                walkExclusions.exclude(walkTarget.asLong());
+                scanBlocks();
+                scanTicks = 0;
+                setState(MinerState.IDLE);
+                return;
+            }
             handlePathfinding(walkTarget);
         } else {
+            // Walk to a spot the block is minable from, not to the block
+            // itself: walking under a ceiling block wedges the player below it.
+            BlockPos standSpot = miningSpotFor(walkTarget);
+            if (standSpot == null) {
+                excludeWalkColumn(walkTarget);
+                releaseAllKeys();
+                return;
+            }
+            if (checkNoProgress(standSpot)) {
+                walkExclusions.exclude(walkTarget.asLong());
+                releaseAllKeys();
+                scanBlocks();
+                scanTicks = 0;
+                setState(MinerState.IDLE);
+                return;
+            }
             // moveToward() handles its own rotation - do NOT override with smooth rotation
             // as that causes the player to never face the target (rotation conflict)
-            moveToward(walkTarget);
+            moveToward(standSpot);
         }
+    }
+
+    /**
+     * Progress-based stuck detection: strafe/back-off oscillation and jumping
+     * in place keep the player moving without ever getting closer, so
+     * tick-to-tick displacement cannot detect them. Stuck = the horizontal
+     * distance to the destination has not improved for WALKING_STUCK_THRESHOLD
+     * ticks.
+     */
+    private boolean checkNoProgress(BlockPos dest) {
+        if (!dest.equals(progressDest)) {
+            progressDest = dest;
+            bestProgressDist = Double.MAX_VALUE;
+            walkingStuckTicks = 0;
+        }
+        double dx = dest.getX() + 0.5 - mc.player.getX();
+        double dz = dest.getZ() + 0.5 - mc.player.getZ();
+        double dist = Math.sqrt(dx * dx + dz * dz);
+        if (dist < bestProgressDist - 0.05) {
+            bestProgressDist = dist;
+            walkingStuckTicks = 0;
+            return false;
+        }
+        if (++walkingStuckTicks < WALKING_STUCK_THRESHOLD) return false;
+        walkingStuckTicks = 0;
+        return true;
     }
 
     // =========================================================================
@@ -998,20 +1085,12 @@ public class SuperMiner extends Module {
             return;
         }
 
-        // Stuck detection for returning too
-        Vec3d currentPos = new Vec3d(mc.player.getX(), mc.player.getY(), mc.player.getZ());
-        if (lastWalkingPos != null && currentPos.squaredDistanceTo(lastWalkingPos) < 0.01) {
-            walkingStuckTicks++;
-            if (walkingStuckTicks >= WALKING_STUCK_THRESHOLD) {
-                // Give up returning, try mining from here
-                walkingStuckTicks = 0;
-                setState(MinerState.IDLE);
-                return;
-            }
-        } else {
-            walkingStuckTicks = 0;
+        // Stuck detection for returning too (progress-based, see tickWalking)
+        if (checkNoProgress(returnTarget)) {
+            // Give up returning, try mining from here
+            setState(MinerState.IDLE);
+            return;
         }
-        lastWalkingPos = currentPos;
 
         // Move toward return target
         if (usePathfinder.get() && autoWalk.get()) {
@@ -1034,7 +1113,7 @@ public class SuperMiner extends Module {
         if (isInsideMiningArea(playerPos)) return false;
 
         // If we can still mine blocks from outside the area, don't return
-        if (findBestReachableBlock() != null) return false;
+        if (findBestReachableBlock(false) != null) return false;
 
         // Check if we're within return distance
         double distToArea = getDistanceToArea(playerPos);
@@ -1129,11 +1208,26 @@ public class SuperMiner extends Module {
     // =========================================================================
 
     private BlockPos findBestReachableBlock() {
+        return findBestReachableBlock(true);
+    }
+
+    /**
+     * @param gateAirborne when true, mid-air only insta-breakable blocks count
+     *   as reachable (stops jump-and-swing loops on the MINING entry paths).
+     *   shouldReturn passes false: an already-active MINING state must survive
+     *   airborne blips, or every hop would release LMB and reset progress.
+     */
+    private BlockPos findBestReachableBlock(boolean gateAirborne) {
         if (mc.player == null || mc.world == null || blocksToMine.isEmpty()) return null;
 
         Vec3d eyePos = mc.player.getEyePos();
         BlockPos playerPos = mc.player.getBlockPos();
         double rangeSq = range.get() * range.get();
+        // Water and ladders are not "mid-jump": the player holds position and
+        // mines fine there (break delta is penalized ~5x afloat and would
+        // wrongly fail the insta check forever).
+        boolean airborne = gateAirborne && !mc.player.isOnGround()
+            && !mc.player.isTouchingWater() && !mc.player.isClimbing();
 
         BlockPos best = null;
         double bestDistSq = Double.MAX_VALUE;
@@ -1147,6 +1241,12 @@ public class SuperMiner extends Module {
             BlockState blockState = mc.world.getBlockState(pos);
             if (blockState.isAir()) continue;
             if (blockState.getHardness(mc.world, pos) < 0) continue;
+
+            // Mid-air a block is only worth targeting when it insta-breaks:
+            // slower tools cannot finish before landing, which caused an
+            // endless jump-and-swing loop against blocks visible only at the
+            // jump apex.
+            if (airborne && blockState.calcBlockBreakingDelta(mc.player, mc.world, pos) < 1.0F) continue;
 
             if (!isBlockAccessible(playerPos, pos)) continue;
             if (!isBlockReachable(eyePos, blockCenter)) continue;
@@ -1169,6 +1269,8 @@ public class SuperMiner extends Module {
         double bestNoJumpDistSq = Double.MAX_VALUE;
 
         for (BlockPos pos : blocksToMine) {
+            if (walkExclusions.isExcluded(pos.asLong())) continue;
+
             Vec3d blockCenter = Vec3d.ofCenter(pos);
             double distSq = eyePos.squaredDistanceTo(blockCenter);
 
@@ -1408,7 +1510,9 @@ public class SuperMiner extends Module {
         if (miningPos == null) miningPos = findNearestSafePosition(target);
 
         if (miningPos == null) {
-            pathFailures++;
+            // Nowhere to stand that this block is minable from - drop it as a
+            // walk target instead of failing the same path forever.
+            excludeWalkColumn(target);
             pathCooldown = 10;
             return;
         }
@@ -1591,6 +1695,7 @@ public class SuperMiner extends Module {
                 currentLayerIndex = bestLayer;
                 initialBlocksInRange = 0;
                 layerStuckCounter = 0;
+                walkExclusions.clear();
                 scanBlocks();
                 scanTicks = 0;
             }
@@ -1604,6 +1709,7 @@ public class SuperMiner extends Module {
             currentLayerIndex = nextLayer;
             initialBlocksInRange = 0;
             layerStuckCounter = 0;
+            walkExclusions.clear();
             return true;
         }
         return false;
@@ -1749,11 +1855,16 @@ public class SuperMiner extends Module {
 
         for (int dx = -searchRadius; dx <= searchRadius; dx++) {
             for (int dz = -searchRadius; dz <= searchRadius; dz++) {
-                for (int dy = -2; dy <= 2; dy++) {
+                // -4: blocks 3-4 above the feet are minable from below, so
+                // stand spots that far down are legal. Every spot must pass
+                // the same accessibility rule MINING uses, or we would walk
+                // somewhere the block cannot actually be worked from.
+                for (int dy = -4; dy <= 2; dy++) {
                     BlockPos pos = target.add(dx, dy, dz);
                     double distToTarget = Math.sqrt(pos.getSquaredDistance(target));
 
                     if (distToTarget > maxRange || distToTarget < 0.5) continue;
+                    if (!isBlockAccessible(pos, target)) continue;
                     if (!ru.smole.addon.pathfinder.MovementHelper.isSafeToStandAt(mc.world, pos)) continue;
 
                     Vec3d potentialEyePos = new Vec3d(pos.getX() + 0.5, pos.getY() + 1.62, pos.getZ() + 0.5);
@@ -1805,6 +1916,35 @@ public class SuperMiner extends Module {
             }
         }
         return bestPos;
+    }
+
+    // =========================================================================
+    // Walk-Target Exclusion
+    // =========================================================================
+
+    /**
+     * Exclude a failed walk target plus every listed block stacked above it:
+     * if the base of a column cannot be worked, the blocks above it cannot be
+     * either (a ceiling chimney is unworkable as a whole).
+     */
+    private void excludeWalkColumn(BlockPos target) {
+        walkExclusions.exclude(target.asLong());
+        for (BlockPos pos : blocksToMine) {
+            if (pos.getX() == target.getX() && pos.getZ() == target.getZ() && pos.getY() > target.getY()) {
+                walkExclusions.exclude(pos.asLong());
+            }
+        }
+    }
+
+    /** findMiningPosition is expensive; cache its result per walk target. */
+    private BlockPos miningSpotFor(BlockPos target) {
+        if (target.equals(standSpotTarget) && standSpotCache != null
+            && ru.smole.addon.pathfinder.MovementHelper.isSafeToStandAt(mc.world, standSpotCache)) {
+            return standSpotCache;
+        }
+        standSpotTarget = target;
+        standSpotCache = findMiningPosition(target);
+        return standSpotCache;
     }
 
     // =========================================================================

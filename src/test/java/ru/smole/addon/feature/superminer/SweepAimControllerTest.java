@@ -40,8 +40,9 @@ class SweepAimControllerTest {
         );
         Aim aim = c.tick(170f, 0f, 10f, 0f, 0f, candidates);
         assertEquals(2L, c.targetId());
-        // Step must go +10 (through 180), not -10.
-        assertEquals(180f, aim.yaw(), 1e-4);
+        // Step must go + (toward 180), not -. Ease-out at 20 deg out scales
+        // the 10 deg step by 20/40 -> +5.
+        assertEquals(175f, aim.yaw(), 1e-4);
     }
 
     @Test
@@ -101,18 +102,19 @@ class SweepAimControllerTest {
 
     @Test
     void stuck_target_is_excluded_then_becomes_eligible_after_ttl() {
-        // Selection tick doesn't increment the survival counter, so with
-        // maxTargetTicks=3 the target survives ticks 1-4 and is excluded on
-        // tick 5 (counter reaches 4 > 3). TTL 5 is set on tick 5 and
-        // decremented at the start of ticks 6-10; it expires during tick 10,
-        // making the candidate selectable again that same tick.
+        // Candidate at 1 deg is inside the dead zone, so every tick counts as
+        // dwell. The selection tick doesn't increment the dwell counter, so
+        // with failsafe=3 (breakTicks=1 -> budget 3) the target survives ticks
+        // 1-4 and is excluded on tick 5 (counter reaches 4 > 3). TTL 5 is set
+        // on tick 5 and decremented at the start of ticks 6-10; it expires
+        // during tick 10, making the candidate selectable again that same tick.
         SweepAimController c = new SweepAimController(3, 5, 15f);
-        List<Candidate> one = List.of(new Candidate(7L, 50f, 0f));
+        List<Candidate> one = List.of(new Candidate(7L, 1f, 0f));
         for (int i = 0; i < 4; i++) {
-            c.tick(0f, 0f, 0.001f, 0f, 0f, one); // never reaches, never breaks
+            c.tick(0f, 0f, 0.001f, 0f, 0f, one); // resting on target, never breaks
             assertEquals(7L, c.targetId());
         }
-        c.tick(0f, 0f, 0.001f, 0f, 0f, one); // survival counter exceeds max -> excluded
+        c.tick(0f, 0f, 0.001f, 0f, 0f, one); // dwell exceeds budget -> excluded
         assertEquals(SweepAimController.NO_TARGET, c.targetId());
         for (int i = 0; i < 4; i++) {
             c.tick(0f, 0f, 0.001f, 0f, 0f, one);
@@ -123,16 +125,88 @@ class SweepAimControllerTest {
     }
 
     @Test
+    void long_glide_is_not_excluded_by_dwell_budget_but_travel_cap_fires() {
+        // Target 150 deg away, crosshair pinned far away (caller never moves):
+        // the dwell budget (failsafe 3) must NOT exclude it mid-glide; the
+        // 100-tick travel cap eventually does.
+        SweepAimController c = new SweepAimController(3, 100, 15f);
+        List<Candidate> one = List.of(new Candidate(7L, 150f, 0f));
+        c.tick(0f, 0f, 0.001f, 0f, 0f, one); // selection tick
+        for (int i = 0; i < 100; i++) {
+            c.tick(0f, 0f, 0.001f, 0f, 0f, one);
+            assertEquals(7L, c.targetId(), "still gliding at travel tick " + (i + 1));
+        }
+        c.tick(0f, 0f, 0.001f, 0f, 0f, one); // travel counter exceeds cap
+        assertEquals(SweepAimController.NO_TARGET, c.targetId());
+    }
+
+    @Test
     void jitter_is_attenuated_near_target_and_full_far_away() {
         SweepAimController c = new SweepAimController(100, 100, 15f);
-        // 5 deg from target: attenuation = 5/15; big step -> lands on target (yaw 5).
+        // 5 deg from target: attenuation = (5-2.5)/(15-2.5) = 0.2; the eased
+        // step (90 * 0.25 = 22.5) still clamps onto the target (yaw 5).
         Aim near = c.tick(0f, 0f, 90f, 3f, 0f, List.of(new Candidate(1L, 5f, 0f)));
-        assertEquals(5f + 3f * (5f / 15f), near.yaw(), 1e-4);
+        assertEquals(5f + 3f * 0.2f, near.yaw(), 1e-4);
 
         SweepAimController c2 = new SweepAimController(100, 100, 15f);
-        // 90 deg away: attenuation clamps to 1.
+        // 90 deg away: attenuation clamps to 1, ease factor is 1.
         Aim far = c2.tick(0f, 0f, 10f, 3f, 0f, List.of(new Candidate(1L, 90f, 0f)));
         assertEquals(10f + 3f, far.yaw(), 1e-4);
+    }
+
+    @Test
+    void jitter_dies_inside_dead_zone_so_aim_rests_on_target() {
+        SweepAimController c = new SweepAimController(100, 100, 15f);
+        // 1.5 deg from target is inside the 2.5 deg dead zone: the crosshair
+        // snaps to the aim point and jitter is fully suppressed.
+        Aim aim = c.tick(0f, 0f, 90f, 10f, 10f, List.of(new Candidate(1L, 1.5f, 0f)));
+        assertEquals(1.5f, aim.yaw(), 1e-4);
+        assertEquals(0f, aim.pitch(), 1e-4);
+
+        // And it stays put on subsequent ticks (no feedback wobble).
+        Aim next = c.tick(aim.yaw(), aim.pitch(), 90f, 10f, -10f, List.of(new Candidate(1L, 1.5f, 0f)));
+        assertEquals(1.5f, next.yaw(), 1e-4);
+        assertEquals(0f, next.pitch(), 1e-4);
+    }
+
+    @Test
+    void step_eases_out_near_target_but_keeps_minimum_speed() {
+        SweepAimController c = new SweepAimController(100, 100, 15f);
+        // 20 deg out with maxStep 25: ease = 20/40 -> step 12.5.
+        Aim aim = c.tick(0f, 0f, 25f, 0f, 0f, List.of(new Candidate(1L, 20f, 0f)));
+        assertEquals(12.5f, aim.yaw(), 1e-4);
+
+        SweepAimController c2 = new SweepAimController(100, 100, 15f);
+        // 8 deg out: raw ease 8/40 = 0.2 clamps to the 0.25 floor -> step 6.25.
+        Aim aim2 = c2.tick(0f, 0f, 25f, 0f, 0f, List.of(new Candidate(1L, 8f, 0f)));
+        assertEquals(6.25f, aim2.yaw(), 1e-4);
+    }
+
+    @Test
+    void break_ticks_extend_the_stuck_budget() {
+        // failsafe=2, breakTicks=4 -> budget = 2 + (4-1) = 5 dwell ticks.
+        // Candidate at 1 deg: the crosshair rests on it from the start.
+        SweepAimController c = new SweepAimController(2, 100, 15f);
+        List<Candidate> slow = List.of(new Candidate(7L, 1f, 0f, 0f, 4));
+        c.tick(0f, 0f, 0.001f, 0f, 0f, slow); // selection tick, counter 0
+        for (int i = 0; i < 5; i++) {
+            c.tick(0f, 0f, 0.001f, 0f, 0f, slow);
+            assertEquals(7L, c.targetId(), "should survive dwell tick " + (i + 1));
+        }
+        c.tick(0f, 0f, 0.001f, 0f, 0f, slow); // counter 6 > 5 -> excluded
+        assertEquals(SweepAimController.NO_TARGET, c.targetId());
+    }
+
+    @Test
+    void cost_bias_makes_quick_block_win_over_closer_slow_block() {
+        SweepAimController c = controller();
+        // Slow block 10 deg away with +30 bias loses to quick block 25 deg away.
+        List<Candidate> candidates = List.of(
+            new Candidate(1L, 10f, 0f, 30f, 60),
+            new Candidate(2L, 25f, 0f, 0f, 1)
+        );
+        c.tick(0f, 0f, 25f, 0f, 0f, candidates);
+        assertEquals(2L, c.targetId());
     }
 
     @Test
@@ -146,9 +220,10 @@ class SweepAimControllerTest {
 
     @Test
     void reset_clears_target_and_exclusions() {
-        // maxTargetTicks=0: the first survival tick after selection excludes.
+        // failsafe=0 + candidate in the dead zone: the first dwell tick after
+        // selection excludes.
         SweepAimController c = new SweepAimController(0, 100, 15f);
-        List<Candidate> one = List.of(new Candidate(9L, 50f, 0f));
+        List<Candidate> one = List.of(new Candidate(9L, 1f, 0f));
         c.tick(0f, 0f, 0.001f, 0f, 0f, one); // selected
         c.tick(0f, 0f, 0.001f, 0f, 0f, one); // excluded now (TTL 100)
         assertEquals(SweepAimController.NO_TARGET, c.targetId());
@@ -159,9 +234,10 @@ class SweepAimControllerTest {
 
     @Test
     void exclusion_clears_when_block_leaves_candidates() {
-        // maxTargetTicks=0: the first survival tick after selection excludes.
+        // failsafe=0 + candidate in the dead zone: the first dwell tick after
+        // selection excludes.
         SweepAimController c = new SweepAimController(0, 100, 15f);
-        List<Candidate> one = List.of(new Candidate(9L, 50f, 0f));
+        List<Candidate> one = List.of(new Candidate(9L, 1f, 0f));
         c.tick(0f, 0f, 0.001f, 0f, 0f, one); // selected
         c.tick(0f, 0f, 0.001f, 0f, 0f, one); // excluded (TTL 100)
         assertEquals(SweepAimController.NO_TARGET, c.targetId());
