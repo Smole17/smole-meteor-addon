@@ -2,7 +2,9 @@ package ru.smole.addon.feature;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.EnumMap;
 import java.util.List;
+import java.util.Map;
 
 import meteordevelopment.meteorclient.events.render.Render3DEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
@@ -31,8 +33,17 @@ import net.minecraft.world.RaycastContext;
 import ru.smole.addon.SmoleAddon;
 import ru.smole.addon.feature.superminer.ListMode;
 import ru.smole.addon.feature.superminer.MineMode;
+import ru.smole.addon.feature.superminer.SweepAimController;
+import ru.smole.addon.feature.superminer.pattern.EllipsePattern;
+import ru.smole.addon.feature.superminer.pattern.HeartPattern;
+import ru.smole.addon.feature.superminer.pattern.LimaconPattern;
+import ru.smole.addon.feature.superminer.pattern.LissajousPattern;
 import ru.smole.addon.feature.superminer.pattern.PatternType;
+import ru.smole.addon.feature.superminer.pattern.RandomPattern;
 import ru.smole.addon.feature.superminer.pattern.RotationPattern;
+import ru.smole.addon.feature.superminer.pattern.SinePattern;
+import ru.smole.addon.feature.superminer.pattern.SpiralPattern;
+import ru.smole.addon.feature.superminer.pattern.ZigzagPattern;
 import ru.smole.addon.mixin.IKeyBindingAccessor;
 import ru.smole.addon.pathfinder.AStarPathfinder;
 import ru.smole.addon.pathfinder.PathExecutor;
@@ -512,13 +523,16 @@ public class SuperMiner extends Module {
     // Target
     private BlockPos targetBlock = null;
     private BlockPos nextTarget = null;
-    private int targetTicks = 0;
 
     // Rotation
     private float serverYaw, serverPitch;
     private float baseYaw, basePitch;
     private double patternAngle = 0;
     private float lastMiningYaw, lastMiningPitch;
+
+    // Sweep mining
+    private SweepAimController sweep;
+    private final Map<PatternType, RotationPattern> patternCache = new EnumMap<>(PatternType.class);
 
     // Mining action
     private boolean attackKeyPressed = false;
@@ -583,7 +597,6 @@ public class SuperMiner extends Module {
 
         targetBlock = null;
         nextTarget = null;
-        targetTicks = 0;
 
         patternAngle = 0;
         attackKeyPressed = false;
@@ -604,6 +617,9 @@ public class SuperMiner extends Module {
         pathCooldown = 0;
         lastPathTarget = null;
         initialBlocksInRange = 0;
+
+        sweep = new SweepAimController(MAX_TARGET_TICKS, 100, 15f);
+        patternCache.clear();
 
         currentLayerIndex = 0;
         layerStuckCounter = 0;
@@ -661,6 +677,8 @@ public class SuperMiner extends Module {
                 holdResetTimer = 0;
                 isInResetPause = false;
                 resetPauseTicks = 0;
+                if (sweep != null) sweep.reset();
+                targetBlock = null;
             }
             case WALKING, RETURNING -> {
                 if (pathExecutor != null) {
@@ -752,9 +770,6 @@ public class SuperMiner extends Module {
         // Try to find a reachable block
         BlockPos reachable = findBestReachableBlock();
         if (reachable != null) {
-            targetBlock = reachable;
-            targetTicks = 0;
-            findNextTarget();
             setState(MinerState.MINING);
             tickMining();
             return;
@@ -774,51 +789,43 @@ public class SuperMiner extends Module {
     private void tickMining() {
         if (mc.player == null || mc.world == null) return;
 
-        // Validate current target
-        if (!isTargetValid()) {
-            // Target is gone or unreachable - find new one
-            BlockPos newTarget = findBestReachableBlock();
-            if (newTarget != null) {
-                targetBlock = newTarget;
-                targetTicks = 0;
-                findNextTarget();
+        List<SweepAimController.Candidate> candidates = collectAimCandidates();
+
+        if (candidates.isEmpty()) {
+            targetBlock = null;
+            if (blocksToMine.isEmpty()) {
+                setState(MinerState.IDLE);
             } else {
-                // No reachable blocks - check if any exist to walk to
-                targetBlock = null;
-                if (blocksToMine.isEmpty()) {
-                    setState(MinerState.IDLE);
-                } else {
-                    setState(MinerState.WALKING);
-                }
-                return;
+                setState(MinerState.WALKING);
             }
+            return;
         }
 
-        targetTicks++;
+        float minP = minPitch.get().floatValue();
+        float maxP = maxPitch.get().floatValue();
 
-        // Stuck on same block too long -> force switch
-        if (targetTicks > MAX_TARGET_TICKS) {
-            BlockPos newTarget = findBestReachableBlockExcluding(targetBlock);
-            if (newTarget != null) {
-                targetBlock = newTarget;
-                targetTicks = 0;
-                findNextTarget();
-            } else {
-                // Only one block available, reset counter and keep trying
-                targetTicks = 0;
-            }
-        }
-
-        // Update rotation (pattern-based for mining)
         if (rotate.get()) {
-            updateMiningRotation();
+            float[] jitter = computeJitter();
+            SweepAimController.Aim aim = sweep.tick(serverYaw, serverPitch,
+                rotationSpeed.get().floatValue(), jitter[0], jitter[1], candidates);
+            serverYaw = aim.yaw();
+            serverPitch = MathHelper.clamp(aim.pitch(), minP, maxP);
             mc.player.setYaw(serverYaw);
             mc.player.setPitch(serverPitch);
             lastMiningYaw = serverYaw;
             lastMiningPitch = serverPitch;
+        } else {
+            // No mining rotation: track the vanilla crosshair, still keep a
+            // target for the attack-key logic and render.
+            serverYaw = mc.player.getYaw();
+            serverPitch = mc.player.getPitch();
+            sweep.tick(serverYaw, serverPitch, rotationSpeed.get().floatValue(), 0f, 0f, candidates);
         }
 
-        // Check if pause-mining-while-moving is active
+        targetBlock = sweep.targetId() == SweepAimController.NO_TARGET
+            ? null : BlockPos.fromLong(sweep.targetId());
+        findNextTarget();
+
         if (pauseMiningWhileMoving.get() && isPlayerMoving()) {
             if (attackKeyPressed) {
                 setAttackKeyPressed(false);
@@ -827,20 +834,74 @@ public class SuperMiner extends Module {
             return;
         }
 
-        // Mine the block
-        BlockPos lookingAt = getBlockLookingAt();
+        // Blacklist guard: never keep the attack key down while the crosshair
+        // is over a block we are not allowed to break (instant-break servers
+        // would destroy it the same tick).
+        BlockPos crosshair = getCrosshairBlock();
+        boolean crosshairSafe = crosshair == null || blocksToMine.contains(crosshair);
+
         if (mineMode.get() == MineMode.Hold) {
-            mineBlockHold(lookingAt);
-        } else {
-            if (lookingAt != null && blocksToMine.contains(lookingAt)) {
-                mineBlockClick(lookingAt);
-            }
+            mineBlockHold(targetBlock != null && crosshairSafe);
+        } else if (crosshair != null && blocksToMine.contains(crosshair)) {
+            mineBlockClick(crosshair);
         }
 
-        // Apply sneak if configured
         if (useSneak.get() && mc.options != null) {
             mc.options.sneakKey.setPressed(true);
         }
+    }
+
+    private List<SweepAimController.Candidate> collectAimCandidates() {
+        List<SweepAimController.Candidate> candidates = new ArrayList<>();
+        if (mc.player == null || mc.world == null) return candidates;
+
+        Vec3d eyePos = mc.player.getEyePos();
+        BlockPos playerPos = mc.player.getBlockPos();
+        double rangeSq = range.get() * range.get();
+
+        for (BlockPos pos : blocksToMine) {
+            Vec3d blockCenter = Vec3d.ofCenter(pos);
+            double distSq = eyePos.squaredDistanceTo(blockCenter);
+            if (distSq > rangeSq) continue;
+
+            BlockState blockState = mc.world.getBlockState(pos);
+            if (blockState.isAir()) continue;
+            if (blockState.getHardness(mc.world, pos) < 0) continue;
+            if (!isBlockAccessible(playerPos, pos)) continue;
+            if (!isBlockReachable(eyePos, blockCenter)) continue;
+
+            Vec3d aimPoint = getTargetPoint(pos);
+            candidates.add(new SweepAimController.Candidate(
+                pos.asLong(), getYaw(aimPoint), getPitch(aimPoint)));
+        }
+        return candidates;
+    }
+
+    private float[] computeJitter() {
+        PatternType type = rotationPattern.get();
+        if (type == PatternType.Direct) return new float[]{0f, 0f};
+
+        RotationPattern pattern = patternCache.computeIfAbsent(type, this::createPattern);
+        patternAngle += patternSpeed.get(); // unbounded on purpose: SpiralPattern needs a growing phase
+        float halfWidth = (float) (patternWidth.get() / 2.0);
+        float halfHeight = (float) (patternHeight.get() / 2.0);
+        float[] offsets = pattern.calculate(patternAngle, halfWidth, halfHeight);
+        offsets[1] = MathHelper.clamp(offsets[1], -halfHeight, halfHeight);
+        return offsets;
+    }
+
+    private RotationPattern createPattern(PatternType type) {
+        return switch (type) {
+            case Ellipse -> new EllipsePattern();
+            case Limacon -> new LimaconPattern();
+            case Lissajous -> new LissajousPattern();
+            case Spiral -> new SpiralPattern();
+            case Zigzag -> new ZigzagPattern();
+            case Random -> new RandomPattern();
+            case Sine -> new SinePattern();
+            case Heart -> new HeartPattern();
+            case Direct -> (angle, halfWidth, halfHeight) -> new float[]{0f, 0f};
+        };
     }
 
     // =========================================================================
@@ -853,9 +914,6 @@ public class SuperMiner extends Module {
         // Check if a block became reachable while walking
         BlockPos reachable = findBestReachableBlock();
         if (reachable != null) {
-            targetBlock = reachable;
-            targetTicks = 0;
-            findNextTarget();
             setState(MinerState.MINING);
             tickMining();
             return;
@@ -922,9 +980,6 @@ public class SuperMiner extends Module {
         // Check if we can mine from here (even though outside area)
         BlockPos reachable = findBestReachableBlock();
         if (reachable != null) {
-            targetBlock = reachable;
-            targetTicks = 0;
-            findNextTarget();
             setState(MinerState.MINING);
             tickMining();
             return;
@@ -1077,10 +1132,6 @@ public class SuperMiner extends Module {
     // =========================================================================
 
     private BlockPos findBestReachableBlock() {
-        return findBestReachableBlockExcluding(null);
-    }
-
-    private BlockPos findBestReachableBlockExcluding(BlockPos excluded) {
         if (mc.player == null || mc.world == null || blocksToMine.isEmpty()) return null;
 
         Vec3d eyePos = mc.player.getEyePos();
@@ -1091,8 +1142,6 @@ public class SuperMiner extends Module {
         double bestDistSq = Double.MAX_VALUE;
 
         for (BlockPos pos : blocksToMine) {
-            if (pos.equals(excluded)) continue;
-
             Vec3d blockCenter = Vec3d.ofCenter(pos);
             double distSq = eyePos.squaredDistanceTo(blockCenter);
             if (distSq > rangeSq) continue;
@@ -1169,22 +1218,6 @@ public class SuperMiner extends Module {
             nextTarget = pos;
             bestDistSq = distSq;
         }
-    }
-
-    private boolean isTargetValid() {
-        if (targetBlock == null || mc.world == null || mc.player == null) return false;
-
-        BlockState blockState = mc.world.getBlockState(targetBlock);
-        if (blockState.isAir()) return false;
-        if (blockState.getHardness(mc.world, targetBlock) < 0) return false;
-
-        Vec3d eyePos = mc.player.getEyePos();
-        Vec3d blockCenter = Vec3d.ofCenter(targetBlock);
-        double distSq = eyePos.squaredDistanceTo(blockCenter);
-        double rangeSq = range.get() * range.get();
-
-        if (distSq > rangeSq) return false;
-        return isBlockReachable(eyePos, blockCenter);
     }
 
     // =========================================================================
@@ -1426,12 +1459,10 @@ public class SuperMiner extends Module {
     // Mining Actions
     // =========================================================================
 
-    private void mineBlockHold(BlockPos lookingAt) {
+    private void mineBlockHold(boolean shouldHold) {
         if (mc.player == null || mc.world == null) return;
 
-        boolean hasReachable = targetBlock != null && isTargetValid();
-
-        if (hasReachable) {
+        if (shouldHold) {
             // Handle hold reset
             if (holdReset.get()) {
                 holdResetTimer++;
@@ -1498,36 +1529,6 @@ public class SuperMiner extends Module {
     // Rotation
     // =========================================================================
 
-    private void updateMiningRotation() {
-        float minP = minPitch.get().floatValue();
-        float maxP = maxPitch.get().floatValue();
-
-        // Move base rotation toward target block
-        if (targetBlock != null) {
-            Vec3d targetVec = getTargetPoint(targetBlock);
-            float targetYaw = getYaw(targetVec);
-            float targetPitch = MathHelper.clamp(getPitch(targetVec), minP, maxP);
-
-            baseYaw = lerpAngle(baseYaw, targetYaw, 3.0f);
-            basePitch = lerpAngle(basePitch, targetPitch, 3.0f);
-        }
-
-        // Apply pattern
-        switch (rotationPattern.get()) {
-            case Ellipse -> applyPattern(new ru.smole.addon.feature.superminer.pattern.EllipsePattern());
-            case Limacon -> applyPattern(new ru.smole.addon.feature.superminer.pattern.LimaconPattern());
-            case Lissajous -> applyPattern(new ru.smole.addon.feature.superminer.pattern.LissajousPattern());
-            case Spiral -> applyPattern(new ru.smole.addon.feature.superminer.pattern.SpiralPattern());
-            case Zigzag -> applyPattern(new ru.smole.addon.feature.superminer.pattern.ZigzagPattern());
-            case Random -> applyPattern(new ru.smole.addon.feature.superminer.pattern.RandomPattern());
-            case Sine -> applyPattern(new ru.smole.addon.feature.superminer.pattern.SinePattern());
-            case Heart -> applyPattern(new ru.smole.addon.feature.superminer.pattern.HeartPattern());
-            case Direct -> applyDirectRotation();
-        }
-
-        serverPitch = MathHelper.clamp(serverPitch, minP, maxP);
-    }
-
     private void updateWalkingRotation(BlockPos target) {
         if (mc.player == null || target == null) return;
 
@@ -1539,41 +1540,6 @@ public class SuperMiner extends Module {
         float targetPitch = MathHelper.clamp(getPitch(targetVec), minP, maxP);
 
         float smoothFactor = 0.15f;
-        serverYaw = smoothLerpAngle(serverYaw, targetYaw, smoothFactor);
-        serverPitch = smoothLerpAngle(serverPitch, targetPitch, smoothFactor);
-
-        baseYaw = serverYaw;
-        basePitch = serverPitch;
-    }
-
-    private void applyPattern(RotationPattern pattern) {
-        patternAngle = (patternAngle + patternSpeed.get()) % 360.0;
-
-        double halfWidth = patternWidth.get() / 2.0;
-        double halfHeight = patternHeight.get() / 2.0;
-
-        float[] offsets = pattern.calculate(patternAngle, halfWidth, halfHeight);
-        float yawOffset = offsets[0];
-        float pitchOffset = MathHelper.clamp(offsets[1], -(float) halfHeight, (float) halfHeight);
-
-        float minP = minPitch.get().floatValue();
-        float maxP = maxPitch.get().floatValue();
-
-        serverYaw = baseYaw + yawOffset;
-        serverPitch = MathHelper.clamp(basePitch + pitchOffset, minP, maxP);
-    }
-
-    private void applyDirectRotation() {
-        if (targetBlock == null) return;
-
-        float minP = minPitch.get().floatValue();
-        float maxP = maxPitch.get().floatValue();
-
-        Vec3d targetVec = getTargetPoint(targetBlock);
-        float targetYaw = getYaw(targetVec);
-        float targetPitch = MathHelper.clamp(getPitch(targetVec), minP, maxP);
-
-        float smoothFactor = MathHelper.clamp(rotationSpeed.get().floatValue() / 180f, 0.05f, 1.0f);
         serverYaw = smoothLerpAngle(serverYaw, targetYaw, smoothFactor);
         serverPitch = smoothLerpAngle(serverPitch, targetPitch, smoothFactor);
 
@@ -1956,7 +1922,7 @@ public class SuperMiner extends Module {
         return false;
     }
 
-    private BlockPos getBlockLookingAt() {
+    private BlockPos getCrosshairBlock() {
         if (mc.player == null || mc.world == null) return null;
 
         Vec3d eyePos = mc.player.getEyePos();
@@ -1970,11 +1936,7 @@ public class SuperMiner extends Module {
             mc.player
         ));
 
-        if (hitResult.getType() == HitResult.Type.BLOCK) {
-            BlockPos pos = hitResult.getBlockPos();
-            if (blocksToMine.contains(pos)) return pos;
-        }
-        return null;
+        return hitResult.getType() == HitResult.Type.BLOCK ? hitResult.getBlockPos() : null;
     }
 
     // =========================================================================
