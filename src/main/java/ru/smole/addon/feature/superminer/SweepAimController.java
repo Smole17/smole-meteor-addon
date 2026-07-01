@@ -52,6 +52,7 @@ public final class SweepAimController {
     public Aim tick(float curYaw, float curPitch, float maxStepDeg,
                     float jitterYaw, float jitterPitch, List<Candidate> candidates) {
         tickExclusions();
+        pruneStaleExclusions(candidates);
 
         Candidate target = find(candidates, targetId);
 
@@ -86,6 +87,13 @@ public final class SweepAimController {
             if (e.getValue() <= 1) it.remove();
             else e.setValue(e.getValue() - 1);
         }
+    }
+
+    /** A broken/vanished block's exclusion must not outlive it — the spec
+     *  clears exclusions when the block leaves the candidate set. */
+    private void pruneStaleExclusions(List<Candidate> candidates) {
+        if (excluded.isEmpty()) return;
+        excluded.keySet().removeIf(id -> find(candidates, id) == null);
     }
 
     private static Candidate find(List<Candidate> candidates, long id) {

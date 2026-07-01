@@ -158,6 +158,19 @@ class SweepAimControllerTest {
     }
 
     @Test
+    void exclusion_clears_when_block_leaves_candidates() {
+        // maxTargetTicks=0: the first survival tick after selection excludes.
+        SweepAimController c = new SweepAimController(0, 100, 15f);
+        List<Candidate> one = List.of(new Candidate(9L, 50f, 0f));
+        c.tick(0f, 0f, 0.001f, 0f, 0f, one); // selected
+        c.tick(0f, 0f, 0.001f, 0f, 0f, one); // excluded (TTL 100)
+        assertEquals(SweepAimController.NO_TARGET, c.targetId());
+        c.tick(0f, 0f, 0.001f, 0f, 0f, List.of()); // block broken -> exclusion pruned
+        c.tick(0f, 0f, 0.001f, 0f, 0f, one); // block regenerated -> selectable immediately
+        assertEquals(9L, c.targetId());
+    }
+
+    @Test
     void wrapDegrees_matches_convention() {
         assertEquals(-160f, SweepAimController.wrapDegrees(200f), 1e-4);
         assertEquals(160f, SweepAimController.wrapDegrees(-200f), 1e-4);

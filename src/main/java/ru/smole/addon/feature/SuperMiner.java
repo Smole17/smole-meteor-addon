@@ -3,8 +3,10 @@ package ru.smole.addon.feature;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.EnumMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import meteordevelopment.meteorclient.events.render.Render3DEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
@@ -517,6 +519,7 @@ public class SuperMiner extends Module {
 
     private MinerState state = MinerState.IDLE;
     private final List<BlockPos> blocksToMine = new ArrayList<>();
+    private final Set<BlockPos> blocksToMineSet = new HashSet<>();
     private int scanTicks = 0;
 
     // Target
@@ -591,6 +594,7 @@ public class SuperMiner extends Module {
     public void onActivate() {
         state = MinerState.IDLE;
         blocksToMine.clear();
+        blocksToMineSet.clear();
         scanTicks = 0;
 
         targetBlock = null;
@@ -635,6 +639,7 @@ public class SuperMiner extends Module {
     public void onDeactivate() {
         exitState(state);
         blocksToMine.clear();
+        blocksToMineSet.clear();
         targetBlock = null;
         nextTarget = null;
 
@@ -666,10 +671,8 @@ public class SuperMiner extends Module {
     private void exitState(MinerState s) {
         switch (s) {
             case MINING -> {
-                if (attackKeyPressed) {
-                    setAttackKeyPressed(false);
-                    attackKeyPressed = false;
-                }
+                setAttackKeyPressed(false);
+                attackKeyPressed = false;
                 holdResetTimer = 0;
                 isInResetPause = false;
                 resetPauseTicks = 0;
@@ -691,6 +694,12 @@ public class SuperMiner extends Module {
 
     private void enterState(MinerState s) {
         switch (s) {
+            case MINING -> {
+                if (mc.player != null) {
+                    serverYaw = mc.player.getYaw();
+                    serverPitch = mc.player.getPitch();
+                }
+            }
             case WALKING -> {
                 pathFailures = 0;
                 initialBlocksInRange = 0;
@@ -834,11 +843,11 @@ public class SuperMiner extends Module {
         // is over a block we are not allowed to break (instant-break servers
         // would destroy it the same tick).
         BlockPos crosshair = getCrosshairBlock();
-        boolean crosshairSafe = crosshair == null || blocksToMine.contains(crosshair);
+        boolean crosshairSafe = crosshair == null || blocksToMineSet.contains(crosshair);
 
         if (mineMode.get() == MineMode.Hold) {
             mineBlockHold(targetBlock != null && crosshairSafe);
-        } else if (crosshair != null && blocksToMine.contains(crosshair)) {
+        } else if (crosshair != null && blocksToMineSet.contains(crosshair)) {
             mineBlockClick(crosshair);
         }
 
@@ -1038,6 +1047,7 @@ public class SuperMiner extends Module {
 
     private void scanBlocks() {
         blocksToMine.clear();
+        blocksToMineSet.clear();
         if (mc.player == null || mc.world == null) return;
 
         Vec3d eyePos = mc.player.getEyePos();
@@ -1110,6 +1120,8 @@ public class SuperMiner extends Module {
             }
             return baseDist;
         }));
+
+        blocksToMineSet.addAll(blocksToMine);
     }
 
     // =========================================================================
@@ -1528,10 +1540,6 @@ public class SuperMiner extends Module {
     }
 
     // =========================================================================
-    // Rotation
-    // =========================================================================
-
-    // =========================================================================
     // Layer Mining
     // =========================================================================
 
@@ -1867,7 +1875,7 @@ public class SuperMiner extends Module {
                     int hitDy = Math.abs(hitPos.getY() - targetBlockPos.getY());
                     int hitDz = Math.abs(hitPos.getZ() - targetBlockPos.getZ());
                     if (hitDx > 1 || hitDy > 1 || hitDz > 1) return false;
-                    if (!blocksToMine.contains(hitPos)) return false;
+                    if (!blocksToMineSet.contains(hitPos)) return false;
                 }
             }
         }
@@ -2005,6 +2013,7 @@ public class SuperMiner extends Module {
         mc.options.leftKey.setPressed(false);
         mc.options.rightKey.setPressed(false);
         mc.options.sprintKey.setPressed(false);
+        mc.options.attackKey.setPressed(false);
     }
 
     // =========================================================================
