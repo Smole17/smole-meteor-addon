@@ -175,7 +175,7 @@ public class SuperMiner extends Module {
 
     private final Setting<Boolean> rotate = sgRotation.add(new BoolSetting.Builder()
         .name("rotate")
-        .description("Rotate towards blocks (server-side).")
+        .description("Rotate towards blocks while mining. Walking always rotates toward the path.")
         .defaultValue(true)
         .build()
     );
@@ -217,10 +217,9 @@ public class SuperMiner extends Module {
 
     private final Setting<Double> rotationSpeed = sgRotation.add(new DoubleSetting.Builder()
         .name("rotation-speed")
-        .description("How fast to rotate towards target (degrees per tick). Lower = safer for anticheat.")
+        .description("How fast the crosshair moves (degrees per tick). Governs the mining sweep and the walking turn.")
         .defaultValue(25.0)
         .min(5).max(180).sliderRange(5, 180)
-        .visible(() -> rotate.get() && rotationPattern.get() == PatternType.Direct)
         .build()
     );
 
@@ -321,7 +320,7 @@ public class SuperMiner extends Module {
         .name("return-to-area")
         .description("Automatically return to mining area if player leaves it.")
         .defaultValue(true)
-        .visible(() -> usePathfinder.get() && useArea.get())
+        .visible(useArea::get)
         .build()
     );
 
@@ -338,7 +337,7 @@ public class SuperMiner extends Module {
         .description("Maximum distance from area to attempt returning (blocks).")
         .defaultValue(32)
         .min(5).max(100).sliderRange(5, 100)
-        .visible(() -> usePathfinder.get() && useArea.get() && returnToArea.get())
+        .visible(() -> useArea.get() && returnToArea.get())
         .build()
     );
 
@@ -526,7 +525,6 @@ public class SuperMiner extends Module {
 
     // Rotation
     private float serverYaw, serverPitch;
-    private float baseYaw, basePitch;
     private double patternAngle = 0;
     private float lastMiningYaw, lastMiningPitch;
 
@@ -628,8 +626,6 @@ public class SuperMiner extends Module {
         if (mc.player != null) {
             serverYaw = mc.player.getYaw();
             serverPitch = mc.player.getPitch();
-            baseYaw = serverYaw;
-            basePitch = MathHelper.clamp(serverPitch, -45, 45);
             lastMiningYaw = serverYaw;
             lastMiningPitch = serverPitch;
         }
@@ -949,12 +945,6 @@ public class SuperMiner extends Module {
         // Decide: pathfinder or simple movement
         if (usePathfinder.get() && autoWalk.get()) {
             handlePathfinding(walkTarget);
-            // Pathfinder uses strafe-based movement, apply smooth rotation separately
-            if (rotate.get()) {
-                updateWalkingRotation(walkTarget);
-                mc.player.setYaw(serverYaw);
-                mc.player.setPitch(serverPitch);
-            }
         } else {
             // moveToward() handles its own rotation - do NOT override with smooth rotation
             // as that causes the player to never face the target (rotation conflict)
@@ -1017,11 +1007,6 @@ public class SuperMiner extends Module {
         // Move toward return target
         if (usePathfinder.get() && autoWalk.get()) {
             handlePathfinding(returnTarget);
-            if (rotate.get()) {
-                updateWalkingRotation(returnTarget);
-                mc.player.setYaw(serverYaw);
-                mc.player.setPitch(serverPitch);
-            }
         } else {
             // moveToward() handles its own rotation
             moveToward(returnTarget);
@@ -1033,7 +1018,7 @@ public class SuperMiner extends Module {
     // =========================================================================
 
     private boolean shouldReturn() {
-        if (!useArea.get() || !returnToArea.get() || !usePathfinder.get()) return false;
+        if (!useArea.get() || !returnToArea.get()) return false;
         if (mc.player == null) return false;
 
         BlockPos playerPos = mc.player.getBlockPos();
@@ -1058,7 +1043,7 @@ public class SuperMiner extends Module {
         Vec3d eyePos = mc.player.getEyePos();
         BlockPos playerPos = mc.player.getBlockPos();
 
-        boolean includeAllInArea = useArea.get() && usePathfinder.get();
+        boolean includeAllInArea = useArea.get();
         double extendedRange = range.get() * 3;
         double extendedRangeSq = extendedRange * extendedRange;
         double rangeSq = range.get() * range.get();
@@ -1441,7 +1426,7 @@ public class SuperMiner extends Module {
     }
 
     private void applyPathfindingMovement(PathExecutor.MovementInput input) {
-        if (mc.options == null) return;
+        if (mc.options == null || mc.player == null) return;
 
         PathExecutor.MovementInput adjusted = new PathExecutor.MovementInput();
         adjusted.forward = input.forward;
@@ -1450,9 +1435,26 @@ public class SuperMiner extends Module {
         adjusted.sprint = input.sprint;
         pathExecutor.applyMovement(adjusted);
 
+        // The executor steers relative to the body; somebody has to actually
+        // turn the body toward the waypoint — this was the missing piece that
+        // made path following walk off course. Skip the turn on the tick the
+        // path finishes: tick() then returns a default input (targetYaw 0).
+        if (pathExecutor.isActive()) {
+            turnToward(input.targetYaw, input.targetPitch);
+        }
+
         if (useSneak.get()) {
             mc.options.sneakKey.setPressed(true);
         }
+    }
+
+    /** Bounded-speed body turn used while WALKING/RETURNING (independent of the `rotate` setting). */
+    private void turnToward(float targetYaw, float targetPitch) {
+        float speed = rotationSpeed.get().floatValue();
+        serverYaw = lerpAngle(mc.player.getYaw(), targetYaw, speed);
+        serverPitch = lerpAngle(mc.player.getPitch(), targetPitch, speed);
+        mc.player.setYaw(serverYaw);
+        mc.player.setPitch(serverPitch);
     }
 
     // =========================================================================
@@ -1528,24 +1530,6 @@ public class SuperMiner extends Module {
     // =========================================================================
     // Rotation
     // =========================================================================
-
-    private void updateWalkingRotation(BlockPos target) {
-        if (mc.player == null || target == null) return;
-
-        float minP = minPitch.get().floatValue();
-        float maxP = maxPitch.get().floatValue();
-
-        Vec3d targetVec = Vec3d.ofCenter(target);
-        float targetYaw = getYaw(targetVec);
-        float targetPitch = MathHelper.clamp(getPitch(targetVec), minP, maxP);
-
-        float smoothFactor = 0.15f;
-        serverYaw = smoothLerpAngle(serverYaw, targetYaw, smoothFactor);
-        serverPitch = smoothLerpAngle(serverPitch, targetPitch, smoothFactor);
-
-        baseYaw = serverYaw;
-        basePitch = serverPitch;
-    }
 
     // =========================================================================
     // Layer Mining
@@ -1998,17 +1982,6 @@ public class SuperMiner extends Module {
         float diff = wrapDegrees(target - current);
         if (Math.abs(diff) <= speed) return target;
         return current + Math.signum(diff) * speed;
-    }
-
-    private float smoothLerpAngle(float current, float target, float smoothFactor) {
-        float diff = wrapDegrees(target - current);
-        float delta = diff * smoothFactor;
-
-        if (Math.abs(diff) > 0.1f && Math.abs(delta) < 0.1f) {
-            delta = Math.signum(diff) * 0.1f;
-        }
-        if (Math.abs(diff) < 0.5f) return target;
-        return current + delta;
     }
 
     private boolean isHoldingPickaxe() {
