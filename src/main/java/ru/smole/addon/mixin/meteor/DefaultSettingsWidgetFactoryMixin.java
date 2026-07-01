@@ -1,14 +1,14 @@
 package ru.smole.addon.mixin.meteor;
 
-import org.spongepowered.asm.mixin.Mixin;
-import org.spongepowered.asm.mixin.injection.At;
-import org.spongepowered.asm.mixin.injection.Inject;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
-
 import meteordevelopment.meteorclient.gui.DefaultSettingsWidgetFactory;
 import meteordevelopment.meteorclient.gui.GuiTheme;
 import meteordevelopment.meteorclient.gui.utils.SettingsWidgetFactory;
 import meteordevelopment.meteorclient.gui.widgets.containers.WTable;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import ru.smole.addon.setting.BlockSelectionListSetting;
 import ru.smole.addon.setting.InventoryClickListSetting;
 import ru.smole.addon.setting.StringIntListSetting;
 
@@ -28,6 +28,11 @@ public abstract class DefaultSettingsWidgetFactoryMixin extends SettingsWidgetFa
         factories.put(InventoryClickListSetting.class, (table, setting) -> {
             WTable wtable = table.add(theme.table()).expandX().widget();
             InventoryClickListSetting.fillTable(theme, wtable, (InventoryClickListSetting) setting);
+        });
+
+        factories.put(BlockSelectionListSetting.class, (table, setting) -> {
+            WTable wtable = table.add(theme.table()).expandX().widget();
+            BlockSelectionListSetting.fillTable(theme, wtable, (BlockSelectionListSetting) setting);
         });
     }
 }
