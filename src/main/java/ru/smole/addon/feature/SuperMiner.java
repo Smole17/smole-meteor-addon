@@ -890,8 +890,11 @@ public class SuperMiner extends Module {
             // crosshair can never land and the target cycles on the travel cap.
             float clampMax = maxP;
             if (sweep.targetId() != SweepAimController.NO_TARGET) {
-                float needed = getPitch(getTargetPoint(BlockPos.fromLong(sweep.targetId())));
-                if (needed > clampMax) clampMax = Math.min(90f, needed);
+                for (SweepAimController.Candidate c : candidates) {
+                    if (c.id() != sweep.targetId()) continue;
+                    if (c.pitch() > clampMax) clampMax = Math.min(90f, c.pitch());
+                    break;
+                }
             }
             serverYaw = aim.yaw();
             serverPitch = MathHelper.clamp(aim.pitch(), minP, clampMax);
@@ -950,7 +953,11 @@ public class SuperMiner extends Module {
             if (breakDelta <= 0f) continue; // current tool cannot make progress
 
             if (!isBlockAccessible(playerPos, pos)) continue;
-            if (!isBlockReachable(eyePos, blockCenter)) continue;
+            // The sweep aims at the exact point the visibility raycast passed,
+            // so the crosshair is guaranteed to land on this block and not on
+            // whatever is in front of it.
+            Vec3d aimPoint = findVisibleAimPoint(eyePos, pos);
+            if (aimPoint == null) continue;
 
             int breakTicks = breakDelta >= 1f ? 1 : Math.min(MAX_BREAK_TICKS, (int) Math.ceil(1f / breakDelta));
             // Selection bias (degrees, added to the angular distance): a
@@ -959,7 +966,6 @@ public class SuperMiner extends Module {
             // are pushed back proportionally to their break time.
             float costBias = (float) (Math.sqrt(distSq) + breakTicks * 0.5);
 
-            Vec3d aimPoint = getTargetPoint(pos);
             candidates.add(new SweepAimController.Candidate(
                 pos.asLong(), getYaw(aimPoint), getPitch(aimPoint), costBias, breakTicks));
         }
@@ -2090,69 +2096,83 @@ public class SuperMiner extends Module {
     }
 
     private boolean isBlockReachable(Vec3d eyePos, Vec3d blockCenter) {
-        float maxP = maxPitch.get().floatValue();
-        float minP = minPitch.get().floatValue();
+        BlockPos pos = new BlockPos(
+            (int) Math.floor(blockCenter.x),
+            (int) Math.floor(blockCenter.y),
+            (int) Math.floor(blockCenter.z)
+        );
+        return findVisibleAimPoint(eyePos, pos) != null;
+    }
 
+    /**
+     * The point on the block the crosshair can actually land on, or null if
+     * there is none. Tries the near-face heuristic point, the block center,
+     * then every exposed face turned toward the eyes; a point qualifies only
+     * when the ray from the eyes reaches this block itself (or flies clear).
+     * A ray that stops in a different block would mine that block instead, so
+     * "reachable through a mineable neighbour" ghosts — targets one block
+     * behind a wall — are rejected outright instead of stalling the sweep.
+     */
+    private Vec3d findVisibleAimPoint(Vec3d eyePos, BlockPos pos) {
+        if (mc.world == null || mc.player == null) return null;
+
+        Vec3d blockCenter = Vec3d.ofCenter(pos);
         double dx = blockCenter.x - eyePos.x;
         double dy = blockCenter.y - eyePos.y;
         double dz = blockCenter.z - eyePos.z;
         double horizontalDist = Math.sqrt(dx * dx + dz * dz);
 
-        if (dy > 0.5 && horizontalDist < 0.3) return false;
-        if (dy < -4.0 && horizontalDist < 0.3) return false;
+        if (dy > 0.5 && horizontalDist < 0.3) return null;
+        if (dy < -4.0 && horizontalDist < 0.3) return null;
 
-        Vec3d targetPoint;
+        // Aim points sit 0.05 inside the face so the raycast unambiguously
+        // enters the block instead of grazing a shared face plane.
+        List<Vec3d> points = new ArrayList<>(5);
         if (dy > 0 && horizontalDist < 1.5) {
-            targetPoint = new Vec3d(blockCenter.x, blockCenter.y - 0.5, blockCenter.z);
+            points.add(blockCenter.add(0, -0.45, 0));
         } else if (dy < -1 && horizontalDist < 1.5) {
-            targetPoint = new Vec3d(blockCenter.x, blockCenter.y + 0.5, blockCenter.z);
-        } else {
-            targetPoint = blockCenter;
+            points.add(blockCenter.add(0, 0.45, 0));
+        }
+        points.add(blockCenter);
+        for (Direction d : Direction.values()) {
+            Vec3d normal = new Vec3d(d.getOffsetX(), d.getOffsetY(), d.getOffsetZ());
+            if (eyePos.subtract(blockCenter).dotProduct(normal) <= 0) continue;
+            if (!mc.world.getBlockState(pos.offset(d)).isAir()) continue;
+            Vec3d point = blockCenter.add(normal.multiply(0.45));
+            if (!points.contains(point)) points.add(point);
         }
 
-        double targetDx = targetPoint.x - eyePos.x;
-        double targetDy = targetPoint.y - eyePos.y;
-        double targetDz = targetPoint.z - eyePos.z;
-        double targetHorizDist = Math.sqrt(targetDx * targetDx + targetDz * targetDz);
+        for (Vec3d point : points) {
+            if (!pitchWithinLimits(eyePos, point)) continue;
+            if (hasUnbreakableBlockBetween(eyePos, point, pos)) continue;
 
-        float requiredPitch = (float) -Math.toDegrees(Math.atan2(targetDy, targetHorizDist));
-        // Digging straight down in your own column is a normal mining move
-        // (layer mining depends on it), but it needs pitch ~88-90 which any
-        // sane max-pitch cuts off — exempt it instead of wedging on the block
-        // underfoot forever.
-        boolean ownColumnDig = requiredPitch > 0 && targetHorizDist < 0.8;
-        if ((requiredPitch > maxP && !ownColumnDig) || requiredPitch < minP) return false;
-
-        // Raycast check for obstacles
-        if (mc.world != null && mc.player != null) {
-            BlockPos targetBlockPos = new BlockPos(
-                (int) Math.floor(blockCenter.x),
-                (int) Math.floor(blockCenter.y),
-                (int) Math.floor(blockCenter.z)
-            );
-
-            if (hasUnbreakableBlockBetween(eyePos, targetPoint, targetBlockPos)) return false;
-
-            BlockHitResult hitResult = mc.world.raycast(new RaycastContext(
-                eyePos, targetPoint,
+            BlockHitResult hit = mc.world.raycast(new RaycastContext(
+                eyePos, point,
                 RaycastContext.ShapeType.COLLIDER,
                 RaycastContext.FluidHandling.NONE,
                 mc.player
             ));
-
-            if (hitResult != null && hitResult.getType() == HitResult.Type.BLOCK) {
-                BlockPos hitPos = hitResult.getBlockPos();
-                if (!hitPos.equals(targetBlockPos)) {
-                    int hitDx = Math.abs(hitPos.getX() - targetBlockPos.getX());
-                    int hitDy = Math.abs(hitPos.getY() - targetBlockPos.getY());
-                    int hitDz = Math.abs(hitPos.getZ() - targetBlockPos.getZ());
-                    if (hitDx > 1 || hitDy > 1 || hitDz > 1) return false;
-                    if (!blocksToMineSet.contains(hitPos)) return false;
-                }
+            if (hit == null || hit.getType() != HitResult.Type.BLOCK
+                || hit.getBlockPos().equals(pos)) {
+                return point;
             }
         }
+        return null;
+    }
 
-        return true;
+    private boolean pitchWithinLimits(Vec3d eyePos, Vec3d point) {
+        double dx = point.x - eyePos.x;
+        double dy = point.y - eyePos.y;
+        double dz = point.z - eyePos.z;
+        double horizDist = Math.sqrt(dx * dx + dz * dz);
+        float requiredPitch = (float) -Math.toDegrees(Math.atan2(dy, horizDist));
+        // Digging straight down in your own column is a normal mining move
+        // (layer mining depends on it), but it needs pitch ~88-90 which any
+        // sane max-pitch cuts off — exempt it instead of wedging on the block
+        // underfoot forever.
+        boolean ownColumnDig = requiredPitch > 0 && horizDist < 0.8;
+        return (requiredPitch <= maxPitch.get().floatValue() || ownColumnDig)
+            && requiredPitch >= minPitch.get().floatValue();
     }
 
     private boolean hasUnbreakableBlockBetween(Vec3d start, Vec3d end, BlockPos targetPos) {
@@ -2206,24 +2226,6 @@ public class SuperMiner extends Module {
     // =========================================================================
     // Math Helpers
     // =========================================================================
-
-    private Vec3d getTargetPoint(BlockPos blockPos) {
-        if (mc.player == null) return Vec3d.ofCenter(blockPos);
-
-        Vec3d eyePos = mc.player.getEyePos();
-        Vec3d blockCenter = Vec3d.ofCenter(blockPos);
-        double dx = blockCenter.x - eyePos.x;
-        double dy = blockCenter.y - eyePos.y;
-        double horizontalDist = Math.sqrt(dx * dx + (blockCenter.z - eyePos.z) * (blockCenter.z - eyePos.z));
-
-        if (dy > 0 && horizontalDist < 1.5) {
-            return new Vec3d(blockCenter.x, blockPos.getY(), blockCenter.z);
-        }
-        if (dy < -1 && horizontalDist < 1.5) {
-            return new Vec3d(blockCenter.x, blockPos.getY() + 1.0, blockCenter.z);
-        }
-        return blockCenter;
-    }
 
     private float getYaw(Vec3d pos) {
         if (mc.player == null) return 0f;
