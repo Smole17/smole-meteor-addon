@@ -78,6 +78,7 @@ public class SuperMiner extends Module {
     private static final int MAX_PATH_FAILURES = 3;
     private static final int LAYER_STUCK_THRESHOLD = 60;
     private static final int WALK_EXCLUSION_TTL = 600; // 30s: retry failed walk targets later
+    private static final int WALK_TARGET_CACHE_TICKS = 40; // 2s: cluster scoring is O(n * 125)
 
     // =========================================================================
     // Settings
@@ -564,6 +565,8 @@ public class SuperMiner extends Module {
     private WalkTargetExclusions walkExclusions = new WalkTargetExclusions(WALK_EXCLUSION_TTL);
     private BlockPos standSpotTarget = null;
     private BlockPos standSpotCache = null;
+    private BlockPos walkTargetCached = null;
+    private int walkTargetCacheAge = 0;
 
     // Layer mining
     private int currentLayerIndex = 0;
@@ -640,6 +643,8 @@ public class SuperMiner extends Module {
         walkExclusions = new WalkTargetExclusions(WALK_EXCLUSION_TTL);
         standSpotTarget = null;
         standSpotCache = null;
+        walkTargetCached = null;
+        walkTargetCacheAge = 0;
 
         currentLayerIndex = 0;
         layerStuckCounter = 0;
@@ -804,7 +809,7 @@ public class SuperMiner extends Module {
         // Blocks exist but none reachable - need to walk. If every candidate
         // is excluded as unworkable, stand still instead of flapping states;
         // exclusions expire, so this retries on its own.
-        if (findNearestBlock() != null) {
+        if (findWalkTarget() != null) {
             setState(MinerState.WALKING);
             tickWalking();
         }
@@ -822,21 +827,10 @@ public class SuperMiner extends Module {
         if (candidates.isEmpty()) {
             // A 1-tick raycast flicker must not thrash the state machine:
             // each MINING exit releases the attack key and resets vanilla
-            // break progress. Hold the state (and LMB, if safe) briefly.
+            // break progress. Hold the state (and LMB) briefly.
             if (++emptyCandidateTicks < EMPTY_CANDIDATE_GRACE) {
                 if (mineMode.get() == MineMode.Hold) {
-                    if (pauseMiningWhileMoving.get() && isPlayerMoving()) {
-                        mineBlockHold(false);
-                    } else {
-                        if (!rotate.get()) {
-                            // Keep the crosshair snapshot honest: without it
-                            // the safety raycast runs along last tick's aim.
-                            serverYaw = mc.player.getYaw();
-                            serverPitch = mc.player.getPitch();
-                        }
-                        BlockPos graceCrosshair = getCrosshairBlock();
-                        mineBlockHold(graceCrosshair == null || blocksToMineSet.contains(graceCrosshair));
-                    }
+                    mineBlockHold(!(pauseMiningWhileMoving.get() && isPlayerMoving()));
                 }
                 return;
             }
@@ -891,16 +885,17 @@ public class SuperMiner extends Module {
             ? null : BlockPos.fromLong(sweep.targetId());
         findNextTarget();
 
-        // Blacklist guard: never keep the attack key down while the crosshair
-        // is over a block we are not allowed to break (instant-break servers
-        // would destroy it the same tick).
-        BlockPos crosshair = getCrosshairBlock();
-        boolean crosshairSafe = crosshair == null || blocksToMineSet.contains(crosshair);
-
         if (mineMode.get() == MineMode.Hold) {
-            mineBlockHold(targetBlock != null && crosshairSafe);
-        } else if (crosshair != null && blocksToMineSet.contains(crosshair)) {
-            mineBlockClick(crosshair);
+            // Hold means hold: LMB stays down for the entire MINING state.
+            // Releasing it even for one tick — a crosshair raycast flicker, a
+            // retarget gap — reads as a separate click and resets vanilla
+            // break progress, so blocks never finish and get cycled through.
+            mineBlockHold(true);
+        } else {
+            BlockPos crosshair = getCrosshairBlock();
+            if (crosshair != null && blocksToMineSet.contains(crosshair)) {
+                mineBlockClick(crosshair);
+            }
         }
 
         if (useSneak.get() && mc.options != null) {
@@ -988,7 +983,7 @@ public class SuperMiner extends Module {
         }
 
         // No reachable blocks - find nearest block to walk to
-        BlockPos walkTarget = findNearestBlock();
+        BlockPos walkTarget = findWalkTarget();
         if (walkTarget == null) {
             setState(MinerState.IDLE);
             return;
@@ -1267,38 +1262,65 @@ public class SuperMiner extends Module {
         return best;
     }
 
-    private BlockPos findNearestBlock() {
+    /**
+     * Where to walk when nothing is reachable: the densest cluster of
+     * remaining blocks, not the nearest single block. Walking to lone
+     * stragglers produces the half-block-shuffle-and-nibble pattern; a real
+     * player walks to the big mass and mines it out. Score = blocks within a
+     * 5x5x5 box minus a distance penalty. The winner is cached briefly — the
+     * scan is O(n * 125) — and recomputed when it breaks, gets excluded or
+     * goes stale.
+     */
+    private BlockPos findWalkTarget() {
         if (mc.player == null || blocksToMine.isEmpty()) return null;
+
+        if (walkTargetCached != null
+            && ++walkTargetCacheAge <= WALK_TARGET_CACHE_TICKS
+            && blocksToMineSet.contains(walkTargetCached)
+            && !walkExclusions.isExcluded(walkTargetCached.asLong())) {
+            return walkTargetCached;
+        }
+        walkTargetCacheAge = 0;
+        walkTargetCached = null;
 
         Vec3d eyePos = mc.player.getEyePos();
         BlockPos playerPos = mc.player.getBlockPos();
         BlockPos best = null;
-        double bestDistSq = Double.MAX_VALUE;
+        double bestScore = -Double.MAX_VALUE;
         BlockPos bestNoJump = null;
-        double bestNoJumpDistSq = Double.MAX_VALUE;
+        double bestNoJumpScore = -Double.MAX_VALUE;
+        BlockPos.Mutable probe = new BlockPos.Mutable();
 
         for (BlockPos pos : blocksToMine) {
             if (walkExclusions.isExcluded(pos.asLong())) continue;
 
-            Vec3d blockCenter = Vec3d.ofCenter(pos);
-            double distSq = eyePos.squaredDistanceTo(blockCenter);
+            int cluster = 0;
+            for (int dx = -2; dx <= 2; dx++) {
+                for (int dy = -2; dy <= 2; dy++) {
+                    for (int dz = -2; dz <= 2; dz++) {
+                        probe.set(pos.getX() + dx, pos.getY() + dy, pos.getZ() + dz);
+                        if (blocksToMineSet.contains(probe)) cluster++;
+                    }
+                }
+            }
+            double dist = Math.sqrt(eyePos.squaredDistanceTo(Vec3d.ofCenter(pos)));
+            double score = cluster - dist * 0.5;
 
-            if (distSq < bestDistSq) {
-                bestDistSq = distSq;
+            if (score > bestScore) {
+                bestScore = score;
                 best = pos;
             }
-
-            if (pos.getY() <= playerPos.getY() && distSq < bestNoJumpDistSq) {
-                bestNoJumpDistSq = distSq;
+            if (pos.getY() <= playerPos.getY() && score > bestNoJumpScore) {
+                bestNoJumpScore = score;
                 bestNoJump = pos;
             }
         }
 
-        // Prefer no-jump blocks if they're not too much farther
-        if (!allowJump.get() && bestNoJump != null && bestNoJumpDistSq <= bestDistSq * 9.0) {
-            return bestNoJump;
+        // Prefer no-jump clusters unless they are clearly worse
+        if (!allowJump.get() && bestNoJump != null && bestNoJumpScore >= bestScore - 4.0) {
+            best = bestNoJump;
         }
-
+        walkTargetCached = best;
         return best;
     }
 
@@ -1705,6 +1727,7 @@ public class SuperMiner extends Module {
                 initialBlocksInRange = 0;
                 layerStuckCounter = 0;
                 walkExclusions.clear();
+                walkTargetCached = null;
                 scanBlocks();
                 scanTicks = 0;
             }
@@ -1719,6 +1742,7 @@ public class SuperMiner extends Module {
             initialBlocksInRange = 0;
             layerStuckCounter = 0;
             walkExclusions.clear();
+            walkTargetCached = null;
             return true;
         }
         return false;
