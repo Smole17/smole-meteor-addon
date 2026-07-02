@@ -75,9 +75,12 @@ class RotationControllerTest {
             RotationController r = new RotationController(new Random(seed));
             r.sync(0f, 0f);
             r.glideTo(40f, 0f, 200L, 0L);
-            Aim mid = r.sample(100L, 40f, 0f);
-            assertTrue(SweepAimController.angularDistance(mid.yaw(), mid.pitch(), 40f, 0f) > 2.5f,
-                "seed " + seed + ": must not be landed at the halfway point");
+            // Sample early (t=0.1): an ease-out curve is already ~87% of the way
+            // at the temporal midpoint, so "not landed" must be checked before
+            // the schedule has all but arrived, not at t=0.5.
+            Aim early = r.sample(20L, 40f, 0f);
+            assertTrue(SweepAimController.angularDistance(early.yaw(), early.pitch(), 40f, 0f) > 2.5f,
+                "seed " + seed + ": must not teleport onto the target early");
             Aim end = r.sample(200L, 40f, 0f);
             assertEquals(0f, SweepAimController.angularDistance(end.yaw(), end.pitch(), 40f, 0f), 1e-3,
                 "seed " + seed + ": lands exactly at t=1");
@@ -320,10 +323,11 @@ public final class RotationController {
         curYaw = yaw;
         curPitch = pitch;
 
-        // Land: at t>=1 or once the path grazes the dead zone, snap onto the
-        // live target and rest so vanilla break progress can accumulate.
-        if (t >= 1f
-            || SweepAimController.angularDistance(yaw, pitch, toYaw, toPitch) <= DEAD_ZONE_DEG) {
+        // Land: at t>=1, or once the eased schedule has all but arrived
+        // (remaining is the schedule-progress estimate, not the instantaneous
+        // arc position, so the sideways bow never rests the glide early), snap
+        // onto the live target and rest so vanilla break progress accumulates.
+        if (t >= 1f || remaining <= DEAD_ZONE_DEG) {
             mode = Mode.REST;
             curYaw = toYaw;
             curPitch = toPitch;
