@@ -109,4 +109,22 @@ class BreakCadenceControllerTest {
         assertEquals(BreakAction.WAIT, c.tick(cfg, A, BreakTier.MULTI_TICK, true, false, true)); // broke, no pause
         assertEquals(BreakAction.HOLD, c.tick(cfg, B, BreakTier.MULTI_TICK, true, false, false)); // next block now
     }
+
+    @Test
+    void humanizeFalse_suppressesReactionDelay() {
+        BreakCadenceController c = controller();
+        // Nonzero reaction window (5), but humanize off → the gate must zero it out.
+        BreakCadenceController.Config cfg = cfg(false, 5, 0, 12);
+        assertEquals(BreakAction.HOLD, c.tick(cfg, A, BreakTier.MULTI_TICK, true, false, false));
+    }
+
+    @Test
+    void humanizeFalse_suppressesInterBlockPause() {
+        BreakCadenceController c = controller();
+        // Nonzero pause window (5), but humanize off → no pause after a break.
+        BreakCadenceController.Config cfg = cfg(false, 0, 5, 12);
+        assertEquals(BreakAction.HOLD, c.tick(cfg, A, BreakTier.MULTI_TICK, true, false, false)); // engage A
+        assertEquals(BreakAction.WAIT, c.tick(cfg, A, BreakTier.MULTI_TICK, true, false, true));  // A breaks, pause suppressed → single wait
+        assertEquals(BreakAction.HOLD, c.tick(cfg, B, BreakTier.MULTI_TICK, true, false, false)); // next block immediately
+    }
 }
