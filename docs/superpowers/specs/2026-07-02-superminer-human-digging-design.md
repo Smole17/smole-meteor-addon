@@ -268,7 +268,7 @@ public enum MineMode { Adaptive, Hold, Click }  // Adaptive is the new default
 `mineMode` setting default → `Adaptive`. Backward compatible: existing configs
 saved as `Hold`/`Click` still resolve.
 
-## Settings (new `sgHumanize` group, or appended to existing group)
+## Settings (new `sgHumanize` group)
 
 | Setting | Type | Default | Visible when |
 |---|---|---|---|
@@ -342,13 +342,13 @@ Grass (instant), stone with a pickaxe (multi-tick), and jumping over a target
 `AStarPathfinder`, `PathExecutor`, `MovementHelper`, `PathNode`, `WalkMath`,
 `BlockVerdictCache`, `IKeyBindingAccessor`.
 
-## Open defaults to confirm at review
+## Confirmed decisions
 
-- Reaction delay 0–3 ticks, inter-block pause 0–4 ticks, `max-airborne-wait` 12
-  ticks, `tapSettleTicks` 5.
-- `humanize` on by default.
-- Whether manual `Click` mode should also gain a small settle (recommended: yes,
-  reuse `tapOnce` + a fixed cooldown to kill the 20/s spam even in manual mode).
+- Defaults locked: reaction delay 0–3 ticks, inter-block pause 0–4 ticks,
+  `max-airborne-wait` 12 ticks, `tapSettleTicks` 5; `humanize` on by default.
+- Manual `Click` mode also uses `tapOnce` (self-guarding cooldown) — the 20/s
+  spam is killed in manual mode too, not just Adaptive.
+- Settings live in a new `sgHumanize` group.
 
 ## Environment (verified)
 
