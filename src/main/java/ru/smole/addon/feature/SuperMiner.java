@@ -43,6 +43,7 @@ import ru.smole.addon.feature.superminer.DigDownPolicy;
 import ru.smole.addon.feature.superminer.ListMode;
 import ru.smole.addon.feature.superminer.MineMode;
 import ru.smole.addon.feature.superminer.MineVsWalkPolicy;
+import ru.smole.addon.feature.superminer.AimJitter;
 import ru.smole.addon.feature.superminer.RotationController;
 import ru.smole.addon.feature.superminer.TurnWander;
 import ru.smole.addon.feature.superminer.SweepAimController;
@@ -260,6 +261,15 @@ public class SuperMiner extends Module {
         .description("Frames to ease the head-turn up to full speed when switching to the next block (0 = instant).")
         .defaultValue(6)
         .min(0).max(30).sliderRange(0, 30)
+        .visible(rotate::get)
+        .build()
+    );
+
+    private final Setting<Double> aimRandomness = sgRotation.add(new DoubleSetting.Builder()
+        .name("aim-randomness")
+        .description("Randomize the aim point off dead-center by up to this many blocks, per block (0 = always center).")
+        .defaultValue(0.2)
+        .min(0).max(0.4).sliderRange(0, 0.4)
         .visible(rotate::get)
         .build()
     );
@@ -1175,6 +1185,7 @@ public class SuperMiner extends Module {
             // whatever is in front of it.
             Vec3d aimPoint = visibleAimPoint(pos);
             if (aimPoint == null) continue;
+            aimPoint = scatterAimPoint(pos, aimPoint, eyePos);
 
             int breakTicks = BreakTiming.classify(breakDelta, mc.player.isOnGround()).breakTicks();
             // Selection bias (degrees, added to the angular distance): a
@@ -2518,6 +2529,36 @@ public class SuperMiner extends Module {
             (blockPos.getZ() - playerPos.getZ()) * (blockPos.getZ() - playerPos.getZ());
 
         return horizontalDistSq <= 4 && heightDiff <= 4;
+    }
+
+    /**
+     * Nudge the aim point off dead-center by a small, stable-per-block amount
+     * (AimJitter), keeping it on the block. Falls back to the canonical point if
+     * the jittered point is occluded so the crosshair never lands off-block.
+     */
+    private Vec3d scatterAimPoint(BlockPos pos, Vec3d aimPoint, Vec3d eyePos) {
+        double mag = aimRandomness.get();
+        if (mag <= 0.0 || mc.world == null || mc.player == null) return aimPoint;
+
+        double[] p = {aimPoint.x, aimPoint.y, aimPoint.z};
+        double[] v = {aimPoint.x - eyePos.x, aimPoint.y - eyePos.y, aimPoint.z - eyePos.z};
+        double[] min = {pos.getX() + 0.1, pos.getY() + 0.1, pos.getZ() + 0.1};
+        double[] max = {pos.getX() + 0.9, pos.getY() + 0.9, pos.getZ() + 0.9};
+        double[] j = AimJitter.scatter(p, v, pos.asLong(), mag, min, max);
+        Vec3d jittered = new Vec3d(j[0], j[1], j[2]);
+
+        // Keep the crosshair on this block: reject a jitter the eye can't reach.
+        BlockHitResult hit = mc.world.raycast(new RaycastContext(
+            eyePos, jittered,
+            RaycastContext.ShapeType.COLLIDER,
+            RaycastContext.FluidHandling.NONE,
+            mc.player
+        ));
+        if (hit == null || hit.getType() != HitResult.Type.BLOCK
+            || hit.getBlockPos().equals(pos)) {
+            return jittered;
+        }
+        return aimPoint;
     }
 
     /**
