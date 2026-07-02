@@ -45,6 +45,7 @@ import ru.smole.addon.feature.superminer.ListMode;
 import ru.smole.addon.feature.superminer.MineMode;
 import ru.smole.addon.feature.superminer.MineVsWalkPolicy;
 import ru.smole.addon.feature.superminer.RotationController;
+import ru.smole.addon.feature.superminer.TurnWander;
 import ru.smole.addon.feature.superminer.SweepAimController;
 import ru.smole.addon.feature.superminer.WalkTargetExclusions;
 import ru.smole.addon.feature.superminer.pattern.EllipsePattern;
@@ -289,6 +290,14 @@ public class SuperMiner extends Module {
         .description("Average crosshair speed (degrees per tick). Sets the duration of each mining glide and the walking turn rate.")
         .defaultValue(25.0)
         .min(5).max(180).sliderRange(5, 180)
+        .build()
+    );
+
+    private final Setting<Double> turnLiveliness = sgRotation.add(new DoubleSetting.Builder()
+        .name("turn-liveliness")
+        .description("Degrees of organic wander added while turning the head to a block (0 = perfectly smooth).")
+        .defaultValue(0.8)
+        .min(0).max(3).sliderRange(0, 3)
         .build()
     );
 
@@ -615,6 +624,7 @@ public class SuperMiner extends Module {
     // motion; onRender samples it by wall-clock time and applies it to the
     // player, so aiming is smooth at the frame rate, not quantized to 20 Hz.
     private RotationController rot;
+    private TurnWander turnWander;
     private boolean driveRotation = false;   // may the frame handler move the head?
     private float rotTargetYaw, rotTargetPitch;
     private float clampMaxPitch = 90f;       // per-target endpoint pitch clamp (dig-down exempt)
@@ -632,6 +642,10 @@ public class SuperMiner extends Module {
     private int holdResetTimer = 0;
     private boolean isInResetPause = false;
     private int resetPauseTicks = 0;
+
+    // TEMP DEBUG: Hold-mode "breaks like clicks" investigation. Remove after diagnosis.
+    private static final boolean DEBUG_HOLD = true;
+    private int dbgSetStateCount = 0;
 
     // Adaptive break cadence
     private final BreakCadenceController cadence = new BreakCadenceController(new Random());
@@ -729,6 +743,7 @@ public class SuperMiner extends Module {
 
         sweep = new SweepAimController(SWEEP_FAILSAFE_TICKS, 100, new Random());
         rot = new RotationController(new Random());
+        turnWander = new TurnWander(new Random());
         driveRotation = false;
         lastJitterMs = Long.MIN_VALUE;
         patternCache.clear();
@@ -786,6 +801,10 @@ public class SuperMiner extends Module {
 
     private void setState(MinerState newState) {
         if (state == newState) return;
+        if (DEBUG_HOLD) {
+            dbgSetStateCount++;
+            SmoleAddon.LOG.info("[SM-HOLD] setState {} -> {}", state, newState);
+        }
         exitState(state);
         state = newState;
         enterState(newState);
@@ -1107,6 +1126,7 @@ public class SuperMiner extends Module {
                 float speed = Math.max(0.001f, rotationSpeed.get().floatValue());
                 long durationMs = Math.max(MIN_GLIDE_MS, (long) Math.ceil(dist / speed * 50.0));
                 rot.glideTo(rotTargetYaw, rotTargetPitch, durationMs, nowMs());
+                turnWander.newGlide();
             }
             driveRotation = true;
         } else {
@@ -1143,6 +1163,22 @@ public class SuperMiner extends Module {
 
         if (useSneak.get() && mc.options != null) {
             mc.options.sneakKey.setPressed(true);
+        }
+
+        if (DEBUG_HOLD && mineMode.get() == MineMode.Hold) {
+            KeyBinding ak = mc.options.attackKey;
+            int times = ((IKeyBindingAccessor) ak).getTimesPressed();
+            HitResult ch = mc.crosshairTarget;
+            String cross = ch instanceof BlockHitResult bhr && ch.getType() == HitResult.Type.BLOCK
+                ? bhr.getBlockPos().toShortString() : String.valueOf(ch == null ? "null" : ch.getType());
+            boolean eq = ch instanceof BlockHitResult bhr2 && targetBlock != null
+                && bhr2.getBlockPos().equals(targetBlock);
+            float dist = SweepAimController.angularDistance(
+                serverYaw, serverPitch, rotTargetYaw, rotTargetPitch);
+            SmoleAddon.LOG.info(String.format(
+                "[SM-HOLD] cand=%d tgt=%s cross=%s eq=%b pressed=%b times=%d rmode=%s dist=%.2f drive=%b states=%d",
+                candidates.size(), targetBlock == null ? "null" : targetBlock.toShortString(),
+                cross, eq, ak.isPressed(), times, rot.mode(), dist, driveRotation, dbgSetStateCount));
         }
     }
 
@@ -1277,11 +1313,14 @@ public class SuperMiner extends Module {
         float pitch = a.pitch();
 
         if (rot.mode() != RotationController.Mode.FOLLOW) {
-            // Mining glide/rest: ride the jitter bell and clamp to the endpoint
-            // pitch bounds; record it as the last mining look for restore.
+            // Mining glide/rest: ride the sweep-pattern jitter bell plus the organic
+            // turn wander, then clamp to the endpoint pitch bounds; record it as the
+            // last mining look for restore.
             float[] j = frameJitter(now);
-            yaw += j[0];
-            pitch = MathHelper.clamp(pitch + j[1], minPitch.get().floatValue(), clampMaxPitch);
+            RotationController.Progress p = rot.progress();
+            float[] w = turnWander.offset(now, p.t(), p.remaining(), turnLiveliness.get().floatValue());
+            yaw += j[0] + w[0];
+            pitch = MathHelper.clamp(pitch + j[1] + w[1], minPitch.get().floatValue(), clampMaxPitch);
             lastMiningYaw = yaw;
             lastMiningPitch = pitch;
         }
