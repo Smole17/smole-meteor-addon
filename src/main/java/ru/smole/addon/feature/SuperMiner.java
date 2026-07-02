@@ -201,7 +201,7 @@ public class SuperMiner extends Module {
         .name("pos-1")
         .description("First corner of the mining area.")
         .defaultValue(BlockPos.ORIGIN)
-            .visible(useArea::get)
+        .visible(useArea::get)
         .build()
     );
 
@@ -209,7 +209,7 @@ public class SuperMiner extends Module {
         .name("pos-2")
         .description("Second corner of the mining area.")
         .defaultValue(BlockPos.ORIGIN)
-            .visible(useArea::get)
+        .visible(useArea::get)
         .build()
     );
 
