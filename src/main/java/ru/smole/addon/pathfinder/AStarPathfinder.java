@@ -33,6 +33,12 @@ public class AStarPathfinder {
     private final boolean allowJump;
     private final int[][] moves;
 
+    // Per-search memo of block verdicts: the same neighbour cell is evaluated
+    // from many parent nodes, and the world does not change during one search.
+    private final BlockVerdictCache walkThroughCache = new BlockVerdictCache();
+    private final BlockVerdictCache safeToStandCache = new BlockVerdictCache();
+    private final BlockVerdictCache canFitCache = new BlockVerdictCache();
+
     private boolean calculating = false;
 
     public AStarPathfinder() {
@@ -59,6 +65,12 @@ public class AStarPathfinder {
 
     public List<BlockPos> findPath(World world, BlockPos start, BlockPos goal) {
         calculating = true;
+
+        // World state is constant for this call; verdicts from a previous call
+        // are stale (mining changed the world) so start each search fresh.
+        walkThroughCache.clear();
+        safeToStandCache.clear();
+        canFitCache.clear();
 
         PriorityQueue<PathNode> openSet = new PriorityQueue<>(
                 Comparator.comparingDouble(n -> n.fCost)
@@ -220,22 +232,22 @@ public class AStarPathfinder {
 
         // Jump arc needs headroom above the CURRENT position only; the
         // destination itself is validated by isSafeToStandAt (2 blocks tall).
-        if (isAscending && !MovementHelper.canWalkThrough(world, new BlockPos(fromX, fromY + 2, fromZ))) {
+        if (isAscending && !walkThrough(world, new BlockPos(fromX, fromY + 2, fromZ))) {
             return INF_COST;
         }
 
         // Check if destination is valid (can stand there)
-        if (!MovementHelper.isSafeToStandAt(world, to)) {
+        if (!safeToStand(world, to)) {
             // Maybe we can fall to a safe position (only for flat cardinal moves)
             if (move[1] == 0 && !isDiagonal) {
-                if (!MovementHelper.canFitAt(world, to)) return INF_COST;
+                if (!canFit(world, to)) return INF_COST;
                 int fallDist = MovementHelper.getFallDistance(world, to);
                 if (fallDist > 0 && fallDist <= maxFallHeight) {
                     BlockPos landingPos = to.down(fallDist);
-                    if (MovementHelper.isSafeToStandAt(world, landingPos)) {
+                    if (safeToStand(world, landingPos)) {
                         boolean canFall = true;
                         for (int i = 1; i < fallDist; i++) {
-                            if (!MovementHelper.canWalkThrough(world, to.down(i))) {
+                            if (!walkThrough(world, to.down(i))) {
                                 canFall = false;
                                 break;
                             }
@@ -256,8 +268,8 @@ public class AStarPathfinder {
             BlockPos side1 = new BlockPos(fromX + move[0], fromY, fromZ);
             BlockPos side2 = new BlockPos(fromX, fromY, fromZ + move[2]);
 
-            boolean canPassSide1 = MovementHelper.canFitAt(world, side1);
-            boolean canPassSide2 = MovementHelper.canFitAt(world, side2);
+            boolean canPassSide1 = canFit(world, side1);
+            boolean canPassSide2 = canFit(world, side2);
 
             if (!canPassSide1 && !canPassSide2) {
                 return INF_COST;
@@ -281,7 +293,7 @@ public class AStarPathfinder {
             // Check that the path is clear for falling
             for (int i = 0; i < fallHeight; i++) {
                 BlockPos fallPos = new BlockPos(toX, fromY - i, toZ);
-                if (!MovementHelper.canWalkThrough(world, fallPos)) {
+                if (!walkThrough(world, fallPos)) {
                     return INF_COST;
                 }
             }
@@ -294,6 +306,21 @@ public class AStarPathfinder {
         }
 
         return cost;
+    }
+
+    // Cached wrappers over the hot MovementHelper predicates. Same position is
+    // asked about by many neighbouring expansions; the verdict is stable within
+    // one search, so memoize it by packed BlockPos long.
+    private boolean walkThrough(World world, BlockPos pos) {
+        return walkThroughCache.compute(pos.asLong(), () -> MovementHelper.canWalkThrough(world, pos));
+    }
+
+    private boolean safeToStand(World world, BlockPos pos) {
+        return safeToStandCache.compute(pos.asLong(), () -> MovementHelper.isSafeToStandAt(world, pos));
+    }
+
+    private boolean canFit(World world, BlockPos pos) {
+        return canFitCache.compute(pos.asLong(), () -> MovementHelper.canFitAt(world, pos));
     }
 
     /**
