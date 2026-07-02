@@ -2,7 +2,6 @@ package ru.smole.addon.feature;
 
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -48,16 +47,6 @@ import ru.smole.addon.feature.superminer.RotationController;
 import ru.smole.addon.feature.superminer.TurnWander;
 import ru.smole.addon.feature.superminer.SweepAimController;
 import ru.smole.addon.feature.superminer.WalkTargetExclusions;
-import ru.smole.addon.feature.superminer.pattern.EllipsePattern;
-import ru.smole.addon.feature.superminer.pattern.HeartPattern;
-import ru.smole.addon.feature.superminer.pattern.LimaconPattern;
-import ru.smole.addon.feature.superminer.pattern.LissajousPattern;
-import ru.smole.addon.feature.superminer.pattern.PatternType;
-import ru.smole.addon.feature.superminer.pattern.RandomPattern;
-import ru.smole.addon.feature.superminer.pattern.RotationPattern;
-import ru.smole.addon.feature.superminer.pattern.SinePattern;
-import ru.smole.addon.feature.superminer.pattern.SpiralPattern;
-import ru.smole.addon.feature.superminer.pattern.ZigzagPattern;
 import ru.smole.addon.mixin.IKeyBindingAccessor;
 import ru.smole.addon.pathfinder.AStarPathfinder;
 import ru.smole.addon.pathfinder.PathExecutor;
@@ -250,46 +239,11 @@ public class SuperMiner extends Module {
         .build()
     );
 
-    private final Setting<PatternType> rotationPattern = sgRotation.add(new EnumSetting.Builder<PatternType>()
-        .name("rotation-pattern")
-        .description("Pattern of head movement. Ellipse = smooth sweeping motion like real player.")
-        .defaultValue(PatternType.Ellipse)
-        .visible(rotate::get)
-        .build()
-    );
-
-    private final Setting<Double> patternWidth = sgRotation.add(new DoubleSetting.Builder()
-        .name("pattern-width")
-        .description("Width of rotation pattern. Yaw will oscillate +/-(width/2) degrees from center.")
-        .defaultValue(30.0)
-        .min(5).max(90).sliderRange(5, 90)
-        .visible(() -> rotate.get() && rotationPattern.get() != PatternType.Direct)
-        .build()
-    );
-
-    private final Setting<Double> patternHeight = sgRotation.add(new DoubleSetting.Builder()
-        .name("pattern-height")
-        .description("Height of rotation pattern. Pitch will oscillate +/-(height/2) degrees from center.")
-        .defaultValue(15.0)
-        .min(5).max(45).sliderRange(5, 45)
-        .visible(() -> rotate.get() && rotationPattern.get() != PatternType.Direct)
-        .build()
-    );
-
-    private final Setting<Double> patternSpeed = sgRotation.add(new DoubleSetting.Builder()
-        .name("pattern-speed")
-        .description("Speed of the rotation pattern movement (degrees per tick).")
-        .defaultValue(25.0)
-        .min(1).max(90).sliderRange(1, 90)
-        .visible(() -> rotate.get() && rotationPattern.get() != PatternType.Direct)
-        .build()
-    );
-
     private final Setting<Double> rotationSpeed = sgRotation.add(new DoubleSetting.Builder()
         .name("rotation-speed")
-        .description("Average crosshair speed (degrees per tick). Sets the duration of each mining glide and the walking turn rate.")
+        .description("Base crosshair speed (degrees per tick). Sets the mining sweep and walking turn rate.")
         .defaultValue(25.0)
-        .min(5).max(180).sliderRange(5, 180)
+        .min(1).max(180).sliderRange(1, 180)
         .build()
     );
 
@@ -298,6 +252,15 @@ public class SuperMiner extends Module {
         .description("Degrees of organic wander added while turning the head to a block (0 = perfectly smooth).")
         .defaultValue(0.8)
         .min(0).max(3).sliderRange(0, 3)
+        .build()
+    );
+
+    private final Setting<Integer> turnRamp = sgRotation.add(new IntSetting.Builder()
+        .name("turn-ramp")
+        .description("Frames to ease the head-turn up to full speed when switching to the next block (0 = instant).")
+        .defaultValue(6)
+        .min(0).max(30).sliderRange(0, 30)
+        .visible(rotate::get)
         .build()
     );
 
@@ -617,7 +580,6 @@ public class SuperMiner extends Module {
 
     // Rotation
     private float serverYaw, serverPitch; // the applied rotation (frame-written)
-    private double patternAngle = 0;
     private float lastMiningYaw, lastMiningPitch;
 
     // Render-frame rotation driver: the tick decides the target + schedules the
@@ -627,14 +589,15 @@ public class SuperMiner extends Module {
     private TurnWander turnWander;
     private boolean driveRotation = false;   // may the frame handler move the head?
     private float rotTargetYaw, rotTargetPitch;
+    // Last sweep target seen in tickMining; a change means a genuine block->block
+    // switch, which is when the head-turn ramp fires.
+    private long prevSweepTargetId = SweepAimController.NO_TARGET;
     private float clampMaxPitch = 90f;       // per-target endpoint pitch clamp (dig-down exempt)
-    private long lastJitterMs = Long.MIN_VALUE;
-    private static final long MIN_GLIDE_MS = 150L;   // the old 3-tick floor
-    private static final float WALK_TURN_MULTIPLIER = 1.5f; // face the path a bit faster than mining
+    private static final float WALK_TURN_MULTIPLIER = 1.5f;  // face the path a bit faster than mining
+    private static final float MINE_TURN_MULTIPLIER = 2.0f;  // sweep between blocks faster than a plain walk turn
 
     // Sweep mining
     private SweepAimController sweep;
-    private final Map<PatternType, RotationPattern> patternCache = new EnumMap<>(PatternType.class);
     private int emptyCandidateTicks = 0;
 
     // Mining action
@@ -642,10 +605,6 @@ public class SuperMiner extends Module {
     private int holdResetTimer = 0;
     private boolean isInResetPause = false;
     private int resetPauseTicks = 0;
-
-    // TEMP DEBUG: Hold-mode "breaks like clicks" investigation. Remove after diagnosis.
-    private static final boolean DEBUG_HOLD = true;
-    private int dbgSetStateCount = 0;
 
     // Adaptive break cadence
     private final BreakCadenceController cadence = new BreakCadenceController(new Random());
@@ -721,7 +680,6 @@ public class SuperMiner extends Module {
         targetBlock = null;
         nextTarget = null;
 
-        patternAngle = 0;
         attackKeyPressed = false;
         holdResetTimer = 0;
         isInResetPause = false;
@@ -742,12 +700,11 @@ public class SuperMiner extends Module {
         initialBlocksInRange = 0;
 
         sweep = new SweepAimController(SWEEP_FAILSAFE_TICKS, 100, new Random());
-        rot = new RotationController(new Random());
+        rot = new RotationController();
         turnWander = new TurnWander(new Random());
         driveRotation = false;
-        lastJitterMs = Long.MIN_VALUE;
-        patternCache.clear();
         emptyCandidateTicks = 0;
+        prevSweepTargetId = SweepAimController.NO_TARGET;
 
         walkExclusions = new WalkTargetExclusions(WALK_EXCLUSION_TTL);
         standSpotTarget = null;
@@ -801,10 +758,6 @@ public class SuperMiner extends Module {
 
     private void setState(MinerState newState) {
         if (state == newState) return;
-        if (DEBUG_HOLD) {
-            dbgSetStateCount++;
-            SmoleAddon.LOG.info("[SM-HOLD] setState {} -> {}", state, newState);
-        }
         exitState(state);
         state = newState;
         enterState(newState);
@@ -851,6 +804,7 @@ public class SuperMiner extends Module {
                     serverPitch = mc.player.getPitch();
                     if (rot != null) rot.sync(serverYaw, serverPitch);
                 }
+                prevSweepTargetId = SweepAimController.NO_TARGET;
             }
             case WALKING -> {
                 pathFailures = 0;
@@ -1121,14 +1075,32 @@ public class SuperMiner extends Module {
             rotTargetYaw = d.yaw();
             rotTargetPitch = MathHelper.clamp(d.pitch(), minP, clampMax);
 
+            // Fresh wander seed per turn so each wide head-swing to a new block
+            // wanders differently instead of repeating the same wobble.
             if (d.retargeted() && d.targetId() != SweepAimController.NO_TARGET) {
-                float dist = SweepAimController.angularDistance(serverYaw, serverPitch, rotTargetYaw, rotTargetPitch);
-                float speed = Math.max(0.001f, rotationSpeed.get().floatValue());
-                long durationMs = Math.max(MIN_GLIDE_MS, (long) Math.ceil(dist / speed * 50.0));
-                rot.glideTo(rotTargetYaw, rotTargetPitch, durationMs, nowMs());
-                turnWander.newGlide();
+                turnWander.newTurn();
             }
+
+            // Lead the crosshair across the field at a constant rate (FOLLOW)
+            // instead of an eased point-to-point glide. The glide accelerated
+            // through the middle (whipping the crosshair through the air gaps
+            // between blocks -> vanilla ABORTs the break -> "clicks"). FOLLOW
+            // moves at a steady rate so the crosshair sweeps smoothly and
+            // vanilla breaks blocks on the pass; the organic wander is added on
+            // the frame, scaled down to nothing in the block's dead zone. The
+            // mining multiplier sweeps between blocks faster than a walk turn.
+            rot.follow(rotationSpeed.get().floatValue() * 20f * MINE_TURN_MULTIPLIER);
             driveRotation = true;
+
+            // Ease the head into each new block instead of snapping at full rate.
+            // Fire only when the sweep target actually changes (a block->block
+            // switch) — not on the resting-target drift re-glide, which reuses
+            // the same id and must not re-ramp mid-approach.
+            long sweepTid = d.targetId();
+            if (sweepTid != SweepAimController.NO_TARGET && sweepTid != prevSweepTargetId) {
+                rot.rampTurn(turnRamp.get());
+            }
+            prevSweepTargetId = sweepTid;
         } else {
             // No mining rotation: track the vanilla crosshair, still keep a
             // target for the attack-key logic and render.
@@ -1163,22 +1135,6 @@ public class SuperMiner extends Module {
 
         if (useSneak.get() && mc.options != null) {
             mc.options.sneakKey.setPressed(true);
-        }
-
-        if (DEBUG_HOLD && mineMode.get() == MineMode.Hold) {
-            KeyBinding ak = mc.options.attackKey;
-            int times = ((IKeyBindingAccessor) ak).getTimesPressed();
-            HitResult ch = mc.crosshairTarget;
-            String cross = ch instanceof BlockHitResult bhr && ch.getType() == HitResult.Type.BLOCK
-                ? bhr.getBlockPos().toShortString() : String.valueOf(ch == null ? "null" : ch.getType());
-            boolean eq = ch instanceof BlockHitResult bhr2 && targetBlock != null
-                && bhr2.getBlockPos().equals(targetBlock);
-            float dist = SweepAimController.angularDistance(
-                serverYaw, serverPitch, rotTargetYaw, rotTargetPitch);
-            SmoleAddon.LOG.info(String.format(
-                "[SM-HOLD] cand=%d tgt=%s cross=%s eq=%b pressed=%b times=%d rmode=%s dist=%.2f drive=%b states=%d",
-                candidates.size(), targetBlock == null ? "null" : targetBlock.toShortString(),
-                cross, eq, ak.isPressed(), times, rot.mode(), dist, driveRotation, dbgSetStateCount));
         }
     }
 
@@ -1272,31 +1228,6 @@ public class SuperMiner extends Module {
         return false;
     }
 
-    /** Pattern jitter for the render frame: the pattern phase advances by real
-     *  frame time (preserving the degrees-per-tick meaning) and the offset rides
-     *  a bell over the glide — silent at takeoff, peaking mid-swing, gone at the
-     *  landing, and attenuated near the block so it cannot graze the dead zone. */
-    private float[] frameJitter(long now) {
-        PatternType type = rotationPattern.get();
-        if (type == PatternType.Direct) return new float[]{0f, 0f};
-
-        float dtMs = lastJitterMs == Long.MIN_VALUE ? 50f
-            : Math.min(100f, Math.max(0f, now - lastJitterMs));
-        lastJitterMs = now;
-
-        RotationPattern pattern = patternCache.computeIfAbsent(type, this::createPattern);
-        patternAngle += patternSpeed.get() * (dtMs / 50.0);
-        float halfWidth = (float) (patternWidth.get() / 2.0);
-        float halfHeight = (float) (patternHeight.get() / 2.0);
-        float[] offsets = pattern.calculate(patternAngle, halfWidth, halfHeight);
-        offsets[1] = MathHelper.clamp(offsets[1], -halfHeight, halfHeight);
-
-        RotationController.Progress p = rot.progress();
-        float bell = (float) Math.sin(Math.PI * p.t())
-            * Math.min(1f, Math.max(0f, p.remaining() - 2.5f) / 15f);
-        return new float[]{offsets[0] * bell, offsets[1] * bell};
-    }
-
     private static long nowMs() {
         return System.nanoTime() / 1_000_000L;
     }
@@ -1312,37 +1243,27 @@ public class SuperMiner extends Module {
         float yaw = a.yaw();
         float pitch = a.pitch();
 
-        if (rot.mode() != RotationController.Mode.FOLLOW) {
-            // Mining glide/rest: ride the sweep-pattern jitter bell plus the organic
-            // turn wander, then clamp to the endpoint pitch bounds; record it as the
-            // last mining look for restore.
-            float[] j = frameJitter(now);
-            RotationController.Progress p = rot.progress();
-            float[] w = turnWander.offset(now, p.t(), p.remaining(), turnLiveliness.get().floatValue());
-            yaw += j[0] + w[0];
-            pitch = MathHelper.clamp(pitch + j[1] + w[1], minPitch.get().floatValue(), clampMaxPitch);
-            lastMiningYaw = yaw;
-            lastMiningPitch = pitch;
+        if (state == MinerState.MINING) {
+            // Organic head-turn wander (mining only): lively while the head
+            // swings widely toward the next block, faded to nothing in the
+            // block's dead zone — the bell attenuates with the angular distance
+            // still to cover — so the sweep looks human without disturbing the
+            // break. Also apply the per-target endpoint pitch clamp here; the
+            // walk turn sets its own pitch and must not be clamped to it.
+            float remaining = SweepAimController.angularDistance(yaw, pitch, rotTargetYaw, rotTargetPitch);
+            float[] w = turnWander.offset(now, remaining, turnLiveliness.get().floatValue());
+            yaw += w[0];
+            pitch = MathHelper.clamp(pitch + w[1], minPitch.get().floatValue(), clampMaxPitch);
         }
 
         mc.player.setYaw(yaw);
         mc.player.setPitch(pitch);
         serverYaw = yaw;
         serverPitch = pitch;
-    }
-
-    private RotationPattern createPattern(PatternType type) {
-        return switch (type) {
-            case Ellipse -> new EllipsePattern();
-            case Limacon -> new LimaconPattern();
-            case Lissajous -> new LissajousPattern();
-            case Spiral -> new SpiralPattern();
-            case Zigzag -> new ZigzagPattern();
-            case Random -> new RandomPattern();
-            case Sine -> new SinePattern();
-            case Heart -> new HeartPattern();
-            case Direct -> (angle, halfWidth, halfHeight) -> new float[]{0f, 0f};
-        };
+        // Record the applied mining look so restoreRotation on deactivate snaps
+        // back to where the crosshair actually ended.
+        lastMiningYaw = yaw;
+        lastMiningPitch = pitch;
     }
 
     // =========================================================================
@@ -2070,10 +1991,14 @@ public class SuperMiner extends Module {
                 }
             }
 
-            if (!attackKeyPressed) {
-                setAttackKeyPressed(true);
-                attackKeyPressed = true;
-            }
+            // AutoClicker-style hold: drive the vanilla attack key down every
+            // tick and let vanilla's own continuous block-breaking handle it —
+            // as the crosshair sweeps, vanilla breaks whatever block it lands
+            // on and grazes neighbours. No timesPressed bump: that fires an
+            // extra doAttack swing per press which reads as a discrete click on
+            // a server; a purely held key is a clean hold, not a peck.
+            mc.options.attackKey.setPressed(true);
+            attackKeyPressed = true;
         } else {
             if (attackKeyPressed) {
                 setAttackKeyPressed(false);
