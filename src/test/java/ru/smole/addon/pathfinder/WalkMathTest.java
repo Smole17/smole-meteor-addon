@@ -92,4 +92,24 @@ class WalkMathTest {
         assertTrue(WalkMath.facingHeading(170f, -175f, 30f));   // 15 deg apart across the seam
         assertFalse(WalkMath.facingHeading(170f, -100f, 30f));
     }
+
+    @Test
+    void lookahead_is_nan_for_an_empty_path() {
+        assertTrue(Float.isNaN(WalkMath.lookaheadYaw(0, 0, new double[0], new double[0], 0, 2.5)));
+    }
+
+    @Test
+    void lookahead_is_nan_when_from_index_is_past_the_end() {
+        double[] xs = {1, 2};
+        double[] zs = {0, 0};
+        assertTrue(Float.isNaN(WalkMath.lookaheadYaw(0, 0, xs, zs, 5, 2.5)));
+    }
+
+    @Test
+    void lookahead_is_nan_when_the_only_node_is_the_player_position() {
+        // Degenerate: the picked node coincides with the player -> no heading.
+        double[] xs = {3.0};
+        double[] zs = {7.0};
+        assertTrue(Float.isNaN(WalkMath.lookaheadYaw(3.0, 7.0, xs, zs, 0, 2.5)));
+    }
 }

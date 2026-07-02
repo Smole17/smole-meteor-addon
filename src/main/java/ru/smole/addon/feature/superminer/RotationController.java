@@ -18,7 +18,9 @@ public final class RotationController {
     public record Aim(float yaw, float pitch) {}
 
     /** Progress of the current glide at the last {@link #sample} call; drives
-     *  the caller's jitter bell. {@code remaining} is angular degrees left. */
+     *  the caller's jitter bell. {@code remaining} is the schedule-progress
+     *  estimate {@code (1-eased)·initialDistance} in degrees, not the live
+     *  instantaneous distance to a drifting target. */
     public record Progress(float t, float eased, float remaining) {}
 
     /** MightyMiner's rotation eases (ease-out-circ excluded: its infinite

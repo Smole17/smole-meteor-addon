@@ -267,6 +267,7 @@ public class PathExecutor {
             input.forward = false;
             input.strafe = 0f;
             input.sprint = false;
+            input.jump = false; // don't hop in place while turning to face the heading
         }
 
         input.targetYaw = targetYaw;

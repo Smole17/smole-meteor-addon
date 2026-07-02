@@ -1375,8 +1375,8 @@ public class SuperMiner extends Module {
                 giveUpWalk(walkTarget);
                 return;
             }
-            // moveToward() handles its own rotation - do NOT override with smooth rotation
-            // as that causes the player to never face the target (rotation conflict)
+            // moveToward() pre-rotates toward the stand spot via the frame driver
+            // and gates forward on facing, so it never crabs sideways.
             moveToward(standSpot);
         }
     }
@@ -1454,7 +1454,7 @@ public class SuperMiner extends Module {
         if (usePathfinder.get() && autoWalk.get()) {
             handlePathfinding(returnTarget);
         } else {
-            // moveToward() handles its own rotation
+            // moveToward() pre-rotates via the frame driver and gates forward on facing.
             moveToward(returnTarget);
         }
     }
@@ -2706,19 +2706,6 @@ public class SuperMiner extends Module {
         float cosPitch = -MathHelper.cos(-pitchRad);
         float sinPitch = MathHelper.sin(-pitchRad);
         return new Vec3d(sinYaw * cosPitch, sinPitch, cosYaw * cosPitch);
-    }
-
-    private float wrapDegrees(float degrees) {
-        float wrapped = degrees % 360f;
-        if (wrapped >= 180f) wrapped -= 360f;
-        if (wrapped < -180f) wrapped += 360f;
-        return wrapped;
-    }
-
-    private float lerpAngle(float current, float target, float speed) {
-        float diff = wrapDegrees(target - current);
-        if (Math.abs(diff) <= speed) return target;
-        return current + Math.signum(diff) * speed;
     }
 
     private boolean isHoldingPickaxe() {
