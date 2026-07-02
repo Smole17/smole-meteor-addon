@@ -813,7 +813,7 @@ public class SuperMiner extends Module {
         // denser cluster strands the player when the route is unwalkable.
         BlockPos reachable = findBestReachableBlock();
         BlockPos walkTarget = findWalkTarget();
-        if (reachable != null && (walkTarget == null || isNearMass(walkTarget) || hasLocalMass())) {
+        if (reachable != null && (walkTarget == null || isNearMass(walkTarget) || hasLocalMass(walkTarget))) {
             setState(MinerState.MINING);
             tickMining();
             return;
@@ -837,21 +837,27 @@ public class SuperMiner extends Module {
     }
 
     /**
-     * Enough at-or-above-feet blocks in reach that sweeping right here beats
-     * walking somewhere denser. Floor blocks don't count toward the mass:
-     * digging below the feet is a one-way trip, so floor-only pickings must
-     * not hold the player back from walking to the remaining upper mass.
+     * Enough reachable blocks in reach that sweeping right here beats walking
+     * somewhere denser. While an at-or-above walk target remains, floor
+     * blocks don't count toward the mass — digging below the feet is a
+     * one-way trip and must not hold the player back from walking to the
+     * upper mass. But when the remaining walkable work is itself below the
+     * feet (standing on top of a flat mass, layer descent), the row underfoot
+     * IS the local mass: dig down where you stand instead of trekking to a
+     * distant exposed edge.
      */
-    private boolean hasLocalMass() {
+    private boolean hasLocalMass(BlockPos walkTarget) {
         if (mc.player == null || mc.world == null) return false;
 
         Vec3d eyePos = mc.player.getEyePos();
         BlockPos playerPos = mc.player.getBlockPos();
         double rangeSq = range.get() * range.get();
+        boolean digDown = walkTarget == null || walkTarget.getY() < playerPos.getY();
+        int minCountedY = playerPos.getY() - (digDown ? 1 : 0);
         int found = 0;
 
         for (BlockPos pos : blocksToMine) {
-            if (pos.getY() < playerPos.getY()) continue;
+            if (pos.getY() < minCountedY) continue;
             Vec3d blockCenter = Vec3d.ofCenter(pos);
             if (eyePos.squaredDistanceTo(blockCenter) > rangeSq) continue;
 
@@ -1072,7 +1078,7 @@ public class SuperMiner extends Module {
         // Start sweeping only once snug against the mass - stopping at the
         // far edge of reach mines one block per approach and shuffles on.
         // A solid mass right here outranks the walk: clear it, then move on.
-        if ((isNearMass(walkTarget) || hasLocalMass()) && findBestReachableBlock() != null) {
+        if ((isNearMass(walkTarget) || hasLocalMass(walkTarget)) && findBestReachableBlock() != null) {
             setState(MinerState.MINING);
             tickMining();
             return;
