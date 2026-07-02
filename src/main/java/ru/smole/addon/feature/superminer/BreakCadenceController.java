@@ -49,6 +49,7 @@ public final class BreakCadenceController {
     }
 
     /**
+     * @param cfg               tuning for delays, tap settle, and airborne wait.
      * @param targetId          committed target block id (BlockPos.asLong()), or {@link #NO_TARGET}.
      * @param tier              tier of the committed target (ignored when NO_TARGET).
      * @param onGround          whether the player is on the ground this tick.

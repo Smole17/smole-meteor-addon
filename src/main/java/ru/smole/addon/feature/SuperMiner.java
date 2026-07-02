@@ -80,7 +80,6 @@ public class SuperMiner extends Module {
     private static final int SCAN_INTERVAL = 10;
     // Sweep target budget = expected break ticks + this margin (MightyMiner uses 40)
     private static final int SWEEP_FAILSAFE_TICKS = 40;
-    private static final int MAX_BREAK_TICKS = 1200;
     /** Ticks a single tap "settles" before it may re-tap — matches vanilla's post-break cooldown. */
     private static final int TAP_SETTLE_TICKS = 5;
     private static final int EMPTY_CANDIDATE_GRACE = 3;
@@ -1942,7 +1941,7 @@ public class SuperMiner extends Module {
 
         if (shouldHold) {
             // Handle hold reset
-            if (holdReset.get()) {
+            if (holdReset.get() && mineMode.get() == MineMode.Hold) {
                 holdResetTimer++;
                 int resetIntervalTicks = (int) (holdResetInterval.get() * 20);
 
