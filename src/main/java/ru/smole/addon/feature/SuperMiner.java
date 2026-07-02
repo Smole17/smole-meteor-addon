@@ -44,6 +44,7 @@ import ru.smole.addon.feature.superminer.DigDownPolicy;
 import ru.smole.addon.feature.superminer.ListMode;
 import ru.smole.addon.feature.superminer.MineMode;
 import ru.smole.addon.feature.superminer.MineVsWalkPolicy;
+import ru.smole.addon.feature.superminer.RotationController;
 import ru.smole.addon.feature.superminer.SweepAimController;
 import ru.smole.addon.feature.superminer.WalkTargetExclusions;
 import ru.smole.addon.feature.superminer.pattern.EllipsePattern;
@@ -605,9 +606,20 @@ public class SuperMiner extends Module {
     private BlockPos nextTarget = null;
 
     // Rotation
-    private float serverYaw, serverPitch;
+    private float serverYaw, serverPitch; // the applied rotation (frame-written)
     private double patternAngle = 0;
     private float lastMiningYaw, lastMiningPitch;
+
+    // Render-frame rotation driver: the tick decides the target + schedules the
+    // motion; onRender samples it by wall-clock time and applies it to the
+    // player, so aiming is smooth at the frame rate, not quantized to 20 Hz.
+    private RotationController rot;
+    private boolean driveRotation = false;   // may the frame handler move the head?
+    private float rotTargetYaw, rotTargetPitch;
+    private float clampMaxPitch = 90f;       // per-target endpoint pitch clamp (dig-down exempt)
+    private long lastJitterMs = Long.MIN_VALUE;
+    private static final long MIN_GLIDE_MS = 150L;   // the old 3-tick floor
+    private static final float WALK_TURN_MULTIPLIER = 1.5f; // face the path a bit faster than mining
 
     // Sweep mining
     private SweepAimController sweep;
@@ -715,6 +727,9 @@ public class SuperMiner extends Module {
         initialBlocksInRange = 0;
 
         sweep = new SweepAimController(SWEEP_FAILSAFE_TICKS, 100, new Random());
+        rot = new RotationController(new Random());
+        driveRotation = false;
+        lastJitterMs = Long.MIN_VALUE;
         patternCache.clear();
         emptyCandidateTicks = 0;
 
@@ -738,6 +753,7 @@ public class SuperMiner extends Module {
             serverPitch = mc.player.getPitch();
             lastMiningYaw = serverYaw;
             lastMiningPitch = serverPitch;
+            rot.sync(serverYaw, serverPitch);
         }
     }
 
@@ -813,6 +829,7 @@ public class SuperMiner extends Module {
                 if (mc.player != null) {
                     serverYaw = mc.player.getYaw();
                     serverPitch = mc.player.getPitch();
+                    if (rot != null) rot.sync(serverYaw, serverPitch);
                 }
             }
             case WALKING -> {
@@ -844,6 +861,10 @@ public class SuperMiner extends Module {
         // Per-tick memos: the world is constant within a tick.
         aimPointMemo.clear();
         walkTargetTickValid = false;
+
+        // Each tick re-decides whether the frame handler may move the head; the
+        // states that want rotation set it back to true below.
+        driveRotation = false;
 
         // Periodic block scan (throttle the empty-area rescan off every-tick)
         scanTicks++;
@@ -1055,6 +1076,8 @@ public class SuperMiner extends Module {
             }
             serverYaw = mc.player.getYaw();
             serverPitch = mc.player.getPitch();
+            rot.sync(serverYaw, serverPitch);
+            driveRotation = false;
             return;
         }
 
@@ -1062,33 +1085,34 @@ public class SuperMiner extends Module {
         float maxP = maxPitch.get().floatValue();
 
         if (rotate.get()) {
-            float[] jitter = computeJitter();
-            SweepAimController.Aim aim = sweep.tick(serverYaw, serverPitch,
-                rotationSpeed.get().floatValue(), jitter[0], jitter[1], candidates);
-            // The clamp follows the target's needed pitch when it legitimately
-            // exceeds max-pitch (only possible for own-column straight-down
-            // digs, which the reachability filter exempts) — otherwise the
-            // crosshair can never land and the target cycles on the travel cap.
+            SweepAimController.TargetDecision d = sweep.tick(serverYaw, serverPitch, candidates);
+
+            // Endpoint pitch clamp follows the target's needed pitch when it
+            // legitimately exceeds max-pitch (own-column straight-down digs,
+            // which the reachability filter exempts) so the crosshair can land.
             float clampMax = maxP;
-            if (sweep.targetId() != SweepAimController.NO_TARGET) {
-                for (SweepAimController.Candidate c : candidates) {
-                    if (c.id() != sweep.targetId()) continue;
-                    if (c.pitch() > clampMax) clampMax = Math.min(90f, c.pitch());
-                    break;
-                }
+            if (d.targetId() != SweepAimController.NO_TARGET && d.pitch() > clampMax) {
+                clampMax = Math.min(90f, d.pitch());
             }
-            serverYaw = aim.yaw();
-            serverPitch = MathHelper.clamp(aim.pitch(), minP, clampMax);
-            mc.player.setYaw(serverYaw);
-            mc.player.setPitch(serverPitch);
-            lastMiningYaw = serverYaw;
-            lastMiningPitch = serverPitch;
+            clampMaxPitch = clampMax;
+            rotTargetYaw = d.yaw();
+            rotTargetPitch = MathHelper.clamp(d.pitch(), minP, clampMax);
+
+            if (d.retargeted() && d.targetId() != SweepAimController.NO_TARGET) {
+                float dist = SweepAimController.angularDistance(serverYaw, serverPitch, rotTargetYaw, rotTargetPitch);
+                float speed = Math.max(0.001f, rotationSpeed.get().floatValue());
+                long durationMs = Math.max(MIN_GLIDE_MS, (long) Math.ceil(dist / speed * 50.0));
+                rot.glideTo(rotTargetYaw, rotTargetPitch, durationMs, nowMs());
+            }
+            driveRotation = true;
         } else {
             // No mining rotation: track the vanilla crosshair, still keep a
             // target for the attack-key logic and render.
             serverYaw = mc.player.getYaw();
             serverPitch = mc.player.getPitch();
-            sweep.tick(serverYaw, serverPitch, rotationSpeed.get().floatValue(), 0f, 0f, candidates);
+            rot.sync(serverYaw, serverPitch);
+            driveRotation = false;
+            sweep.tick(serverYaw, serverPitch, candidates);
         }
 
         targetBlock = sweep.targetId() == SweepAimController.NO_TARGET
@@ -1208,17 +1232,60 @@ public class SuperMiner extends Module {
         return false;
     }
 
-    private float[] computeJitter() {
+    /** Pattern jitter for the render frame: the pattern phase advances by real
+     *  frame time (preserving the degrees-per-tick meaning) and the offset rides
+     *  a bell over the glide — silent at takeoff, peaking mid-swing, gone at the
+     *  landing, and attenuated near the block so it cannot graze the dead zone. */
+    private float[] frameJitter(long now) {
         PatternType type = rotationPattern.get();
         if (type == PatternType.Direct) return new float[]{0f, 0f};
 
+        float dtMs = lastJitterMs == Long.MIN_VALUE ? 50f
+            : Math.min(100f, Math.max(0f, now - lastJitterMs));
+        lastJitterMs = now;
+
         RotationPattern pattern = patternCache.computeIfAbsent(type, this::createPattern);
-        patternAngle += patternSpeed.get(); // unbounded on purpose: SpiralPattern needs a growing phase
+        patternAngle += patternSpeed.get() * (dtMs / 50.0);
         float halfWidth = (float) (patternWidth.get() / 2.0);
         float halfHeight = (float) (patternHeight.get() / 2.0);
         float[] offsets = pattern.calculate(patternAngle, halfWidth, halfHeight);
         offsets[1] = MathHelper.clamp(offsets[1], -halfHeight, halfHeight);
-        return offsets;
+
+        RotationController.Progress p = rot.progress();
+        float bell = (float) Math.sin(Math.PI * p.t())
+            * Math.min(1f, Math.max(0f, p.remaining() - 2.5f) / 15f);
+        return new float[]{offsets[0] * bell, offsets[1] * bell};
+    }
+
+    private static long nowMs() {
+        return System.nanoTime() / 1_000_000L;
+    }
+
+    /** Sample the rotation driver by wall-clock time and apply it to the player.
+     *  Runs every rendered frame so aiming is smooth regardless of the tick
+     *  rate; the tick only decides the target and schedules the motion. */
+    private void applyRotationFrame() {
+        if (mc.player == null || rot == null || !driveRotation) return;
+
+        long now = nowMs();
+        RotationController.Aim a = rot.sample(now, rotTargetYaw, rotTargetPitch);
+        float yaw = a.yaw();
+        float pitch = a.pitch();
+
+        if (rot.mode() != RotationController.Mode.FOLLOW) {
+            // Mining glide/rest: ride the jitter bell and clamp to the endpoint
+            // pitch bounds; record it as the last mining look for restore.
+            float[] j = frameJitter(now);
+            yaw += j[0];
+            pitch = MathHelper.clamp(pitch + j[1], minPitch.get().floatValue(), clampMaxPitch);
+            lastMiningYaw = yaw;
+            lastMiningPitch = pitch;
+        }
+
+        mc.player.setYaw(yaw);
+        mc.player.setPitch(pitch);
+        serverYaw = yaw;
+        serverPitch = pitch;
     }
 
     private RotationPattern createPattern(PatternType type) {
@@ -2685,6 +2752,8 @@ public class SuperMiner extends Module {
 
     @EventHandler
     private void onRender(Render3DEvent event) {
+        applyRotationFrame();
+
         if (!render.get()) return;
 
         // Current target
