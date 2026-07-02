@@ -62,4 +62,25 @@ class AimJitterTest {
         assertTrue(out[1] >= min[1] - 1e-12 && out[1] <= max[1] + 1e-12, "y in bounds");
         assertTrue(out[2] >= min[2] - 1e-12 && out[2] <= max[2] + 1e-12, "z in bounds");
     }
+
+    @Test
+    void degenerate_view_returns_canonical_point() {
+        double[] p = {5.5, 64.5, -3.5};
+        double[] v = {0, 0, 0};
+        double[] out = AimJitter.scatter(p, v, 55L, 0.3, WIDE_MIN, WIDE_MAX);
+        assertArrayEquals(p, out, 1e-12);
+    }
+
+    @Test
+    void near_vertical_view_uses_valid_fallback_basis() {
+        double[] p = {5.5, 64.5, -3.5};
+        double[] v = {0, 1, 0.001}; // near-vertical -> up=(1,0,0) fallback
+        double[] out = AimJitter.scatter(p, v, 321L, 0.3, WIDE_MIN, WIDE_MAX);
+        assertTrue(Double.isFinite(out[0]) && Double.isFinite(out[1]) && Double.isFinite(out[2]),
+            "fallback basis must not produce NaN");
+        double ox = out[0] - p[0], oy = out[1] - p[1], oz = out[2] - p[2];
+        double dot = ox * v[0] + oy * v[1] + oz * v[2];
+        assertEquals(0.0, dot, 1e-9, "offset perpendicular to view even in the fallback branch");
+        assertTrue(ox * ox + oy * oy + oz * oz > 1e-9, "fallback still produces a real offset");
+    }
 }
