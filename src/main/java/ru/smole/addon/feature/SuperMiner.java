@@ -80,6 +80,7 @@ public class SuperMiner extends Module {
     private static final int LAYER_STUCK_THRESHOLD = 60;
     private static final int WALK_EXCLUSION_TTL = 600; // 30s: retry failed walk targets later
     private static final int WALK_TARGET_CACHE_TICKS = 40; // 2s: cluster scoring is O(n * 125)
+    private static final int LOCAL_MASS_MIN = 4; // reachable at-or-above blocks that justify sweeping in place
 
     // =========================================================================
     // Settings
@@ -648,9 +649,10 @@ public class SuperMiner extends Module {
         walkTargetCached = null;
         walkTargetCacheAge = 0;
 
-        // Start on the layer the player is actually at: starting at the top
-        // while standing at the bottom of a shaft points every walk target
-        // at unreachable ceiling blocks.
+        // Start on the nearest layer that still has blocks: starting at the
+        // top while standing at the bottom of a shaft points every walk
+        // target at unreachable ceiling blocks, and starting on the already
+        // spent layer underfoot never mines anything.
         currentLayerIndex = closestLayerToPlayer();
         layerStuckCounter = 0;
         layerRestartCooldown = 0;
@@ -806,10 +808,12 @@ public class SuperMiner extends Module {
     private void tickIdle() {
         // Mine only when snug against the mass: entering MINING the moment a
         // single block scrapes into range mines one block per approach; a
-        // close-up sweep runs over many blocks in one pass.
+        // close-up sweep runs over many blocks in one pass. A solid local
+        // mass counts as "snug" too — leaving a workable wall to chase a
+        // denser cluster strands the player when the route is unwalkable.
         BlockPos reachable = findBestReachableBlock();
         BlockPos walkTarget = findWalkTarget();
-        if (reachable != null && (walkTarget == null || isNearMass(walkTarget))) {
+        if (reachable != null && (walkTarget == null || isNearMass(walkTarget) || hasLocalMass())) {
             setState(MinerState.MINING);
             tickMining();
             return;
@@ -830,6 +834,35 @@ public class SuperMiner extends Module {
         if (mc.player == null) return true;
         double gate = Math.max(2.5, range.get() * 0.6);
         return mc.player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(target)) <= gate * gate;
+    }
+
+    /**
+     * Enough at-or-above-feet blocks in reach that sweeping right here beats
+     * walking somewhere denser. Floor blocks don't count toward the mass:
+     * digging below the feet is a one-way trip, so floor-only pickings must
+     * not hold the player back from walking to the remaining upper mass.
+     */
+    private boolean hasLocalMass() {
+        if (mc.player == null || mc.world == null) return false;
+
+        Vec3d eyePos = mc.player.getEyePos();
+        BlockPos playerPos = mc.player.getBlockPos();
+        double rangeSq = range.get() * range.get();
+        int found = 0;
+
+        for (BlockPos pos : blocksToMine) {
+            if (pos.getY() < playerPos.getY()) continue;
+            Vec3d blockCenter = Vec3d.ofCenter(pos);
+            if (eyePos.squaredDistanceTo(blockCenter) > rangeSq) continue;
+
+            BlockState state = mc.world.getBlockState(pos);
+            if (state.isAir() || state.getHardness(mc.world, pos) < 0) continue;
+            if (!isBlockAccessible(playerPos, pos)) continue;
+            if (!isBlockReachable(eyePos, blockCenter)) continue;
+
+            if (++found >= LOCAL_MASS_MIN) return true;
+        }
+        return false;
     }
 
     // =========================================================================
@@ -940,7 +973,17 @@ public class SuperMiner extends Module {
         BlockPos playerPos = mc.player.getBlockPos();
         double rangeSq = range.get() * range.get();
 
+        // Top-down: blocks below the feet are the floor the player stands
+        // on. Mining them while an at-or-above mass is still walkable digs a
+        // pit the player cannot climb out of, stranding the upper blocks
+        // unmined — the floor unlocks only when the remaining walkable work
+        // is itself below (layer descent, cleanup).
+        BlockPos walkTarget = findWalkTarget();
+        boolean digDownAllowed = walkTarget == null || walkTarget.getY() < playerPos.getY();
+
         for (BlockPos pos : blocksToMine) {
+            if (pos.getY() < playerPos.getY() && !digDownAllowed) continue;
+
             Vec3d blockCenter = Vec3d.ofCenter(pos);
             double distSq = eyePos.squaredDistanceTo(blockCenter);
             if (distSq > rangeSq) continue;
@@ -963,8 +1006,13 @@ public class SuperMiner extends Module {
             // Selection bias (degrees, added to the angular distance): a
             // tiebreaker only — linear distance stays below ~range degrees so
             // the nearest-angle serpentine sweep keeps its order; slow blocks
-            // are pushed back proportionally to their break time.
+            // are pushed back proportionally to their break time. Floor
+            // blocks go last even when allowed: mine everything at eye level
+            // first, then take the ground out from under yourself.
             float costBias = (float) (Math.sqrt(distSq) + breakTicks * 0.5);
+            if (pos.getY() < playerPos.getY()) {
+                costBias += (playerPos.getY() - pos.getY()) * 10f;
+            }
 
             candidates.add(new SweepAimController.Candidate(
                 pos.asLong(), getYaw(aimPoint), getPitch(aimPoint), costBias, breakTicks));
@@ -1023,7 +1071,8 @@ public class SuperMiner extends Module {
 
         // Start sweeping only once snug against the mass - stopping at the
         // far edge of reach mines one block per approach and shuffles on.
-        if (isNearMass(walkTarget) && findBestReachableBlock() != null) {
+        // A solid mass right here outranks the walk: clear it, then move on.
+        if ((isNearMass(walkTarget) || hasLocalMass()) && findBestReachableBlock() != null) {
             setState(MinerState.MINING);
             tickMining();
             return;
@@ -1282,12 +1331,19 @@ public class SuperMiner extends Module {
 
         BlockPos best = null;
         double bestDistSq = Double.MAX_VALUE;
+        // At-or-above-feet blocks outrank the floor regardless of distance:
+        // the block underfoot is always the nearest one, and picking it first
+        // is what dug the player into pits below the remaining mass.
+        boolean bestIsUpper = false;
 
         for (BlockPos pos : blocksToMine) {
+            boolean upper = pos.getY() >= playerPos.getY();
+            if (bestIsUpper && !upper) continue;
+
             Vec3d blockCenter = Vec3d.ofCenter(pos);
             double distSq = eyePos.squaredDistanceTo(blockCenter);
             if (distSq > rangeSq) continue;
-            if (distSq >= bestDistSq) continue;
+            if (upper == bestIsUpper && distSq >= bestDistSq) continue;
 
             BlockState blockState = mc.world.getBlockState(pos);
             if (blockState.isAir()) continue;
@@ -1304,6 +1360,7 @@ public class SuperMiner extends Module {
 
             best = pos;
             bestDistSq = distSq;
+            bestIsUpper = upper;
         }
 
         return best;
@@ -1357,6 +1414,15 @@ public class SuperMiner extends Module {
             }
             double dist = Math.sqrt(eyePos.squaredDistanceTo(Vec3d.ofCenter(pos)));
             double score = cluster - dist * 0.5;
+            // Top-down: clusters below the feet are a one-way trip (the mass
+            // left above may become unclimbable), so the floor is walked to
+            // last. Clusters so high their base can't be worked from the
+            // ground are docked too — straight-line walking can't scale them.
+            if (pos.getY() < playerPos.getY()) {
+                score -= (playerPos.getY() - pos.getY()) * 1.5;
+            } else if (pos.getY() > playerPos.getY() + 2) {
+                score -= (pos.getY() - playerPos.getY() - 2) * 2.0;
+            }
 
             if (score > bestScore) {
                 bestScore = score;
@@ -1771,20 +1837,68 @@ public class SuperMiner extends Module {
         }
     }
 
+    /**
+     * The nearest layer that still contains mineable blocks (nearest empty
+     * layer as a last resort, so callers always get a valid index). Plain
+     * nearest-by-Y stranded the module after it finished the bottom: the
+     * closest layer was the empty one it was standing in, while untouched
+     * upper layers waited forever.
+     */
     private int closestLayerToPlayer() {
         if (mc.player == null || !useArea.get() || !layerMining.get()) return 0;
-        int minY = Math.min(pos1.get().getY(), pos2.get().getY());
-        int maxY = Math.max(pos1.get().getY(), pos2.get().getY());
-        return findClosestLayerToPlayer(
-            mc.player.getBlockPos().getY(), minY, maxY, layerHeight.get(), getTotalLayers());
+
+        int playerY = mc.player.getBlockPos().getY();
+        int totalLayers = getTotalLayers();
+        Integer[] order = new Integer[totalLayers];
+        for (int i = 0; i < totalLayers; i++) order[i] = i;
+        java.util.Arrays.sort(order, Comparator.comparingInt(layer -> {
+            int[] bounds = getLayerBounds(layer);
+            if (playerY < bounds[0]) return bounds[0] - playerY + 5; // penalty for above
+            if (playerY > bounds[1]) return playerY - bounds[1];
+            return 0;
+        }));
+
+        for (int layer : order) {
+            if (layerHasBlocks(layer)) return layer;
+        }
+        return order[0];
+    }
+
+    /** Whether any block in the layer passes the mining filter — early-outs
+     *  on the first match, so full-area cost is paid only for spent layers. */
+    private boolean layerHasBlocks(int layerIndex) {
+        if (mc.world == null) return false;
+
+        int[] bounds = getLayerBounds(layerIndex);
+        int minX = Math.min(pos1.get().getX(), pos2.get().getX());
+        int maxX = Math.max(pos1.get().getX(), pos2.get().getX());
+        int minZ = Math.min(pos1.get().getZ(), pos2.get().getZ());
+        int maxZ = Math.max(pos1.get().getZ(), pos2.get().getZ());
+        BlockPos.Mutable pos = new BlockPos.Mutable();
+
+        for (int y = bounds[0]; y <= bounds[1]; y++) {
+            for (int x = minX; x <= maxX; x++) {
+                for (int z = minZ; z <= maxZ; z++) {
+                    pos.set(x, y, z);
+                    BlockState state = mc.world.getBlockState(pos);
+                    if (state.isAir()) continue;
+                    if (state.getHardness(mc.world, pos) < 0) continue;
+                    Block block = state.getBlock();
+                    if (listMode.get() == ListMode.Whitelist && !whitelist.get().contains(block)) continue;
+                    if (listMode.get() == ListMode.Blacklist && blacklist.get().contains(block)) continue;
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /**
      * Layers only ever advance downward, so once the last one is consumed the
      * module would stand forever even after the server regenerates the mine.
-     * When there is nothing left to progress to, restart from the layer
-     * closest to the player (a no-op unless the index actually changes; the
-     * cooldown stops rescan churn while the area is genuinely finished).
+     * When there is nothing left to progress to, restart from the nearest
+     * layer that still has blocks (a no-op unless the index actually changes;
+     * the cooldown stops rescan churn while the area is genuinely finished).
      */
     private void restartFromClosestLayer() {
         if (mc.player == null || !useArea.get() || !layerMining.get()) return;
@@ -1819,9 +1933,7 @@ public class SuperMiner extends Module {
         // reset teleports, falls): the old fixed threshold of 10 blocks left
         // shallow mines stuck on a buried stale layer with nothing workable.
         if (distanceToLayer > Math.max(4, layerHeight.get() + 2)) {
-            int minY = Math.min(pos1.get().getY(), pos2.get().getY());
-            int maxY = Math.max(pos1.get().getY(), pos2.get().getY());
-            int bestLayer = findClosestLayerToPlayer(playerY, minY, maxY, layerHeight.get(), getTotalLayers());
+            int bestLayer = closestLayerToPlayer();
             if (bestLayer != currentLayerIndex) {
                 currentLayerIndex = bestLayer;
                 initialBlocksInRange = 0;
@@ -1857,48 +1969,25 @@ public class SuperMiner extends Module {
 
     private int[] getCurrentLayerBounds() {
         if (!useArea.get() || !layerMining.get()) return null;
+        int totalLayers = getTotalLayers();
+        if (currentLayerIndex >= totalLayers) currentLayerIndex = totalLayers - 1;
+        return getLayerBounds(currentLayerIndex);
+    }
+
+    private int[] getLayerBounds(int layerIndex) {
         int minY = Math.min(pos1.get().getY(), pos2.get().getY());
         int maxY = Math.max(pos1.get().getY(), pos2.get().getY());
         int lHeight = layerHeight.get();
-        int totalLayers = getTotalLayers();
-        if (currentLayerIndex >= totalLayers) currentLayerIndex = totalLayers - 1;
 
         int layerMinY, layerMaxY;
         if (topToBottom.get()) {
-            layerMaxY = maxY - (currentLayerIndex * lHeight);
+            layerMaxY = maxY - (layerIndex * lHeight);
             layerMinY = Math.max(minY, layerMaxY - lHeight + 1);
         } else {
-            layerMinY = minY + (currentLayerIndex * lHeight);
+            layerMinY = minY + (layerIndex * lHeight);
             layerMaxY = Math.min(maxY, layerMinY + lHeight - 1);
         }
         return new int[]{layerMinY, layerMaxY};
-    }
-
-    private int findClosestLayerToPlayer(int playerY, int minY, int maxY, int lHeight, int totalLayers) {
-        int bestLayer = 0;
-        int bestDistance = Integer.MAX_VALUE;
-
-        for (int layer = 0; layer < totalLayers; layer++) {
-            int layerMinY, layerMaxY;
-            if (topToBottom.get()) {
-                layerMaxY = maxY - (layer * lHeight);
-                layerMinY = Math.max(minY, layerMaxY - lHeight + 1);
-            } else {
-                layerMinY = minY + (layer * lHeight);
-                layerMaxY = Math.min(maxY, layerMinY + lHeight - 1);
-            }
-
-            int distance;
-            if (playerY < layerMinY) distance = layerMinY - playerY + 5; // penalty for above
-            else if (playerY > layerMaxY) distance = playerY - layerMaxY;
-            else distance = 0;
-
-            if (distance < bestDistance) {
-                bestDistance = distance;
-                bestLayer = layer;
-            }
-        }
-        return bestLayer;
     }
 
     // =========================================================================
