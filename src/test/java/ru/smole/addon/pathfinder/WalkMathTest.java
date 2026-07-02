@@ -50,4 +50,46 @@ class WalkMathTest {
         assertEquals(-45f, WalkMath.computeWalkPitch(65.62, 200.0, 1.0), 1e-4);
         assertEquals(45f, WalkMath.computeWalkPitch(200.0, 65.0, 1.0), 1e-4);
     }
+
+    @Test
+    void lookahead_picks_the_first_node_far_enough_ahead() {
+        // Path runs east (+x) then turns north (+z). Player at origin. With a
+        // 2.5-block look-ahead the heading should aim past the near nodes at the
+        // node ~3 east, i.e. yaw for +x direction = atan2(0, +) - 90 = -90.
+        double[] xs = {1, 2, 3, 3, 3};
+        double[] zs = {0, 0, 0, 1, 2};
+        float yaw = WalkMath.lookaheadYaw(0, 0, xs, zs, 0, 2.5);
+        assertEquals(-90f, yaw, 1e-3);
+    }
+
+    @Test
+    void lookahead_uses_last_node_when_none_far_enough() {
+        // All nodes within 2.5 blocks: aim at the last one (north, +z) -> yaw 0.
+        double[] xs = {0, 0, 0};
+        double[] zs = {0.5, 1.0, 1.5};
+        float yaw = WalkMath.lookaheadYaw(0, 0, xs, zs, 0, 2.5);
+        assertEquals(0f, yaw, 1e-3);
+    }
+
+    @Test
+    void lookahead_respects_the_from_index() {
+        // Already consumed the eastward leg: from index 3 the heading is north.
+        double[] xs = {1, 2, 3, 3, 3};
+        double[] zs = {0, 0, 0, 4, 5};
+        float yaw = WalkMath.lookaheadYaw(3, 0, xs, zs, 3, 2.5);
+        assertEquals(0f, yaw, 1e-3); // direction from (3,0) toward (3,4) is +z -> yaw 0
+    }
+
+    @Test
+    void facing_heading_is_true_within_the_alignment_window() {
+        assertTrue(WalkMath.facingHeading(0f, 20f, 30f));
+        assertTrue(WalkMath.facingHeading(0f, -20f, 30f));
+        assertFalse(WalkMath.facingHeading(0f, 50f, 30f));
+    }
+
+    @Test
+    void facing_heading_wraps_across_180() {
+        assertTrue(WalkMath.facingHeading(170f, -175f, 30f));   // 15 deg apart across the seam
+        assertFalse(WalkMath.facingHeading(170f, -100f, 30f));
+    }
 }

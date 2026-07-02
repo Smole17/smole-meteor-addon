@@ -29,4 +29,39 @@ public final class WalkMath {
         double pitch = -Math.toDegrees(Math.atan2(targetTopY - eyeY, padded));
         return (float) Math.max(-45.0, Math.min(45.0, pitch));
     }
+
+    /**
+     * Heading (Minecraft yaw) toward a look-ahead point on the path: the first
+     * node at index >= fromIndex whose horizontal distance from the player is at
+     * least minAheadBlocks, or the last node if none is that far. Anticipating a
+     * node ahead (rather than the immediate waypoint) lets the body face the
+     * direction of travel through a corner instead of crabbing sideways into it.
+     * Returns Float.NaN if there is nothing to aim at.
+     */
+    public static float lookaheadYaw(double px, double pz, double[] xs, double[] zs,
+                                     int fromIndex, double minAheadBlocks) {
+        int n = Math.min(xs.length, zs.length);
+        if (n == 0 || fromIndex >= n) return Float.NaN;
+        int start = Math.max(0, fromIndex);
+        int pick = n - 1;
+        double minSq = minAheadBlocks * minAheadBlocks;
+        for (int i = start; i < n; i++) {
+            double dx = xs[i] - px;
+            double dz = zs[i] - pz;
+            if (dx * dx + dz * dz >= minSq) {
+                pick = i;
+                break;
+            }
+        }
+        double dx = xs[pick] - px;
+        double dz = zs[pick] - pz;
+        if (dx == 0 && dz == 0) return Float.NaN;
+        return (float) Math.toDegrees(Math.atan2(dz, dx)) - 90f;
+    }
+
+    /** Whether the body yaw is within alignDeg of the heading (wrap-aware). */
+    public static boolean facingHeading(float bodyYaw, float headingYaw, float alignDeg) {
+        float diff = ((headingYaw - bodyYaw) % 360f + 540f) % 360f - 180f;
+        return Math.abs(diff) <= alignDeg;
+    }
 }
