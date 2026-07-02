@@ -30,6 +30,7 @@ import net.minecraft.client.option.KeyBinding;
 import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.RaycastContext;
@@ -647,7 +648,10 @@ public class SuperMiner extends Module {
         walkTargetCached = null;
         walkTargetCacheAge = 0;
 
-        currentLayerIndex = 0;
+        // Start on the layer the player is actually at: starting at the top
+        // while standing at the bottom of a shaft points every walk target
+        // at unreachable ceiling blocks.
+        currentLayerIndex = closestLayerToPlayer();
         layerStuckCounter = 0;
         layerRestartCooldown = 0;
         returnTarget = null;
@@ -800,21 +804,32 @@ public class SuperMiner extends Module {
     // =========================================================================
 
     private void tickIdle() {
-        // Try to find a reachable block
+        // Mine only when snug against the mass: entering MINING the moment a
+        // single block scrapes into range mines one block per approach; a
+        // close-up sweep runs over many blocks in one pass.
         BlockPos reachable = findBestReachableBlock();
-        if (reachable != null) {
+        BlockPos walkTarget = findWalkTarget();
+        if (reachable != null && (walkTarget == null || isNearMass(walkTarget))) {
             setState(MinerState.MINING);
             tickMining();
             return;
         }
 
-        // Blocks exist but none reachable - need to walk. If every candidate
-        // is excluded as unworkable, stand still instead of flapping states;
-        // exclusions expire, so this retries on its own.
-        if (findWalkTarget() != null) {
+        // Blocks exist but none reachable (or the mass is still far) - walk.
+        // If every candidate is excluded as unworkable, stand still instead
+        // of flapping states; exclusions expire, so this retries on its own.
+        if (walkTarget != null) {
             setState(MinerState.WALKING);
             tickWalking();
         }
+    }
+
+    /** Close enough to the walk target that a mining sweep from here covers
+     *  its surroundings, not just its nearest face at the edge of range. */
+    private boolean isNearMass(BlockPos target) {
+        if (mc.player == null) return true;
+        double gate = Math.max(2.5, range.get() * 0.6);
+        return mc.player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(target)) <= gate * gate;
     }
 
     // =========================================================================
@@ -985,23 +1000,28 @@ public class SuperMiner extends Module {
     private void tickWalking() {
         if (mc.player == null || mc.world == null) return;
 
-        // Check if a block became reachable while walking
-        BlockPos reachable = findBestReachableBlock();
-        if (reachable != null) {
-            setState(MinerState.MINING);
-            tickMining();
-            return;
-        }
-
-        // No reachable blocks - find nearest block to walk to
         BlockPos walkTarget = findWalkTarget();
         if (walkTarget == null) {
-            setState(MinerState.IDLE);
+            // Walk targets exhausted - mine whatever is still reachable here.
+            if (findBestReachableBlock() != null) {
+                setState(MinerState.MINING);
+                tickMining();
+            } else {
+                setState(MinerState.IDLE);
+            }
             return;
         }
 
         // Set nextTarget for render
         nextTarget = walkTarget;
+
+        // Start sweeping only once snug against the mass - stopping at the
+        // far edge of reach mines one block per approach and shuffles on.
+        if (isNearMass(walkTarget) && findBestReachableBlock() != null) {
+            setState(MinerState.MINING);
+            tickMining();
+            return;
+        }
 
         // Decide: pathfinder or simple movement
         if (usePathfinder.get() && autoWalk.get()) {
@@ -1021,6 +1041,16 @@ public class SuperMiner extends Module {
             if (standSpot == null) {
                 excludeWalkColumn(walkTarget);
                 releaseAllKeys();
+                return;
+            }
+            // Standing on the mining spot is as close as it gets - sweep from
+            // here even if the mass gate distance is not met (ceiling blocks).
+            double spotDx = standSpot.getX() + 0.5 - mc.player.getX();
+            double spotDz = standSpot.getZ() + 0.5 - mc.player.getZ();
+            if (spotDx * spotDx + spotDz * spotDz <= 1.0 && findBestReachableBlock() != null) {
+                releaseAllKeys();
+                setState(MinerState.MINING);
+                tickMining();
                 return;
             }
             if (checkNoProgress(standSpot)) {
@@ -1304,6 +1334,11 @@ public class SuperMiner extends Module {
 
         for (BlockPos pos : blocksToMine) {
             if (walkExclusions.isExcluded(pos.asLong())) continue;
+            // Buried interior blocks score highest on cluster density but have
+            // no exposed face to stand at or aim for: walking to them cycles
+            // through no-stand-spot exclusions. Approach the mass by its
+            // surface — the face of a thick wall scores nearly as high.
+            if (!hasAirNeighbor(pos)) continue;
 
             int cluster = 0;
             for (int dx = -2; dx <= 2; dx++) {
@@ -1333,6 +1368,14 @@ public class SuperMiner extends Module {
         }
         walkTargetCached = best;
         return best;
+    }
+
+    private boolean hasAirNeighbor(BlockPos pos) {
+        if (mc.world == null) return true;
+        for (Direction d : Direction.values()) {
+            if (mc.world.getBlockState(pos.offset(d)).isAir()) return true;
+        }
+        return false;
     }
 
     private void findNextTarget() {
@@ -1722,6 +1765,14 @@ public class SuperMiner extends Module {
         }
     }
 
+    private int closestLayerToPlayer() {
+        if (mc.player == null || !useArea.get() || !layerMining.get()) return 0;
+        int minY = Math.min(pos1.get().getY(), pos2.get().getY());
+        int maxY = Math.max(pos1.get().getY(), pos2.get().getY());
+        return findClosestLayerToPlayer(
+            mc.player.getBlockPos().getY(), minY, maxY, layerHeight.get(), getTotalLayers());
+    }
+
     /**
      * Layers only ever advance downward, so once the last one is consumed the
      * module would stand forever even after the server regenerates the mine.
@@ -1733,10 +1784,7 @@ public class SuperMiner extends Module {
         if (mc.player == null || !useArea.get() || !layerMining.get()) return;
         if (layerRestartCooldown > 0) return;
 
-        int minY = Math.min(pos1.get().getY(), pos2.get().getY());
-        int maxY = Math.max(pos1.get().getY(), pos2.get().getY());
-        int bestLayer = findClosestLayerToPlayer(
-            mc.player.getBlockPos().getY(), minY, maxY, layerHeight.get(), getTotalLayers());
+        int bestLayer = closestLayerToPlayer();
         if (bestLayer == currentLayerIndex) return;
 
         layerRestartCooldown = 100;
