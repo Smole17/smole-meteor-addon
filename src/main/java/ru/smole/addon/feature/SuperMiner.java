@@ -60,6 +60,7 @@ import ru.smole.addon.feature.superminer.pattern.ZigzagPattern;
 import ru.smole.addon.mixin.IKeyBindingAccessor;
 import ru.smole.addon.pathfinder.AStarPathfinder;
 import ru.smole.addon.pathfinder.PathExecutor;
+import ru.smole.addon.pathfinder.WalkMath;
 
 public class SuperMiner extends Module {
 
@@ -1766,22 +1767,16 @@ public class SuperMiner extends Module {
             return;
         }
 
-        // Calculate and apply yaw
+        // Pre-rotate toward the target heading via the frame driver, and hold
+        // forward until the body is roughly aligned so we never crab sideways.
         float targetYaw = (float) Math.toDegrees(Math.atan2(dz, dx)) - 90f;
-        float currentYaw = mc.player.getYaw();
-        float yawDiff = wrapDegrees(targetYaw - currentYaw);
-        float turnSpeed = 15.0f;
+        float walkPitch = WalkMath.computeWalkPitch(mc.player.getEyeY(), target.getY() + 1.0, horizontalDist);
+        turnTowardWalk(targetYaw, walkPitch);
 
-        if (Math.abs(yawDiff) > turnSpeed) {
-            mc.player.setYaw(currentYaw + Math.signum(yawDiff) * turnSpeed);
-        } else {
-            mc.player.setYaw(targetYaw);
-        }
-
-        // Not facing target yet - just turn
-        if (Math.abs(yawDiff) > 60) {
+        if (!WalkMath.facingHeading(mc.player.getYaw(), targetYaw, 30f)) {
             mc.options.forwardKey.setPressed(false);
             mc.options.jumpKey.setPressed(false);
+            mc.options.sprintKey.setPressed(false);
             return;
         }
 
@@ -1985,7 +1980,7 @@ public class SuperMiner extends Module {
         // made path following walk off course. Skip the turn on the tick the
         // path finishes: tick() then returns a default input (targetYaw 0).
         if (pathExecutor.isActive()) {
-            turnToward(input.targetYaw, input.targetPitch);
+            turnTowardWalk(input.predictedYaw, input.targetPitch);
         }
 
         if (useSneak.get()) {
@@ -1993,13 +1988,14 @@ public class SuperMiner extends Module {
         }
     }
 
-    /** Bounded-speed body turn used while WALKING/RETURNING (independent of the `rotate` setting). */
-    private void turnToward(float targetYaw, float targetPitch) {
-        float speed = rotationSpeed.get().floatValue();
-        serverYaw = lerpAngle(mc.player.getYaw(), targetYaw, speed);
-        serverPitch = lerpAngle(mc.player.getPitch(), targetPitch, speed);
-        mc.player.setYaw(serverYaw);
-        mc.player.setPitch(serverPitch);
+    /** Bounded-speed body turn used while WALKING/RETURNING (independent of the
+     *  `rotate` setting): the tick sets the follow target + rate, the frame
+     *  handler applies it smoothly. */
+    private void turnTowardWalk(float targetYaw, float targetPitch) {
+        rot.follow(rotationSpeed.get().floatValue() * 20f * WALK_TURN_MULTIPLIER);
+        rotTargetYaw = targetYaw;
+        rotTargetPitch = targetPitch;
+        driveRotation = true;
     }
 
     // =========================================================================

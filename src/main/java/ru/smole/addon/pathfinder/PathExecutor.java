@@ -29,6 +29,8 @@ public class PathExecutor {
     private int stuckTicks = 0;
     private static final int STUCK_THRESHOLD = 40; // 2 seconds (was 1 second)
     private static final double STUCK_DISTANCE = 0.1;
+    private static final double LOOKAHEAD_BLOCKS = 2.5;
+    private static final float WALK_ALIGN_DEG = 30f;
 
     public PathExecutor() {
     }
@@ -245,9 +247,30 @@ public class PathExecutor {
             input.sprint = true;
         }
 
-        // Walk rotation: yaw toward the waypoint, mild pitch toward its top
-        // face. The caller (SuperMiner.applyPathfindingMovement) applies these.
+        // Look-ahead heading: aim at a node a few blocks along the path so the
+        // body faces the direction of travel through corners instead of crabbing.
+        int n = path.size();
+        double[] xs = new double[n];
+        double[] zs = new double[n];
+        for (int i = 0; i < n; i++) {
+            BlockPos p = path.get(i);
+            xs[i] = p.getX() + 0.5;
+            zs[i] = p.getZ() + 0.5;
+        }
+        float predictedYaw = WalkMath.lookaheadYaw(
+                playerPos.x, playerPos.z, xs, zs, currentIndex, LOOKAHEAD_BLOCKS);
+        if (Float.isNaN(predictedYaw)) predictedYaw = targetYaw;
+
+        // Face-before-move: until the body is roughly aligned with the heading,
+        // turn in place rather than strafing sideways toward the waypoint.
+        if (!WalkMath.facingHeading(playerYaw, predictedYaw, WALK_ALIGN_DEG)) {
+            input.forward = false;
+            input.strafe = 0f;
+            input.sprint = false;
+        }
+
         input.targetYaw = targetYaw;
+        input.predictedYaw = predictedYaw;
         input.targetPitch = WalkMath.computeWalkPitch(mc.player.getEyeY(), target.getY() + 1.0, horizontalDist);
 
         return input;
@@ -291,6 +314,7 @@ public class PathExecutor {
         public boolean sprint = false;
         public float targetYaw = 0;
         public float targetPitch = 0;
+        public float predictedYaw = 0; // look-ahead heading for pre-rotation
     }
 
     // Setters
