@@ -571,6 +571,7 @@ public class SuperMiner extends Module {
     // Layer mining
     private int currentLayerIndex = 0;
     private int layerStuckCounter = 0;
+    private int layerRestartCooldown = 0;
 
     // Return to area
     private BlockPos returnTarget = null;
@@ -648,6 +649,7 @@ public class SuperMiner extends Module {
 
         currentLayerIndex = 0;
         layerStuckCounter = 0;
+        layerRestartCooldown = 0;
         returnTarget = null;
 
         if (mc.player != null) {
@@ -867,8 +869,17 @@ public class SuperMiner extends Module {
             float[] jitter = computeJitter();
             SweepAimController.Aim aim = sweep.tick(serverYaw, serverPitch,
                 rotationSpeed.get().floatValue(), jitter[0], jitter[1], candidates);
+            // The clamp follows the target's needed pitch when it legitimately
+            // exceeds max-pitch (only possible for own-column straight-down
+            // digs, which the reachability filter exempts) — otherwise the
+            // crosshair can never land and the target cycles on the travel cap.
+            float clampMax = maxP;
+            if (sweep.targetId() != SweepAimController.NO_TARGET) {
+                float needed = getPitch(getTargetPoint(BlockPos.fromLong(sweep.targetId())));
+                if (needed > clampMax) clampMax = Math.min(90f, needed);
+            }
             serverYaw = aim.yaw();
-            serverPitch = MathHelper.clamp(aim.pitch(), minP, maxP);
+            serverPitch = MathHelper.clamp(aim.pitch(), minP, clampMax);
             mc.player.setYaw(serverYaw);
             mc.player.setPitch(serverPitch);
             lastMiningYaw = serverYaw;
@@ -1683,11 +1694,14 @@ public class SuperMiner extends Module {
 
         // Recalculate layer if player is far from current one
         recalculateLayerIfNeeded();
+        if (layerRestartCooldown > 0) layerRestartCooldown--;
 
         if (blocksToMine.isEmpty()) {
             if (tryNextLayer()) {
                 scanBlocks();
                 scanTicks = 0;
+            } else {
+                restartFromClosestLayer();
             }
         } else {
             boolean hasReachable = findBestReachableBlock() != null;
@@ -1697,6 +1711,8 @@ public class SuperMiner extends Module {
                     if (tryNextLayer()) {
                         scanBlocks();
                         scanTicks = 0;
+                    } else {
+                        restartFromClosestLayer();
                     }
                     layerStuckCounter = 0;
                 }
@@ -1704,6 +1720,33 @@ public class SuperMiner extends Module {
                 layerStuckCounter = 0;
             }
         }
+    }
+
+    /**
+     * Layers only ever advance downward, so once the last one is consumed the
+     * module would stand forever even after the server regenerates the mine.
+     * When there is nothing left to progress to, restart from the layer
+     * closest to the player (a no-op unless the index actually changes; the
+     * cooldown stops rescan churn while the area is genuinely finished).
+     */
+    private void restartFromClosestLayer() {
+        if (mc.player == null || !useArea.get() || !layerMining.get()) return;
+        if (layerRestartCooldown > 0) return;
+
+        int minY = Math.min(pos1.get().getY(), pos2.get().getY());
+        int maxY = Math.max(pos1.get().getY(), pos2.get().getY());
+        int bestLayer = findClosestLayerToPlayer(
+            mc.player.getBlockPos().getY(), minY, maxY, layerHeight.get(), getTotalLayers());
+        if (bestLayer == currentLayerIndex) return;
+
+        layerRestartCooldown = 100;
+        currentLayerIndex = bestLayer;
+        initialBlocksInRange = 0;
+        layerStuckCounter = 0;
+        walkExclusions.clear();
+        walkTargetCached = null;
+        scanBlocks();
+        scanTicks = 0;
     }
 
     private void recalculateLayerIfNeeded() {
@@ -1718,7 +1761,10 @@ public class SuperMiner extends Module {
         else if (playerY > currentBounds[1]) distanceToLayer = playerY - currentBounds[1];
         else distanceToLayer = 0;
 
-        if (distanceToLayer > 10) {
+        // Re-pick the layer as soon as the player is clearly off it (mine
+        // reset teleports, falls): the old fixed threshold of 10 blocks left
+        // shallow mines stuck on a buried stale layer with nothing workable.
+        if (distanceToLayer > Math.max(4, layerHeight.get() + 2)) {
             int minY = Math.min(pos1.get().getY(), pos2.get().getY());
             int maxY = Math.max(pos1.get().getY(), pos2.get().getY());
             int bestLayer = findClosestLayerToPlayer(playerY, minY, maxY, layerHeight.get(), getTotalLayers());
@@ -2022,7 +2068,12 @@ public class SuperMiner extends Module {
         double targetHorizDist = Math.sqrt(targetDx * targetDx + targetDz * targetDz);
 
         float requiredPitch = (float) -Math.toDegrees(Math.atan2(targetDy, targetHorizDist));
-        if (requiredPitch > maxP || requiredPitch < minP) return false;
+        // Digging straight down in your own column is a normal mining move
+        // (layer mining depends on it), but it needs pitch ~88-90 which any
+        // sane max-pitch cuts off — exempt it instead of wedging on the block
+        // underfoot forever.
+        boolean ownColumnDig = requiredPitch > 0 && targetHorizDist < 0.8;
+        if ((requiredPitch > maxP && !ownColumnDig) || requiredPitch < minP) return false;
 
         // Raycast check for obstacles
         if (mc.world != null && mc.player != null) {
