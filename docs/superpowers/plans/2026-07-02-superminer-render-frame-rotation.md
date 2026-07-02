@@ -850,15 +850,27 @@ with:
         }
 ```
 
-- [ ] **Step 3: Reset `driveRotation` each tick**
+- [ ] **Step 3: Reset `driveRotation` each tick — BEFORE the early-return guards**
 
-In `onTick(TickEvent.Pre)`, right after the per-tick memo clears (after
-`walkTargetTickValid = false;`, line ~791), add:
+In `onTick(TickEvent.Pre)`, make `driveRotation = false;` the **very first
+statement**, ahead of the `mc.player == null` / `creativeMode` / `onlyPickaxe`
+guards (which return early). If it sits after them, a tick that short-circuits
+(pickaxe unequipped — `only-pickaxe` defaults true) leaves `driveRotation` true
+and the render frame keeps pinning the camera to the last target:
 
 ```java
+    private void onTick(TickEvent.Pre event) {
         // Each tick re-decides whether the frame handler may move the head; the
-        // states that want rotation set it back to true below.
+        // states that want rotation set it back to true below. This MUST precede
+        // the early-return guards: a tick that short-circuits (no player, creative,
+        // pickaxe unequipped) has to release the camera, otherwise the render
+        // frame keeps pinning it to the last target from the previous mining tick.
         driveRotation = false;
+
+        if (mc.player == null || mc.world == null) return;
+        if (mc.player.getAbilities().creativeMode) return;
+        if (onlyPickaxe.get() && !isHoldingPickaxe()) return;
+        ...
 ```
 
 - [ ] **Step 4: Sync on the freeze/handoff paths**
