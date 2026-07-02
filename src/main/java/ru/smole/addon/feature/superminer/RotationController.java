@@ -129,8 +129,8 @@ public final class RotationController {
         prevDYaw = dYaw;
         float dPitch = toPitch - glideStartPitch;
 
-        float c1Yaw = dYaw * 0.5f * curveSign;
-        float c1Pitch = dYaw * 0.5f * curveSign;
+        float c1Yaw = dYaw * 0.05f * curveSign;
+        float c1Pitch = dYaw * 0.1f * curveSign;
         float yaw = glideStartYaw + bezier(eased, c1Yaw, dYaw);
         float pitch = glideStartPitch + bezier(eased, c1Pitch, dPitch);
 
@@ -139,8 +139,10 @@ public final class RotationController {
         curYaw = yaw;
         curPitch = pitch;
 
-        // Land: at t>=1 or once the path grazes the dead zone, snap onto the
-        // live target and rest so vanilla break progress can accumulate.
+        // Land: at t>=1, or once the eased schedule has all but arrived
+        // (remaining is the schedule-progress estimate, not the instantaneous
+        // arc position, so the sideways bow never rests the glide early), snap
+        // onto the live target and rest so vanilla break progress accumulates.
         if (t >= 1f || remaining <= DEAD_ZONE_DEG) {
             mode = Mode.REST;
             curYaw = toYaw;
