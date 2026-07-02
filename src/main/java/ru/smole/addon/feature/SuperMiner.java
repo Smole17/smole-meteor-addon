@@ -786,6 +786,9 @@ public class SuperMiner extends Module {
                 breakTargetId = BreakCadenceController.NO_TARGET;
                 breakTargetType = null;
                 if (sweep != null) sweep.reset();
+                // Clear any armed head-turn ramp so it cannot ease the following
+                // walking turn (this transition never routes through rot.sync()).
+                if (rot != null) rot.rampTurn(0);
                 targetBlock = null;
             }
             case WALKING, RETURNING -> {
