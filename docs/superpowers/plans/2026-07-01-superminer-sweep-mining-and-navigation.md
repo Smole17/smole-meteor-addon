@@ -1,5 +1,11 @@
 # SuperMiner Sweep Mining and Navigation Fix — Implementation Plan
 
+> **SUPERSEDED (2026-07-02):** `SweepAimController`'s motion model described
+> here (per-tick capped step, `jitterFalloffDeg` constructor parameter,
+> distance-attenuated jitter) was replaced by time-scheduled bezier glides —
+> see `docs/superpowers/specs/2026-07-02-superminer-bezier-glide-design.md`.
+> Do not re-implement the controller tasks below against this document.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Make SuperMiner mine like a real player on an instant-break server (~20 bps crosshair sweep) and stop it from getting stuck while walking, per the approved spec `docs/superpowers/specs/2026-07-01-superminer-sweep-mining-and-navigation-design.md`.

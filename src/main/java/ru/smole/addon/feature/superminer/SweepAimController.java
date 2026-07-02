@@ -4,15 +4,18 @@ import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
 
 /**
  * Pure sweep-aim controller: leads the crosshair across a field of aim
- * candidates with a bounded per-tick turn that eases out near the target,
- * cost-based target selection (angle from current look + caller-supplied
- * bias), a break-time-aware stuck exclusion, and distance-attenuated jitter
- * that dies completely in a dead zone around the aim point so break progress
- * can accumulate. Deliberately free of Minecraft classes so it is
- * unit-testable.
+ * candidates as one continuous mouse path. Each retarget schedules a
+ * fixed-duration glide (MightyMiner-style cubic bezier with a random ease
+ * function and arc direction) that lands exactly on the block; the crosshair
+ * then rests there, jitter-free, until the block breaks and the next glide
+ * flows on from the landing point. Cost-based target selection (angle from
+ * current look + caller-supplied bias) and a break-time-aware stuck exclusion
+ * are unchanged from the step-based predecessor. Deliberately free of
+ * Minecraft classes so it is unit-testable.
  */
 public final class SweepAimController {
 
@@ -36,26 +39,68 @@ public final class SweepAimController {
     /** Below this angular distance the crosshair rests on the aim point:
      *  jitter is fully suppressed so the block actually breaks. */
     private static final float DEAD_ZONE_DEG = 2.5f;
-    /** Ease-out: inside this distance the per-tick step shrinks with distance. */
-    private static final float SLOWDOWN_RADIUS_DEG = 40f;
-    private static final float MIN_STEP_FACTOR = 0.25f;
     /** A glide that never lands (occluded aim point, absurd rotation speed)
      *  is abandoned eventually, independent of the dwell budget. */
     private static final int TRAVEL_CAP_TICKS = 100;
+    /** Even a next-door block gets a few eased ticks — 1-tick glides between
+     *  vein neighbours would read as the old robotic snapping. */
+    private static final int MIN_GLIDE_TICKS = 3;
+    /** Jitter is additionally scaled down once the remaining path is shorter
+     *  than this, so it cannot fling the crosshair past a nearby block. */
+    private static final float JITTER_FALLOFF_DEG = 15f;
+    /** Hard per-tick output cap, as a multiple of maxStepDeg. The ease curves
+     *  peak at 3x the average speed (ease-out-cubic's initial slope), so this
+     *  never shapes a healthy glide — it only stops single-tick head snaps
+     *  from anchor anomalies (stale anchor after a rotate toggle, a landing
+     *  on a fast-drifting target). */
+    private static final float TICK_SPEED_HEADROOM = 3f;
+
+    /** MightyMiner's rotation eases (its random pick excludes ease-out-circ,
+     *  whose infinite initial slope would read as a snap). */
+    private enum Ease {
+        OUT_SINE {
+            float apply(float t) { return (float) Math.sin(t * Math.PI / 2.0); }
+        },
+        IN_OUT_SINE {
+            float apply(float t) { return (float) (-(Math.cos(t * Math.PI) - 1.0) / 2.0); }
+        },
+        OUT_QUAD {
+            float apply(float t) { return 1f - (1f - t) * (1f - t); }
+        },
+        OUT_CUBIC {
+            float apply(float t) { return 1f - (1f - t) * (1f - t) * (1f - t); }
+        };
+
+        abstract float apply(float t);
+
+        private static final Ease[] VALUES = values();
+    }
 
     private final int failsafeTicks;
     private final int exclusionTtl;
-    private final float jitterFalloffDeg;
+    private final Random random;
 
     private long targetId = NO_TARGET;
     private int dwellTicks = 0;
     private int travelTicks = 0;
     private final Map<Long, Integer> excluded = new HashMap<>();
 
-    public SweepAimController(int failsafeTicks, int exclusionTtl, float jitterFalloffDeg) {
+    // Current glide: an absolute path from the retarget point, re-anchored to
+    // the target's live angles every tick. Absolute output means last tick's
+    // jitter can never feed back into this tick's position.
+    private float glideStartYaw;
+    private float glideStartPitch;
+    private float glideInitialDist;
+    private int glideDuration;
+    private int glideElapsed;
+    private float prevDYaw;
+    private float curveSign;
+    private Ease ease = Ease.OUT_SINE;
+
+    public SweepAimController(int failsafeTicks, int exclusionTtl, Random random) {
         this.failsafeTicks = failsafeTicks;
         this.exclusionTtl = exclusionTtl;
-        this.jitterFalloffDeg = Math.max(jitterFalloffDeg, DEAD_ZONE_DEG + 0.001f);
+        this.random = random;
     }
 
     public long targetId() {
@@ -66,6 +111,8 @@ public final class SweepAimController {
         targetId = NO_TARGET;
         dwellTicks = 0;
         travelTicks = 0;
+        glideDuration = 0;
+        glideElapsed = 0;
         excluded.clear();
     }
 
@@ -98,26 +145,78 @@ public final class SweepAimController {
             targetId = target == null ? NO_TARGET : target.id();
             dwellTicks = 0;
             travelTicks = 0;
+            if (target != null) startGlide(curYaw, curPitch, target, maxStepDeg);
         }
 
         if (target == null) return new Aim(curYaw, curPitch);
 
-        float distance = angularDistance(curYaw, curPitch, target.yaw(), target.pitch());
+        // Rest: on (or nearly on) the block the crosshair tracks the live aim
+        // point directly and jitter is dead, so break progress accumulates.
+        if (angularDistance(curYaw, curPitch, target.yaw(), target.pitch()) <= DEAD_ZONE_DEG) {
+            glideElapsed = glideDuration; // a grazed bezier is finished, not resumable
+            return new Aim(stepAngle(curYaw, target.yaw(), maxStepDeg),
+                stepAngle(curPitch, target.pitch(), maxStepDeg));
+        }
 
-        // Ease-out landing: full speed far away, decelerating close in, so
-        // the crosshair settles on the block instead of ticking past it.
-        float ease = Math.max(MIN_STEP_FACTOR, Math.min(1f, distance / SLOWDOWN_RADIUS_DEG));
-        float step = maxStepDeg * ease;
-        float yaw = stepAngle(curYaw, target.yaw(), step);
-        float pitch = stepAngle(curPitch, target.pitch(), step);
+        // A rested target that drifted back out of the dead zone (player
+        // movement) gets a fresh eased re-glide — never a raw stepped chase.
+        if (glideElapsed >= glideDuration) {
+            startGlide(curYaw, curPitch, target, maxStepDeg);
+        }
 
-        // Jitter fades toward the target and dies inside the dead zone; the
-        // returned aim feeds back as next tick's position, so any residual
-        // jitter on target would wobble the crosshair off the block forever.
-        float attenuation = distance <= DEAD_ZONE_DEG
-            ? 0f
-            : Math.min(1f, (distance - DEAD_ZONE_DEG) / (jitterFalloffDeg - DEAD_ZONE_DEG));
-        return new Aim(yaw + jitterYaw * attenuation, pitch + jitterPitch * attenuation);
+        // Glide: eased progress along a cubic bezier anchored at the retarget
+        // point. The end delta tracks the target's live angles, so the landing
+        // tick (t = 1) puts the crosshair exactly on the block; yaw continuity
+        // is kept explicitly so a drift across ±180 bends the path instead of
+        // flipping the wrapped delta into a full-circle snap.
+        glideElapsed++;
+        float t = (float) glideElapsed / glideDuration;
+        float eased = ease.apply(t);
+        float rawDYaw = wrapDegrees(target.yaw() - glideStartYaw);
+        float dYaw = prevDYaw + wrapDegrees(rawDYaw - prevDYaw);
+        prevDYaw = dYaw;
+        float dPitch = target.pitch() - glideStartPitch;
+        // MightyMiner's control points (c2 mirrors c1 around the endpoint):
+        // the arc bends sideways proportionally to the horizontal swing,
+        // direction chosen at random per glide.
+        float c1Yaw = dYaw * 0.05f * curveSign;
+        float c1Pitch = dYaw * 0.1f * curveSign;
+        float yaw = glideStartYaw + bezier(eased, c1Yaw, dYaw);
+        float pitch = glideStartPitch + bezier(eased, c1Pitch, dPitch);
+
+        // Pattern jitter rides a bell: silent at takeoff (continuous with the
+        // jitter-free rest it starts from), peaking mid-swing, gone at the
+        // landing — and scaled down when little path remains so a jitter lobe
+        // cannot graze the dead zone and finish the glide early.
+        float remaining = (1f - eased) * glideInitialDist;
+        float attenuation = (float) Math.sin(Math.PI * t)
+            * Math.min(1f, Math.max(0f, remaining - DEAD_ZONE_DEG) / JITTER_FALLOFF_DEG);
+        yaw += jitterYaw * attenuation;
+        pitch += jitterPitch * attenuation;
+
+        float cap = TICK_SPEED_HEADROOM * maxStepDeg;
+        return new Aim(stepAngle(curYaw, yaw, cap), stepAngle(curPitch, pitch, cap));
+    }
+
+    private void startGlide(float curYaw, float curPitch, Candidate target, float maxStepDeg) {
+        glideStartYaw = curYaw;
+        glideStartPitch = curPitch;
+        glideInitialDist = angularDistance(curYaw, curPitch, target.yaw(), target.pitch());
+        // maxStepDeg keeps its degrees-per-tick meaning as the average speed.
+        glideDuration = Math.max(MIN_GLIDE_TICKS,
+            (int) Math.ceil(glideInitialDist / Math.max(0.001f, maxStepDeg)));
+        glideElapsed = 0;
+        prevDYaw = wrapDegrees(target.yaw() - curYaw);
+        curveSign = random.nextBoolean() ? 1f : -1f;
+        ease = Ease.VALUES[random.nextInt(Ease.VALUES.length)];
+    }
+
+    /** Cubic bezier from 0 to end; the far control point mirrors the near one
+     *  (c2 = end - c1), which is what guarantees bezier(1) == end exactly. */
+    private static float bezier(float t, float c1, float end) {
+        float u = 1f - t;
+        float c2 = end - c1;
+        return 3f * u * u * t * c1 + 3f * u * t * t * c2 + t * t * t * end;
     }
 
     private int targetBudget(Candidate target) {

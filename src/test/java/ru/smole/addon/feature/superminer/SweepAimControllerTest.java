@@ -2,6 +2,7 @@ package ru.smole.addon.feature.superminer;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Random;
 
 import org.junit.jupiter.api.Test;
 
@@ -15,7 +16,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class SweepAimControllerTest {
 
     private static SweepAimController controller() {
-        return new SweepAimController(100, 100, 15f);
+        return new SweepAimController(100, 100, new Random(42));
     }
 
     @Test
@@ -31,18 +32,28 @@ class SweepAimControllerTest {
     }
 
     @Test
-    void selection_is_wrap_aware_across_180() {
-        SweepAimController c = controller();
-        // From yaw 170: candidate at -170 is 20 deg away, candidate at 140 is 30 deg away.
-        List<Candidate> candidates = List.of(
-            new Candidate(1L, 140f, 0f),
-            new Candidate(2L, -170f, 0f)
-        );
-        Aim aim = c.tick(170f, 0f, 10f, 0f, 0f, candidates);
-        assertEquals(2L, c.targetId());
-        // Step must go + (toward 180), not -. Ease-out at 20 deg out scales
-        // the 10 deg step by 20/40 -> +5.
-        assertEquals(175f, aim.yaw(), 1e-4);
+    void selection_and_glide_are_wrap_aware_across_180() {
+        // From yaw 170: candidate at -170 is 20 deg away (short way through
+        // 180), candidate at 140 is 30 deg away.
+        for (long seed = 0; seed < 8; seed++) {
+            SweepAimController c = new SweepAimController(100, 100, new Random(seed));
+            List<Candidate> candidates = List.of(
+                new Candidate(1L, 140f, 0f),
+                new Candidate(2L, -170f, 0f)
+            );
+            // Speed 10, distance 20 -> the glide takes 3 ticks (minimum).
+            Aim aim = c.tick(170f, 0f, 10f, 0f, 0f, candidates);
+            assertEquals(2L, c.targetId());
+            float progress = SweepAimController.wrapDegrees(aim.yaw() - 170f);
+            assertTrue(progress > 0f, "must rotate toward 180, seed " + seed + " went " + progress);
+            assertTrue(progress < 25f, "must not overshoot wildly, seed " + seed + " went " + progress);
+
+            for (int i = 0; i < 2; i++) {
+                aim = c.tick(aim.yaw(), aim.pitch(), 10f, 0f, 0f, candidates);
+            }
+            assertEquals(-170f, SweepAimController.wrapDegrees(aim.yaw()), 1e-3);
+            assertEquals(0f, aim.pitch(), 1e-3);
+        }
     }
 
     @Test
@@ -53,21 +64,142 @@ class SweepAimControllerTest {
     }
 
     @Test
-    void advances_to_next_target_when_current_disappears() {
+    void glide_lands_exactly_on_target_within_distance_over_speed_ticks() {
+        // 40 deg at 10 deg/tick average -> a 4-tick glide. The bezier path may
+        // wander (that's the point), but the landing is exact so vanilla break
+        // progress can start accumulating.
+        for (long seed = 0; seed < 8; seed++) {
+            SweepAimController c = new SweepAimController(100, 100, new Random(seed));
+            List<Candidate> one = List.of(new Candidate(7L, 40f, 0f));
+            float yaw = 0f, pitch = 0f;
+            Aim first = c.tick(yaw, pitch, 10f, 0f, 0f, one);
+            assertTrue(SweepAimController.angularDistance(first.yaw(), first.pitch(), 40f, 0f) > 1e-3,
+                "seed " + seed + ": must not teleport on the first tick");
+            yaw = first.yaw();
+            pitch = first.pitch();
+            for (int i = 0; i < 3; i++) {
+                Aim aim = c.tick(yaw, pitch, 10f, 0f, 0f, one);
+                yaw = aim.yaw();
+                pitch = aim.pitch();
+            }
+            assertEquals(7L, c.targetId());
+            assertEquals(0f, SweepAimController.angularDistance(yaw, pitch, 40f, 0f), 1e-3,
+                "seed " + seed + ": crosshair must rest exactly on the block after 4 ticks");
+        }
+    }
+
+    @Test
+    void glide_follows_target_that_drifts_mid_flight() {
+        // The aim point moves 1 deg per tick (player strafing past the block).
+        // The glide is re-anchored to the live angles every tick, so the
+        // landing tick puts the crosshair on where the block IS, not where it
+        // was when the glide started.
         SweepAimController c = controller();
-        List<Candidate> candidates = new ArrayList<>(List.of(
-            new Candidate(1L, 0f, 0f),
-            new Candidate(2L, 30f, 0f),
-            new Candidate(3L, 60f, 0f)
-        ));
-        c.tick(0f, 0f, 90f, 0f, 0f, candidates);
+        float yaw = 0f, pitch = 0f;
+        for (int call = 1; call <= 4; call++) {
+            float targetYaw = 40f + (call - 1);
+            Aim aim = c.tick(yaw, pitch, 10f, 0f, 0f, List.of(new Candidate(7L, targetYaw, 0f)));
+            yaw = aim.yaw();
+            pitch = aim.pitch();
+        }
+        assertEquals(43f, yaw, 1e-3);
+        assertEquals(0f, pitch, 1e-3);
+        assertEquals(7L, c.targetId());
+    }
+
+    @Test
+    void drift_across_180_bends_the_path_instead_of_snapping() {
+        // The wrapped end delta flips sign when a target drifts across ±180
+        // mid-glide; the unwrapped-continuity tracking must keep the path
+        // going forward instead of snapping the head a full circle around.
+        for (long seed = 0; seed < 8; seed++) {
+            SweepAimController c = new SweepAimController(100, 100, new Random(seed));
+            float yaw = 0f, pitch = 0f;
+            boolean landed = false;
+            for (int call = 1; call <= 16 && !landed; call++) {
+                // 179 deg away -> 8-tick glide at speed 25; from call 4 the
+                // target has drifted past the ±180 seam to -179.5.
+                float targetYaw = call < 4 ? 179f : -179.5f;
+                Aim aim = c.tick(yaw, pitch, 25f, 0f, 0f, List.of(new Candidate(7L, targetYaw, 0f)));
+                float delta = SweepAimController.wrapDegrees(aim.yaw() - yaw);
+                assertTrue(delta > -1f && delta < 75.1f,
+                    "seed " + seed + " call " + call + ": tick moved " + delta);
+                yaw = aim.yaw();
+                pitch = aim.pitch();
+                landed = Math.abs(SweepAimController.wrapDegrees(yaw - (-179.5f))) < 0.01f
+                    && Math.abs(pitch) < 0.01f;
+            }
+            assertTrue(landed, "seed " + seed + ": must land on the drifted target");
+        }
+    }
+
+    @Test
+    void rested_target_that_drifts_away_gets_a_new_eased_glide() {
+        for (long seed = 0; seed < 8; seed++) {
+            SweepAimController c = new SweepAimController(100, 100, new Random(seed));
+            List<Candidate> at40 = List.of(new Candidate(7L, 40f, 0f));
+            float yaw = 0f, pitch = 0f;
+            for (int i = 0; i < 6; i++) {
+                Aim aim = c.tick(yaw, pitch, 10f, 0f, 0f, at40);
+                yaw = aim.yaw();
+                pitch = aim.pitch();
+            }
+            assertEquals(40f, yaw, 1e-3, "seed " + seed + ": rested on the block");
+
+            // The aim point jumps 40 deg away (player moved): the follow-up
+            // must be a fresh eased glide, not a raw fixed step of exactly
+            // maxStepDeg toward the target.
+            List<Candidate> at80 = List.of(new Candidate(7L, 80f, 0f));
+            Aim aim = c.tick(yaw, pitch, 10f, 0f, 0f, at80);
+            assertEquals(7L, c.targetId());
+            assertTrue(Math.abs(aim.yaw() - 50f) > 1.5f,
+                "seed " + seed + ": expected an eased re-glide, got a raw step to " + aim.yaw());
+            yaw = aim.yaw();
+            pitch = aim.pitch();
+            boolean landed = false;
+            for (int i = 0; i < 10 && !landed; i++) {
+                aim = c.tick(yaw, pitch, 10f, 0f, 0f, at80);
+                yaw = aim.yaw();
+                pitch = aim.pitch();
+                landed = SweepAimController.angularDistance(yaw, pitch, 80f, 0f) <= 1e-3;
+            }
+            assertTrue(landed, "seed " + seed + ": re-glide must land on the moved block");
+        }
+    }
+
+    @Test
+    void retargets_immediately_and_glides_on_when_target_breaks_mid_flight() {
+        SweepAimController c = controller();
+        List<Candidate> both = List.of(
+            new Candidate(1L, 40f, 0f),
+            new Candidate(2L, -60f, 0f)
+        );
+        float yaw = 0f, pitch = 0f;
+        for (int i = 0; i < 2; i++) {
+            Aim aim = c.tick(yaw, pitch, 10f, 0f, 0f, both);
+            yaw = aim.yaw();
+            pitch = aim.pitch();
+        }
         assertEquals(1L, c.targetId());
-        candidates.remove(0); // block broken
-        c.tick(0f, 0f, 90f, 0f, 0f, candidates);
+
+        // Target 1 breaks mid-glide: the very next tick must already be
+        // gliding toward target 2 - no idle NO_TARGET gap that would release
+        // the attack key.
+        List<Candidate> remaining = List.of(new Candidate(2L, -60f, 0f));
+        Aim aim = c.tick(yaw, pitch, 10f, 0f, 0f, remaining);
+        yaw = aim.yaw();
+        pitch = aim.pitch();
         assertEquals(2L, c.targetId());
-        candidates.remove(0);
-        c.tick(30f, 0f, 90f, 0f, 0f, candidates);
-        assertEquals(3L, c.targetId());
+
+        boolean landed = false;
+        for (int i = 0; i < 20 && !landed; i++) {
+            aim = c.tick(yaw, pitch, 10f, 0f, 0f, remaining);
+            yaw = aim.yaw();
+            pitch = aim.pitch();
+            landed = SweepAimController.angularDistance(yaw, pitch, -60f, 0f) <= 1e-3;
+        }
+        assertTrue(landed, "sweep must flow on and land on the next block");
+        assertEquals(2L, c.targetId());
     }
 
     @Test
@@ -108,7 +240,7 @@ class SweepAimControllerTest {
         // 1-4 and is excluded on tick 5 (counter reaches 4 > 3). TTL 5 is set
         // on tick 5 and decremented at the start of ticks 6-10; it expires
         // during tick 10, making the candidate selectable again that same tick.
-        SweepAimController c = new SweepAimController(3, 5, 15f);
+        SweepAimController c = new SweepAimController(3, 5, new Random(42));
         List<Candidate> one = List.of(new Candidate(7L, 1f, 0f));
         for (int i = 0; i < 4; i++) {
             c.tick(0f, 0f, 0.001f, 0f, 0f, one); // resting on target, never breaks
@@ -129,7 +261,7 @@ class SweepAimControllerTest {
         // Target 150 deg away, crosshair pinned far away (caller never moves):
         // the dwell budget (failsafe 3) must NOT exclude it mid-glide; the
         // 100-tick travel cap eventually does.
-        SweepAimController c = new SweepAimController(3, 100, 15f);
+        SweepAimController c = new SweepAimController(3, 100, new Random(42));
         List<Candidate> one = List.of(new Candidate(7L, 150f, 0f));
         c.tick(0f, 0f, 0.001f, 0f, 0f, one); // selection tick
         for (int i = 0; i < 100; i++) {
@@ -141,22 +273,37 @@ class SweepAimControllerTest {
     }
 
     @Test
-    void jitter_is_attenuated_near_target_and_full_far_away() {
-        SweepAimController c = new SweepAimController(100, 100, 15f);
-        // 5 deg from target: attenuation = (5-2.5)/(15-2.5) = 0.2; the eased
-        // step (90 * 0.25 = 22.5) still clamps onto the target (yaw 5).
-        Aim near = c.tick(0f, 0f, 90f, 3f, 0f, List.of(new Candidate(1L, 5f, 0f)));
-        assertEquals(5f + 3f * 0.2f, near.yaw(), 1e-4);
+    void jitter_rides_a_bell_and_is_silent_at_takeoff_and_landing() {
+        // Twin runs with the same seed: one with jitter, one without. The
+        // difference between them is exactly the applied jitter: it must ramp
+        // in from near zero (continuous with the jitter-free rest the glide
+        // starts from), peak mid-swing, and be zero on the landing tick.
+        SweepAimController withJitter = new SweepAimController(100, 100, new Random(7));
+        SweepAimController noJitter = new SweepAimController(100, 100, new Random(7));
+        List<Candidate> one = List.of(new Candidate(1L, 60f, 0f));
 
-        SweepAimController c2 = new SweepAimController(100, 100, 15f);
-        // 90 deg away: attenuation clamps to 1, ease factor is 1.
-        Aim far = c2.tick(0f, 0f, 10f, 3f, 0f, List.of(new Candidate(1L, 90f, 0f)));
-        assertEquals(10f + 3f, far.yaw(), 1e-4);
+        float aYaw = 0f, aPitch = 0f, bYaw = 0f, bPitch = 0f;
+        float diffFirst = 0f, diffMid = 0f, diffLast = 0f;
+        for (int call = 1; call <= 10; call++) { // 60 deg at 6 deg/tick -> 10 ticks
+            Aim a = withJitter.tick(aYaw, aPitch, 6f, 5f, 0f, one);
+            Aim b = noJitter.tick(bYaw, bPitch, 6f, 0f, 0f, one);
+            aYaw = a.yaw();
+            aPitch = a.pitch();
+            bYaw = b.yaw();
+            bPitch = b.pitch();
+            float diff = Math.abs(aYaw - bYaw);
+            if (call == 1) diffFirst = diff;
+            if (call == 5) diffMid = diff;
+            if (call == 10) diffLast = diff;
+        }
+        assertTrue(diffFirst < diffMid, "jitter must ramp in from the takeoff, not snap");
+        assertTrue(diffMid > diffLast, "jitter must die toward the landing");
+        assertEquals(0f, diffLast, 1e-3);
     }
 
     @Test
     void jitter_dies_inside_dead_zone_so_aim_rests_on_target() {
-        SweepAimController c = new SweepAimController(100, 100, 15f);
+        SweepAimController c = controller();
         // 1.5 deg from target is inside the 2.5 deg dead zone: the crosshair
         // snaps to the aim point and jitter is fully suppressed.
         Aim aim = c.tick(0f, 0f, 90f, 10f, 10f, List.of(new Candidate(1L, 1.5f, 0f)));
@@ -170,23 +317,10 @@ class SweepAimControllerTest {
     }
 
     @Test
-    void step_eases_out_near_target_but_keeps_minimum_speed() {
-        SweepAimController c = new SweepAimController(100, 100, 15f);
-        // 20 deg out with maxStep 25: ease = 20/40 -> step 12.5.
-        Aim aim = c.tick(0f, 0f, 25f, 0f, 0f, List.of(new Candidate(1L, 20f, 0f)));
-        assertEquals(12.5f, aim.yaw(), 1e-4);
-
-        SweepAimController c2 = new SweepAimController(100, 100, 15f);
-        // 8 deg out: raw ease 8/40 = 0.2 clamps to the 0.25 floor -> step 6.25.
-        Aim aim2 = c2.tick(0f, 0f, 25f, 0f, 0f, List.of(new Candidate(1L, 8f, 0f)));
-        assertEquals(6.25f, aim2.yaw(), 1e-4);
-    }
-
-    @Test
     void break_ticks_extend_the_stuck_budget() {
         // failsafe=2, breakTicks=4 -> budget = 2 + (4-1) = 5 dwell ticks.
         // Candidate at 1 deg: the crosshair rests on it from the start.
-        SweepAimController c = new SweepAimController(2, 100, 15f);
+        SweepAimController c = new SweepAimController(2, 100, new Random(42));
         List<Candidate> slow = List.of(new Candidate(7L, 1f, 0f, 0f, 4));
         c.tick(0f, 0f, 0.001f, 0f, 0f, slow); // selection tick, counter 0
         for (int i = 0; i < 5; i++) {
@@ -222,7 +356,7 @@ class SweepAimControllerTest {
     void reset_clears_target_and_exclusions() {
         // failsafe=0 + candidate in the dead zone: the first dwell tick after
         // selection excludes.
-        SweepAimController c = new SweepAimController(0, 100, 15f);
+        SweepAimController c = new SweepAimController(0, 100, new Random(42));
         List<Candidate> one = List.of(new Candidate(9L, 1f, 0f));
         c.tick(0f, 0f, 0.001f, 0f, 0f, one); // selected
         c.tick(0f, 0f, 0.001f, 0f, 0f, one); // excluded now (TTL 100)
@@ -236,7 +370,7 @@ class SweepAimControllerTest {
     void exclusion_clears_when_block_leaves_candidates() {
         // failsafe=0 + candidate in the dead zone: the first dwell tick after
         // selection excludes.
-        SweepAimController c = new SweepAimController(0, 100, 15f);
+        SweepAimController c = new SweepAimController(0, 100, new Random(42));
         List<Candidate> one = List.of(new Candidate(9L, 1f, 0f));
         c.tick(0f, 0f, 0.001f, 0f, 0f, one); // selected
         c.tick(0f, 0f, 0.001f, 0f, 0f, one); // excluded (TTL 100)

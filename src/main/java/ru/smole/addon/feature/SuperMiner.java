@@ -6,6 +6,7 @@ import java.util.EnumMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Random;
 import java.util.Set;
 
 import meteordevelopment.meteorclient.events.render.Render3DEvent;
@@ -224,7 +225,7 @@ public class SuperMiner extends Module {
 
     private final Setting<Double> rotationSpeed = sgRotation.add(new DoubleSetting.Builder()
         .name("rotation-speed")
-        .description("How fast the crosshair moves (degrees per tick). Governs the mining sweep and the walking turn.")
+        .description("Average crosshair speed (degrees per tick). Sets the duration of each mining glide and the walking turn rate.")
         .defaultValue(25.0)
         .min(5).max(180).sliderRange(5, 180)
         .build()
@@ -632,7 +633,7 @@ public class SuperMiner extends Module {
         lastPathTarget = null;
         initialBlocksInRange = 0;
 
-        sweep = new SweepAimController(SWEEP_FAILSAFE_TICKS, 100, 15f);
+        sweep = new SweepAimController(SWEEP_FAILSAFE_TICKS, 100, new Random());
         patternCache.clear();
         emptyCandidateTicks = 0;
 
@@ -849,6 +850,22 @@ public class SuperMiner extends Module {
         }
         emptyCandidateTicks = 0;
 
+        // Paused for player movement: freeze the whole sweep (rotation, glide
+        // progress, dwell budgets) instead of gliding around with the attack
+        // key up — otherwise every rested block gets excluded as "stuck"
+        // without ever being mined. The sweep anchor tracks the live camera
+        // so resuming glides from where the player actually looks instead of
+        // snapping back to a stale pre-pause snapshot.
+        if (pauseMiningWhileMoving.get() && isPlayerMoving()) {
+            if (attackKeyPressed) {
+                setAttackKeyPressed(false);
+                attackKeyPressed = false;
+            }
+            serverYaw = mc.player.getYaw();
+            serverPitch = mc.player.getPitch();
+            return;
+        }
+
         float minP = minPitch.get().floatValue();
         float maxP = maxPitch.get().floatValue();
 
@@ -873,14 +890,6 @@ public class SuperMiner extends Module {
         targetBlock = sweep.targetId() == SweepAimController.NO_TARGET
             ? null : BlockPos.fromLong(sweep.targetId());
         findNextTarget();
-
-        if (pauseMiningWhileMoving.get() && isPlayerMoving()) {
-            if (attackKeyPressed) {
-                setAttackKeyPressed(false);
-                attackKeyPressed = false;
-            }
-            return;
-        }
 
         // Blacklist guard: never keep the attack key down while the crosshair
         // is over a block we are not allowed to break (instant-break servers
