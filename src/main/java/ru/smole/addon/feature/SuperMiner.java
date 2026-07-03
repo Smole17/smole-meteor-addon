@@ -43,9 +43,10 @@ import ru.smole.addon.feature.superminer.DigDownPolicy;
 import ru.smole.addon.feature.superminer.ListMode;
 import ru.smole.addon.feature.superminer.MineMode;
 import ru.smole.addon.feature.superminer.MineVsWalkPolicy;
-import ru.smole.addon.feature.superminer.AimJitter;
+import ru.smole.addon.feature.superminer.Ease;
+import ru.smole.addon.feature.superminer.EaseRotation;
+import ru.smole.addon.feature.superminer.FaceScatter;
 import ru.smole.addon.feature.superminer.RotationController;
-import ru.smole.addon.feature.superminer.TurnWander;
 import ru.smole.addon.feature.superminer.SweepAimController;
 import ru.smole.addon.feature.superminer.WalkTargetExclusions;
 import ru.smole.addon.mixin.IKeyBindingAccessor;
@@ -242,34 +243,43 @@ public class SuperMiner extends Module {
 
     private final Setting<Double> rotationSpeed = sgRotation.add(new DoubleSetting.Builder()
         .name("rotation-speed")
-        .description("Base crosshair speed (degrees per tick). Sets the mining sweep and walking turn rate.")
+        .description("Walking/returning turn speed (degrees per tick). Mining now uses the time-based transition below.")
         .defaultValue(25.0)
         .min(1).max(180).sliderRange(1, 180)
         .build()
     );
 
-    private final Setting<Double> turnLiveliness = sgRotation.add(new DoubleSetting.Builder()
-        .name("turn-liveliness")
-        .description("Degrees of organic wander added while turning the head to a block (0 = perfectly smooth).")
-        .defaultValue(0.8)
-        .min(0).max(3).sliderRange(0, 3)
-        .build()
-    );
-
-    private final Setting<Integer> turnRamp = sgRotation.add(new IntSetting.Builder()
-        .name("turn-ramp")
-        .description("Frames to ease the head-turn up to full speed when switching to the next block (0 = instant).")
-        .defaultValue(6)
-        .min(0).max(30).sliderRange(0, 30)
+    private final Setting<Integer> transitionTime = sgRotation.add(new IntSetting.Builder()
+        .name("transition-time")
+        .description("Base milliseconds to ease the head to the next block (scaled by turn distance).")
+        .defaultValue(250)
+        .min(50).max(1000).sliderRange(50, 1000)
         .visible(rotate::get)
         .build()
     );
 
-    private final Setting<Double> aimRandomness = sgRotation.add(new DoubleSetting.Builder()
-        .name("aim-randomness")
-        .description("Randomize the aim point off dead-center by up to this many blocks, per block (0 = always center).")
-        .defaultValue(0.2)
-        .min(0).max(0.4).sliderRange(0, 0.4)
+    private final Setting<Integer> transitionTimeRandom = sgRotation.add(new IntSetting.Builder()
+        .name("transition-time-random")
+        .description("Extra random milliseconds added to the transition time, per block (0..N).")
+        .defaultValue(250)
+        .min(0).max(1000).sliderRange(0, 1000)
+        .visible(rotate::get)
+        .build()
+    );
+
+    private final Setting<Double> curveAmount = sgRotation.add(new DoubleSetting.Builder()
+        .name("curve-amount")
+        .description("How much the head arcs into the block (Bezier bow); 0 = straight line.")
+        .defaultValue(1.0)
+        .min(0).max(5).sliderRange(0, 5)
+        .visible(rotate::get)
+        .build()
+    );
+
+    private final Setting<Boolean> settleDrift = sgRotation.add(new BoolSetting.Builder()
+        .name("settle-drift")
+        .description("Sometimes add a second small drift to a farther point on the block, like a human settling the aim.")
+        .defaultValue(true)
         .visible(rotate::get)
         .build()
     );
@@ -595,9 +605,11 @@ public class SuperMiner extends Module {
     // Render-frame rotation driver: the tick decides the target + schedules the
     // motion; onRender samples it by wall-clock time and applies it to the
     // player, so aiming is smooth at the frame rate, not quantized to 20 Hz.
-    private RotationController rot;
-    private TurnWander turnWander;
+    private RotationController rot;          // walking/returning FOLLOW turn
+    private EaseRotation miningRot;          // mining eased block-to-block transition
+    private final java.util.Random rotRandom = new java.util.Random();
     private boolean driveRotation = false;   // may the frame handler move the head?
+    private boolean crosshairOnTarget = true;// gates the break until the ease arrives
     private float rotTargetYaw, rotTargetPitch;
     // Last sweep target seen in tickMining; a change means a genuine block->block
     // switch, which is when the head-turn ramp fires.
@@ -711,7 +723,7 @@ public class SuperMiner extends Module {
 
         sweep = new SweepAimController(SWEEP_FAILSAFE_TICKS, 100, new Random());
         rot = new RotationController();
-        turnWander = new TurnWander(new Random());
+        miningRot = new EaseRotation();
         driveRotation = false;
         emptyCandidateTicks = 0;
         prevSweepTargetId = SweepAimController.NO_TARGET;
@@ -786,9 +798,7 @@ public class SuperMiner extends Module {
                 breakTargetId = BreakCadenceController.NO_TARGET;
                 breakTargetType = null;
                 if (sweep != null) sweep.reset();
-                // Clear any armed head-turn ramp so it cannot ease the following
-                // walking turn (this transition never routes through rot.sync()).
-                if (rot != null) rot.rampTurn(0);
+                if (miningRot != null) miningRot.clear();
                 targetBlock = null;
             }
             case WALKING, RETURNING -> {
@@ -818,6 +828,7 @@ public class SuperMiner extends Module {
                     if (rot != null) rot.sync(serverYaw, serverPitch);
                 }
                 prevSweepTargetId = SweepAimController.NO_TARGET;
+                if (miningRot != null) miningRot.clear();
             }
             case WALKING -> {
                 pathFailures = 0;
@@ -1067,6 +1078,8 @@ public class SuperMiner extends Module {
             serverYaw = mc.player.getYaw();
             serverPitch = mc.player.getPitch();
             rot.sync(serverYaw, serverPitch);
+            if (miningRot != null) miningRot.clear();
+            prevSweepTargetId = SweepAimController.NO_TARGET; // re-schedule on resume
             driveRotation = false;
             return;
         }
@@ -1088,39 +1101,27 @@ public class SuperMiner extends Module {
             rotTargetYaw = d.yaw();
             rotTargetPitch = MathHelper.clamp(d.pitch(), minP, clampMax);
 
-            // Fresh wander seed per turn so each wide head-swing to a new block
-            // wanders differently instead of repeating the same wobble.
-            if (d.retargeted() && d.targetId() != SweepAimController.NO_TARGET) {
-                turnWander.newTurn();
-            }
-
-            // Lead the crosshair across the field at a constant rate (FOLLOW)
-            // instead of an eased point-to-point glide. The glide accelerated
-            // through the middle (whipping the crosshair through the air gaps
-            // between blocks -> vanilla ABORTs the break -> "clicks"). FOLLOW
-            // moves at a steady rate so the crosshair sweeps smoothly and
-            // vanilla breaks blocks on the pass; the organic wander is added on
-            // the frame, scaled down to nothing in the block's dead zone. The
-            // mining multiplier sweeps between blocks faster than a walk turn.
-            rot.follow(rotationSpeed.get().floatValue() * 20f * MINE_TURN_MULTIPLIER);
-            driveRotation = true;
-
-            // Ease the head into each new block instead of snapping at full rate.
-            // Fire only when the sweep target actually changes (a block->block
-            // switch) — not on the resting-target drift re-glide, which reuses
-            // the same id and must not re-ramp mid-approach.
+            // Block->block switch: schedule a fresh MightyMiner-style eased
+            // transition to the new block (timed ease + scattered aim point +
+            // optional settle hop). Not on the resting-target drift re-glide
+            // (same id) — the ease is already holding on that block.
             long sweepTid = d.targetId();
             if (sweepTid != SweepAimController.NO_TARGET && sweepTid != prevSweepTargetId) {
-                rot.rampTurn(turnRamp.get());
+                scheduleTransition(BlockPos.fromLong(sweepTid));
             }
             prevSweepTargetId = sweepTid;
+
+            driveRotation = true;
+            crosshairOnTarget = d.onTarget();
         } else {
             // No mining rotation: track the vanilla crosshair, still keep a
             // target for the attack-key logic and render.
             serverYaw = mc.player.getYaw();
             serverPitch = mc.player.getPitch();
             rot.sync(serverYaw, serverPitch);
+            if (miningRot != null) miningRot.clear();
             driveRotation = false;
+            crosshairOnTarget = true; // manual aim: never gate the break
             sweep.tick(serverYaw, serverPitch, candidates);
         }
 
@@ -1188,7 +1189,6 @@ public class SuperMiner extends Module {
             // whatever is in front of it.
             Vec3d aimPoint = visibleAimPoint(pos);
             if (aimPoint == null) continue;
-            aimPoint = scatterAimPoint(pos, aimPoint, eyePos);
 
             int breakTicks = BreakTiming.classify(breakDelta, mc.player.isOnGround()).breakTicks();
             // Selection bias (degrees, added to the angular distance): a
@@ -1250,24 +1250,29 @@ public class SuperMiner extends Module {
      *  Runs every rendered frame so aiming is smooth regardless of the tick
      *  rate; the tick only decides the target and schedules the motion. */
     private void applyRotationFrame() {
-        if (mc.player == null || rot == null || !driveRotation) return;
+        if (mc.player == null || !driveRotation) return;
 
         long now = nowMs();
-        RotationController.Aim a = rot.sample(now, rotTargetYaw, rotTargetPitch);
-        float yaw = a.yaw();
-        float pitch = a.pitch();
+        float yaw, pitch;
 
         if (state == MinerState.MINING) {
-            // Organic head-turn wander (mining only): lively while the head
-            // swings widely toward the next block, faded to nothing in the
-            // block's dead zone — the bell attenuates with the angular distance
-            // still to cover — so the sweep looks human without disturbing the
-            // break. Also apply the per-target endpoint pitch clamp here; the
-            // walk turn sets its own pitch and must not be clamped to it.
-            float remaining = SweepAimController.angularDistance(yaw, pitch, rotTargetYaw, rotTargetPitch);
-            float[] w = turnWander.offset(now, remaining, turnLiveliness.get().floatValue());
-            yaw += w[0];
-            pitch = MathHelper.clamp(pitch + w[1], minPitch.get().floatValue(), clampMaxPitch);
+            // Mining uses the eased block-to-block transition. While a transition
+            // is in flight, sample it; once it arrives (or before the first one
+            // is scheduled) hold the last applied look so the head never snaps.
+            if (miningRot != null && miningRot.active()) {
+                EaseRotation.Aim a = miningRot.sample(now);
+                yaw = a.yaw();
+                pitch = MathHelper.clamp(a.pitch(), minPitch.get().floatValue(), clampMaxPitch);
+            } else {
+                yaw = serverYaw;
+                pitch = serverPitch;
+            }
+        } else {
+            // Walking/returning: the bounded-rate FOLLOW turn toward the path.
+            if (rot == null) return;
+            RotationController.Aim a = rot.sample(now, rotTargetYaw, rotTargetPitch);
+            yaw = a.yaw();
+            pitch = a.pitch();
         }
 
         mc.player.setYaw(yaw);
@@ -2061,7 +2066,7 @@ public class SuperMiner extends Module {
         boolean allowAirborneBreak = false;
 
         BreakAction action = cadence.tick(cfg, targetId, tier, onGround,
-            allowAirborneBreak, blockJustBroke);
+            allowAirborneBreak, blockJustBroke, crosshairOnTarget);
         switch (action) {
             case HOLD -> mineBlockHold(true);
             case WAIT -> mineBlockHold(false);
@@ -2534,34 +2539,95 @@ public class SuperMiner extends Module {
         return horizontalDistSq <= 4 && heightDiff <= 4;
     }
 
+    // MightyMiner-style selection-cost weights (non-angular part; the sweep adds
+    // the angular term with coefficient 1). priority == 1 (no per-block priority).
+    private static final float MINING_COEF = 3.0f;
+    private static final float DISTANCE_COEF = 0.3f;
+
     /**
-     * Nudge the aim point off dead-center by a small, stable-per-block amount
-     * (AimJitter), keeping it on the block. Falls back to the canonical point if
-     * the jittered point is occluded so the crosshair never lands off-block.
+     * Schedule an eased head-turn to {@code pos}: aim at a scattered point on
+     * its visible face (nearest by angle), over a randomized, distance-scaled
+     * duration with a random easing curve and Bezier bow; ~50% of the time add a
+     * second "settle" hop to a farther point at double the duration. Faithful
+     * port of MightyMiner's BreakingState.initializeRotation.
      */
-    private Vec3d scatterAimPoint(BlockPos pos, Vec3d aimPoint, Vec3d eyePos) {
-        double mag = aimRandomness.get();
-        if (mag <= 0.0 || mc.world == null || mc.player == null) return aimPoint;
+    private void scheduleTransition(BlockPos pos) {
+        if (mc.player == null || miningRot == null) return;
+        Vec3d eyePos = mc.player.getEyePos();
 
-        double[] p = {aimPoint.x, aimPoint.y, aimPoint.z};
-        double[] v = {aimPoint.x - eyePos.x, aimPoint.y - eyePos.y, aimPoint.z - eyePos.z};
-        double[] min = {pos.getX() + 0.1, pos.getY() + 0.1, pos.getZ() + 0.1};
-        double[] max = {pos.getX() + 0.9, pos.getY() + 0.9, pos.getZ() + 0.9};
-        double[] j = AimJitter.scatter(p, v, pos.asLong(), mag, min, max);
-        Vec3d jittered = new Vec3d(j[0], j[1], j[2]);
-
-        // Keep the crosshair on this block: reject a jitter the eye can't reach.
-        BlockHitResult hit = mc.world.raycast(new RaycastContext(
-            eyePos, jittered,
-            RaycastContext.ShapeType.COLLIDER,
-            RaycastContext.FluidHandling.NONE,
-            mc.player
-        ));
-        if (hit == null || hit.getType() != HitResult.Type.BLOCK
-            || hit.getBlockPos().equals(pos)) {
-            return jittered;
+        List<Vec3d> pts = scatteredAimPoints(pos, eyePos);
+        Vec3d hop1;
+        if (pts.isEmpty()) {
+            Vec3d fallback = visibleAimPoint(pos);
+            if (fallback == null) return;         // unreachable: leave the head put
+            hop1 = fallback;
+        } else {
+            hop1 = pts.get(0);
         }
-        return aimPoint;
+
+        float minP = minPitch.get().floatValue();
+        float h1Yaw = getYaw(hop1);
+        float h1Pitch = MathHelper.clamp(getPitch(hop1), minP, clampMaxPitch);
+
+        long base = transitionTime.get() + (transitionTimeRandom.get() > 0
+            ? rotRandom.nextInt(transitionTimeRandom.get() + 1) : 0);
+        float dYaw = SweepAimController.wrapDegrees(h1Yaw - serverYaw);
+        float dPitch = h1Pitch - serverPitch;
+        long dur = EaseRotation.scaleDurationByDistance(EaseRotation.pythagoras(dYaw, dPitch), base);
+        float curve = curveAmount.get().floatValue();
+
+        miningRot.clear();
+        miningRot.queue(new EaseRotation.Step(h1Yaw, h1Pitch, dur,
+            Ease.pick(rotRandom), (rotRandom.nextBoolean() ? 1f : -1f) * curve));
+
+        // Settle hop: a second drift to a farther point on the same block.
+        if (settleDrift.get() && pts.size() >= 2 && rotRandom.nextBoolean()) {
+            int half = pts.size() / 2;                                          // >= 1
+            Vec3d hop2 = pts.get(half + rotRandom.nextInt(pts.size() - half));  // farther half
+            float h2Yaw = getYaw(hop2);
+            float h2Pitch = MathHelper.clamp(getPitch(hop2), minP, clampMaxPitch);
+            long dur2 = EaseRotation.scaleDurationByDistance(
+                EaseRotation.pythagoras(SweepAimController.wrapDegrees(h2Yaw - h1Yaw), h2Pitch - h1Pitch),
+                base * 2L);
+            miningRot.queue(new EaseRotation.Step(h2Yaw, h2Pitch, dur2,
+                Ease.pick(rotRandom), (rotRandom.nextBoolean() ? 1f : -1f) * curve));
+        }
+
+        miningRot.start(serverYaw, serverPitch, nowMs());
+    }
+
+    /**
+     * Scattered, eye-visible aim points on {@code pos}'s exposed faces, sorted
+     * nearest-angle first from the current look. Reuses the same face-selection
+     * and COLLIDER-raycast visibility test as {@link #findVisibleAimPoint}.
+     */
+    private List<Vec3d> scatteredAimPoints(BlockPos pos, Vec3d eyePos) {
+        List<Vec3d> out = new ArrayList<>();
+        if (mc.world == null || mc.player == null) return out;
+
+        Vec3d blockCenter = Vec3d.ofCenter(pos);
+        for (Direction dir : Direction.values()) {
+            Vec3d normal = new Vec3d(dir.getOffsetX(), dir.getOffsetY(), dir.getOffsetZ());
+            if (eyePos.subtract(blockCenter).dotProduct(normal) <= 0) continue; // face away
+            if (!mc.world.getBlockState(pos.offset(dir)).isAir()) continue;      // occluded
+            for (double[] off : FaceScatter.pointsOnFace(
+                    dir.getOffsetX(), dir.getOffsetY(), dir.getOffsetZ(), 20, rotRandom)) {
+                Vec3d point = new Vec3d(pos.getX() + off[0], pos.getY() + off[1], pos.getZ() + off[2]);
+                if (!pitchWithinLimits(eyePos, point)) continue;
+                BlockHitResult hit = mc.world.raycast(new RaycastContext(
+                    eyePos, point,
+                    RaycastContext.ShapeType.COLLIDER,
+                    RaycastContext.FluidHandling.NONE,
+                    mc.player));
+                if (hit == null || hit.getType() != HitResult.Type.BLOCK
+                    || hit.getBlockPos().equals(pos)) {
+                    out.add(point);
+                }
+            }
+        }
+        out.sort(Comparator.comparingDouble(p ->
+            SweepAimController.angularDistance(serverYaw, serverPitch, getYaw(p), getPitch(p))));
+        return out;
     }
 
     /**
