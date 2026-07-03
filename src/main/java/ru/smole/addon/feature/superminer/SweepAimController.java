@@ -82,6 +82,18 @@ public final class SweepAimController {
      * broke and the sweep flows on to the best remaining one.
      */
     public TargetDecision tick(float curYaw, float curPitch, List<Candidate> candidates) {
+        return tick(curYaw, curPitch, candidates, true);
+    }
+
+    /**
+     * As {@link #tick(float, float, List)}, but when {@code accrueStuck} is false
+     * the dwell/travel budgets do not advance and no target is excluded — used
+     * while breaking is paused (pause-mining-while-moving) so the head can keep
+     * resting on a target during the walk without the sweep burning it as
+     * "stuck". Selection, onTarget, and the returned decision are unchanged.
+     */
+    public TargetDecision tick(float curYaw, float curPitch, List<Candidate> candidates,
+                               boolean accrueStuck) {
         tickExclusions();
         pruneStaleExclusions(candidates);
 
@@ -90,8 +102,8 @@ public final class SweepAimController {
 
         // Anti-stuck: dwell (rest) budget scales with break time and counts only
         // while resting on the target; the travel cap abandons targets never
-        // landed on. Unchanged from the interpolating predecessor.
-        if (target != null) {
+        // landed on. Suppressed while breaking is paused (accrueStuck == false).
+        if (accrueStuck && target != null) {
             boolean onTarget = angularDistance(curYaw, curPitch, target.yaw(), target.pitch()) <= DEAD_ZONE_DEG;
             if (onTarget ? ++dwellTicks > targetBudget(target) : ++travelTicks > TRAVEL_CAP_TICKS) {
                 excluded.put(targetId, exclusionTtl);

@@ -232,4 +232,31 @@ class SweepAimControllerTest {
         assertNotEquals(0f, SweepAimController.angularDistance(170f, 0f, -170f, 0f));
         assertTrue(SweepAimController.angularDistance(170f, 0f, -170f, 0f) < 21f);
     }
+
+    @Test
+    void paused_sweep_does_not_exclude_a_rested_target() {
+        // Breaking paused (accrueStuck=false): a target rested on well past its
+        // dwell budget must stay selected — the sweep must not burn it as stuck.
+        SweepAimController c = new SweepAimController(3, 5, new Random(42));
+        List<Candidate> one = List.of(new Candidate(7L, 1f, 0f));
+        for (int i = 0; i < 20; i++) {
+            TargetDecision d = c.tick(1f, 0f, one, false);
+            assertEquals(7L, d.targetId(), "rested target survives paused tick " + i);
+            assertEquals(7L, c.targetId());
+        }
+    }
+
+    @Test
+    void accrue_stuck_true_matches_the_three_arg_overload() {
+        // The 4-arg tick with accrueStuck=true still excludes at tick 5
+        // (failsafe=3, breakTicks=1 -> budget 3; counter 4 > 3), same as 3-arg.
+        SweepAimController c = new SweepAimController(3, 5, new Random(42));
+        List<Candidate> one = List.of(new Candidate(7L, 1f, 0f));
+        for (int i = 0; i < 4; i++) {
+            c.tick(1f, 0f, one, true);
+            assertEquals(7L, c.targetId());
+        }
+        c.tick(1f, 0f, one, true); // dwell exceeds budget -> excluded
+        assertEquals(SweepAimController.NO_TARGET, c.targetId());
+    }
 }
