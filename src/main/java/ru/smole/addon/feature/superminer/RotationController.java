@@ -22,12 +22,6 @@ public final class RotationController {
     private float followDegPerSec;
     private long lastSampleMs = Long.MIN_VALUE;
 
-    // Turn ramp: ease the FOLLOW velocity from ~0 up to full over rampFrames
-    // render frames after a new turn is scheduled, so a block-to-block switch
-    // does not snap. rampFrames == 0 disables it; rampFrame counts consumed frames.
-    private int rampFrames = 0;
-    private int rampFrame = 0;
-
     public Mode mode() { return mode; }
     public float curYaw() { return curYaw; }
     public float curPitch() { return curPitch; }
@@ -38,8 +32,6 @@ public final class RotationController {
         curPitch = pitch;
         mode = Mode.REST;
         lastSampleMs = Long.MIN_VALUE;
-        rampFrames = 0;
-        rampFrame = 0;
     }
 
     /** Switch to rate-limited follow at degPerSec; the target is supplied per
@@ -50,28 +42,13 @@ public final class RotationController {
         followDegPerSec = degPerSec;
     }
 
-    /** Ease the next turn's velocity up to full over {@code frames} render
-     *  frames (smoothstep). {@code frames <= 0} turns easing off. Call when the
-     *  sweep commits to a new target block. Not touched by {@link #follow}, so a
-     *  ramp survives the per-tick follow() re-arm until it completes or sync(). */
-    public void rampTurn(int frames) {
-        rampFrames = Math.max(0, frames);
-        rampFrame = 0;
-    }
-
     /** Advance and return the rotation for this instant. */
     public Aim sample(long nowMs, float toYaw, float toPitch) {
         if (mode == Mode.FOLLOW) {
             float dtSec = lastSampleMs == Long.MIN_VALUE ? 0f
                 : Math.max(0f, (nowMs - lastSampleMs) / 1000f);
             lastSampleMs = nowMs;
-            float scale = 1f;
-            if (rampFrames > 0 && rampFrame < rampFrames) {
-                rampFrame++;
-                float p = (float) rampFrame / rampFrames;   // (0, 1]
-                scale = p * p * (3f - 2f * p);              // smoothstep ease-in-out
-            }
-            float maxStep = followDegPerSec * dtSec * scale;
+            float maxStep = followDegPerSec * dtSec;
             curYaw = SweepAimController.stepAngle(curYaw, toYaw, maxStep);
             curPitch = SweepAimController.stepAngle(curPitch, toPitch, maxStep);
         } else {
