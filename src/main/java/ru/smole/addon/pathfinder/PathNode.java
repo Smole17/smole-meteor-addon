@@ -36,6 +36,10 @@ public class PathNode {
         return new BlockPos(x, y, z);
     }
 
+    public static long longHash(int x, int y, int z) {
+        return BlockPos.asLong(x, y, z);
+    }
+
     @Override
     public boolean equals(Object obj) {
         if (!(obj instanceof PathNode other)) return false;

@@ -1,14 +1,10 @@
 package ru.smole.addon.pathfinder;
 
 import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
-import java.util.PriorityQueue;
-import java.util.Set;
 
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import net.minecraft.util.math.BlockPos;
 
 /**
@@ -51,16 +47,15 @@ public class AStarPathfinder {
      */
     public List<BlockPos> findPath(PathAccess access, BlockPos start, BlockPos goal) {
         calculating = true;
-
-        PriorityQueue<PathNode> openSet = new PriorityQueue<>(Comparator.comparingDouble(n -> n.fCost));
-        Map<Long, PathNode> allNodes = new HashMap<>();
-        Set<Long> closed = new HashSet<>();
+        BinaryHeapOpenSet openSet = new BinaryHeapOpenSet();
+        Long2ObjectOpenHashMap<PathNode> allNodes = new Long2ObjectOpenHashMap<>();
+        LongOpenHashSet closed = new LongOpenHashSet();
 
         PathNode startNode = new PathNode(start.getX(), start.getY(), start.getZ(), goal);
         startNode.gCost = 0;
         startNode.fCost = startNode.hCost;
         openSet.add(startNode);
-        allNodes.put(BlockPos.asLong(start.getX(), start.getY(), start.getZ()), startNode);
+        allNodes.put(PathNode.longHash(start.getX(), start.getY(), start.getZ()), startNode);
 
         PathNode closestNode = startNode;
         double closestDistance = startNode.hCost;
@@ -68,7 +63,8 @@ public class AStarPathfinder {
 
         while (!openSet.isEmpty() && calculating && iterations < maxIterations) {
             PathNode current = openSet.poll();
-            if (!closed.add(BlockPos.asLong(current.x, current.y, current.z))) continue;
+            long curKey = PathNode.longHash(current.x, current.y, current.z);
+            if (!closed.add(curKey)) continue;
             iterations++;
 
             if (current.hCost < closestDistance) { closestNode = current; closestDistance = current.hCost; }
@@ -79,21 +75,19 @@ public class AStarPathfinder {
 
             for (int[] move : moves) {
                 int nx = current.x + move[0], ny = current.y + move[1], nz = current.z + move[2];
-                long key = BlockPos.asLong(nx, ny, nz);
+                long key = PathNode.longHash(nx, ny, nz);
                 if (closed.contains(key)) continue;
-
                 double moveCost = calculateMoveCost(access, current.x, current.y, current.z, nx, ny, nz, move);
                 if (moveCost >= INF_COST) continue;
-
                 PathNode neighbor = allNodes.get(key);
                 if (neighbor == null) { neighbor = new PathNode(nx, ny, nz, goal); allNodes.put(key, neighbor); }
-
                 double tentativeG = current.gCost + moveCost;
                 if (tentativeG < neighbor.gCost) {
                     neighbor.parent = current;
                     neighbor.gCost = tentativeG;
                     neighbor.fCost = tentativeG + neighbor.hCost;
-                    openSet.add(neighbor);
+                    if (neighbor.heapPosition == -1) openSet.add(neighbor);
+                    else openSet.relocate(neighbor);
                 }
             }
         }
@@ -315,5 +309,13 @@ public class AStarPathfinder {
 
     public boolean isCalculating() {
         return calculating;
+    }
+
+    int[][] movesForTest() { return moves; }
+
+    int maxFallHeightForTest() { return maxFallHeight; }
+
+    double moveCostForTest(PathAccess a, int fx, int fy, int fz, int[] mv) {
+        return calculateMoveCost(a, fx, fy, fz, fx + mv[0], fy + mv[1], fz + mv[2], mv);
     }
 }
