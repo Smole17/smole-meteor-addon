@@ -120,4 +120,13 @@ public final class EaseRotation {
         if (pythDeg > 100) return (long) (baseMs * 1.10);
         return baseMs;
     }
+
+    /** Floor the distance-scaled duration so the average angular speed never
+     *  exceeds maxDegPerSec. maxDegPerSec &lt;= 0 disables the cap (returns
+     *  scaledMs unchanged). Pure; no Minecraft types. */
+    public static long capDuration(long scaledMs, double pythDeg, double maxDegPerSec) {
+        if (maxDegPerSec <= 0) return scaledMs;
+        long floor = (long) Math.ceil(pythDeg / maxDegPerSec * 1000.0);
+        return Math.max(scaledMs, Math.max(1L, floor));
+    }
 }

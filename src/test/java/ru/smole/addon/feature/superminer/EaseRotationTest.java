@@ -100,4 +100,31 @@ class EaseRotationTest {
         r.clear();
         assertFalse(r.active());
     }
+
+    @Test
+    void cap_disabled_returns_scaled_unchanged() {
+        assertEquals(500L, EaseRotation.capDuration(500L, 180.0, 0.0));
+        assertEquals(500L, EaseRotation.capDuration(500L, 180.0, -1.0));
+    }
+
+    @Test
+    void small_turn_is_not_capped() {
+        // 20 deg at 240 deg/s needs ~84 ms; scaled 300 ms already exceeds it -> unchanged.
+        assertEquals(300L, EaseRotation.capDuration(300L, 20.0, 240.0));
+    }
+
+    @Test
+    void large_turn_is_floored_to_the_speed_cap() {
+        // 180 deg at 240 deg/s -> ceil(180/240*1000) = 750 ms > scaled 450 -> floored.
+        long dur = EaseRotation.capDuration(450L, 180.0, 240.0);
+        assertEquals(750L, dur);
+        assertTrue(dur >= 450L);
+    }
+
+    @Test
+    void cap_duration_is_monotonic_in_angle() {
+        long small = EaseRotation.capDuration(1L, 45.0, 120.0);
+        long large = EaseRotation.capDuration(1L, 170.0, 120.0);
+        assertTrue(large >= small, "larger angle -> >= duration: " + large + " vs " + small);
+    }
 }
