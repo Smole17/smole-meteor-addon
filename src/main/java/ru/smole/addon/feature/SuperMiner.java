@@ -828,7 +828,10 @@ public class SuperMiner extends Module {
                 }
                 // Leaving a walking state: any in-flight route search is now for a
                 // spot we no longer care about — cancel it so the worker bails.
-                if (pathService != null) pathService.requestStop();
+                if (pathService != null) {
+                    pathService.bumpGeneration();
+                    pathService.requestStop();
+                }
                 releaseAllKeys();
                 pathCooldown = 0;
                 if (s == MinerState.RETURNING) returnTarget = null;
@@ -1916,7 +1919,10 @@ public class SuperMiner extends Module {
             // A search still running for the previous target is now stale — cancel
             // it so the worker frees up for the new one instead of finishing a
             // route we will discard on the generation guard anyway.
-            if (pathService != null) pathService.requestStop();
+            if (pathService != null) {
+                pathService.bumpGeneration();
+                pathService.requestStop();
+            }
         }
 
         if (targetChanged || pathEnded) {
