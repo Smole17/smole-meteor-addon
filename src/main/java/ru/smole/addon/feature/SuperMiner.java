@@ -1175,31 +1175,19 @@ public class SuperMiner extends Module {
         }
         emptyCandidateTicks = 0;
 
-        // Paused for player movement: freeze the whole sweep (rotation, glide
-        // progress, dwell budgets) instead of gliding around with the attack
-        // key up — otherwise every rested block gets excluded as "stuck"
-        // without ever being mined. The sweep anchor tracks the live camera
-        // so resuming glides from where the player actually looks instead of
-        // snapping back to a stale pre-pause snapshot.
-        if (pauseMiningWhileMoving.get() && isPlayerMoving()) {
-            if (attackKeyPressed) {
-                setAttackKeyPressed(false);
-                attackKeyPressed = false;
-            }
-            serverYaw = mc.player.getYaw();
-            serverPitch = mc.player.getPitch();
-            rot.sync(serverYaw, serverPitch);
-            if (miningRot != null) miningRot.clear();
-            prevSweepTargetId = SweepAimController.NO_TARGET; // re-schedule on resume
-            driveRotation = false;
-            return;
-        }
+        // Pause-while-moving pauses only the breaking, not the aiming: the head
+        // keeps smoothly tracking the target (no hand-back to manual, no snap on
+        // resume). LMB still never fires while moving (the anti-cheat intent).
+        // The sweep is told not to accrue its "stuck" budget while paused
+        // (accrueStuck = !breakPaused) so a block the head rests on during the
+        // walk is not burned as unmineable.
+        boolean breakPaused = pauseMiningWhileMoving.get() && isPlayerMoving();
 
         float minP = minPitch.get().floatValue();
         float maxP = maxPitch.get().floatValue();
 
         if (rotate.get()) {
-            SweepAimController.TargetDecision d = sweep.tick(serverYaw, serverPitch, candidates);
+            SweepAimController.TargetDecision d = sweep.tick(serverYaw, serverPitch, candidates, !breakPaused);
 
             // Endpoint pitch clamp follows the target's needed pitch when it
             // legitimately exceeds max-pitch (own-column straight-down digs,
@@ -1233,7 +1221,7 @@ public class SuperMiner extends Module {
             if (miningRot != null) miningRot.clear();
             driveRotation = false;
             crosshairOnTarget = true; // manual aim: never gate the break
-            sweep.tick(serverYaw, serverPitch, candidates);
+            sweep.tick(serverYaw, serverPitch, candidates, !breakPaused);
         }
 
         targetBlock = sweep.targetId() == SweepAimController.NO_TARGET
@@ -1242,24 +1230,30 @@ public class SuperMiner extends Module {
 
         if (tapCooldown > 0) tapCooldown--;
 
-        switch (mineMode.get()) {
-            case Hold ->
-                // Hold means hold: LMB stays down for the entire MINING state.
-                // Releasing it even for one tick — a crosshair raycast flicker, a
-                // retarget gap — reads as a separate click and resets vanilla
-                // break progress, so blocks never finish and get cycled through.
-                mineBlockHold(true);
-            case Click -> {
-                BlockPos crosshair = getCrosshairBlock();
-                if (crosshair != null && blocksToMineSet.contains(crosshair)) {
-                    tapOnce(crosshair);
+        if (breakPaused) {
+            // Walking: keep aiming (above) but hold LMB up — do not break, and
+            // do not force sneak (it would fight the walk).
+            mineBlockHold(false);
+        } else {
+            switch (mineMode.get()) {
+                case Hold ->
+                    // Hold means hold: LMB stays down for the entire MINING state.
+                    // Releasing it even for one tick — a crosshair raycast flicker, a
+                    // retarget gap — reads as a separate click and resets vanilla
+                    // break progress, so blocks never finish and get cycled through.
+                    mineBlockHold(true);
+                case Click -> {
+                    BlockPos crosshair = getCrosshairBlock();
+                    if (crosshair != null && blocksToMineSet.contains(crosshair)) {
+                        tapOnce(crosshair);
+                    }
                 }
+                case Adaptive -> tickAdaptiveBreak();
             }
-            case Adaptive -> tickAdaptiveBreak();
-        }
 
-        if (useSneak.get() && mc.options != null) {
-            mc.options.sneakKey.setPressed(true);
+            if (useSneak.get() && mc.options != null) {
+                mc.options.sneakKey.setPressed(true);
+            }
         }
     }
 
