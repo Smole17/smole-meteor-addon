@@ -60,6 +60,7 @@ import ru.smole.addon.pathfinder.BlockStateAccessor;
 import ru.smole.addon.pathfinder.ChunkSnapshot;
 import ru.smole.addon.pathfinder.PathExecutor;
 import ru.smole.addon.pathfinder.PathfindingService;
+import ru.smole.addon.pathfinder.PathReuse;
 import ru.smole.addon.pathfinder.WalkMath;
 import ru.smole.addon.pathfinder.WorldPathAccess;
 
@@ -670,6 +671,11 @@ public class SuperMiner extends Module {
     private int pathFailures = 0;
     private int pathCooldown = 0;
     private BlockPos lastPathTarget = null;
+    // Set by onTick's break-detection guard (c) when a broken block sits within
+    // 1 block of a remaining path waypoint; consumed (and cleared) by the next
+    // handlePathfinding recompute decision so a wall opening near the route
+    // forces a fresh search instead of waiting out pathCooldown on a stale path.
+    private boolean brokeNearPath = false;
     private int initialBlocksInRange = 0;
     private int walkingStuckTicks = 0;
     private BlockPos progressDest = null;
@@ -928,6 +934,23 @@ public class SuperMiner extends Module {
         // (c) the block we were breaking is now air -> its neighbourhood's occlusion/facts changed
         if (evalBreakWatch != null && mc.world.getBlockState(evalBreakWatch).isAir()) {
             invalidateAround(evalBreakWatch);
+            // The break may have opened/changed terrain along the active walk route:
+            // if it's within 1 block of any remaining waypoint, force a fresh search
+            // on the next handlePathfinding call rather than waiting out pathCooldown
+            // on a path that may now be stale or suboptimal.
+            if (pathExecutor != null && pathExecutor.isActive()) {
+                List<BlockPos> rem = pathExecutor.getRemainingPath();
+                if (rem != null) {
+                    for (BlockPos wp : rem) {
+                        if (Math.abs(wp.getX() - evalBreakWatch.getX()) <= 1
+                                && Math.abs(wp.getY() - evalBreakWatch.getY()) <= 1
+                                && Math.abs(wp.getZ() - evalBreakWatch.getZ()) <= 1) {
+                            brokeNearPath = true;
+                            break;
+                        }
+                    }
+                }
+            }
             evalBreakWatch = null;
         }
 
@@ -1905,6 +1928,14 @@ public class SuperMiner extends Module {
     // Pathfinding
     // =========================================================================
 
+    /** Returns whether a break adjacent to the remaining path happened since the
+     *  last check, clearing the flag so it is only consumed once per event. */
+    private boolean consumeBrokeNearPathFlag() {
+        boolean b = brokeNearPath;
+        brokeNearPath = false;
+        return b;
+    }
+
     private void handlePathfinding(BlockPos target) {
         if (mc.player == null) return;
 
@@ -1961,7 +1992,8 @@ public class SuperMiner extends Module {
         }
 
         // Stuck detection
-        if (pathExecutor != null && pathExecutor.isActive() && pathExecutor.isStuck()) {
+        boolean stuck = pathExecutor != null && pathExecutor.isActive() && pathExecutor.isStuck();
+        if (stuck) {
             pathExecutor.stop();
             pathExecutor.releaseAllKeys();
             pathFailures++;
@@ -1969,9 +2001,11 @@ public class SuperMiner extends Module {
             return;
         }
 
-        // Recalculate path if target changed or path ended
+        // Recompute only on a real trigger (target changed, obstacle broke near the
+        // path, stuck, or no active path); otherwise reuse the path already in flight.
         boolean targetChanged = lastPathTarget == null || !lastPathTarget.equals(target);
-        boolean pathEnded = pathExecutor == null || !pathExecutor.isActive();
+        boolean noActivePath = pathExecutor == null || !pathExecutor.isActive();
+        boolean brokeNearPath = consumeBrokeNearPathFlag();
 
         if (targetChanged) {
             pathFailures = 0;
@@ -1984,7 +2018,7 @@ public class SuperMiner extends Module {
             }
         }
 
-        if (targetChanged || pathEnded) {
+        if (PathReuse.shouldRecompute(targetChanged, brokeNearPath, stuck, noActivePath)) {
             calculatePath(target);
         }
 
