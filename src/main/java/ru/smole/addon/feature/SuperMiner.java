@@ -277,6 +277,15 @@ public class SuperMiner extends Module {
         .build()
     );
 
+    private final Setting<Double> maxTurnSpeed = sgRotation.add(new DoubleSetting.Builder()
+        .name("max-turn-speed")
+        .description("Cap the mining head-turn speed (degrees/second). Large turns to off-course blocks are stretched to stay under it and start gently. 0 = no limit (old snap).")
+        .defaultValue(240.0)
+        .min(0).max(1000).sliderRange(60, 600)
+        .visible(rotate::get)
+        .build()
+    );
+
     private final Setting<Double> curveAmount = sgRotation.add(new DoubleSetting.Builder()
         .name("curve-amount")
         .description("How much the head arcs into the block (Bezier bow); 0 = straight line.")
@@ -2827,12 +2836,19 @@ public class SuperMiner extends Module {
             ? rotRandom.nextInt(transitionTimeRandom.get() + 1) : 0);
         float dYaw = SweepAimController.wrapDegrees(h1Yaw - serverYaw);
         float dPitch = h1Pitch - serverPitch;
-        long dur = EaseRotation.scaleDurationByDistance(EaseRotation.pythagoras(dYaw, dPitch), base);
+        double cap = maxTurnSpeed.get();
+        double angle1 = EaseRotation.pythagoras(dYaw, dPitch);
+        long scaled1 = EaseRotation.scaleDurationByDistance(angle1, base);
+        long dur = EaseRotation.capDuration(scaled1, angle1, cap);
+        // The cap stretching the duration marks a large/opposite turn: start it
+        // from rest (ease-in-out) instead of a front-loaded ease-out that snaps.
+        boolean big1 = dur > scaled1;
         float curve = curveAmount.get().floatValue();
 
         miningRot.clear();
         miningRot.queue(new EaseRotation.Step(h1Yaw, h1Pitch, dur,
-            Ease.pick(rotRandom), (rotRandom.nextBoolean() ? 1f : -1f) * curve));
+            big1 ? Ease.EASE_IN_OUT_SINE : Ease.pick(rotRandom),
+            (rotRandom.nextBoolean() ? 1f : -1f) * curve));
 
         // Settle hop: a second drift to a farther point on the same block.
         if (settleDrift.get() && pts.size() >= 2 && rotRandom.nextBoolean()) {
@@ -2840,11 +2856,14 @@ public class SuperMiner extends Module {
             Vec3d hop2 = pts.get(half + rotRandom.nextInt(pts.size() - half));  // farther half
             float h2Yaw = getYaw(hop2);
             float h2Pitch = MathHelper.clamp(getPitch(hop2), minP, clampMaxPitch);
-            long dur2 = EaseRotation.scaleDurationByDistance(
-                EaseRotation.pythagoras(SweepAimController.wrapDegrees(h2Yaw - h1Yaw), h2Pitch - h1Pitch),
-                base * 2L);
+            double angle2 = EaseRotation.pythagoras(
+                SweepAimController.wrapDegrees(h2Yaw - h1Yaw), h2Pitch - h1Pitch);
+            long scaled2 = EaseRotation.scaleDurationByDistance(angle2, base * 2L);
+            long dur2 = EaseRotation.capDuration(scaled2, angle2, cap);
+            boolean big2 = dur2 > scaled2;
             miningRot.queue(new EaseRotation.Step(h2Yaw, h2Pitch, dur2,
-                Ease.pick(rotRandom), (rotRandom.nextBoolean() ? 1f : -1f) * curve));
+                big2 ? Ease.EASE_IN_OUT_SINE : Ease.pick(rotRandom),
+                (rotRandom.nextBoolean() ? 1f : -1f) * curve));
         }
 
         miningRot.start(serverYaw, serverPitch, nowMs());
