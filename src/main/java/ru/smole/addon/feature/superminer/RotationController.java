@@ -3,9 +3,11 @@ package ru.smole.addon.feature.superminer;
 /**
  * Render-frame rotation driver: advances the applied crosshair rotation by real
  * wall-clock time so the motion is smooth at the render frame rate instead of
- * quantized to the 20 Hz tick. The mining sweep and the walking turn both use a
- * rate-limited FOLLOW toward a live target supplied per frame; REST holds the
- * last applied rotation and tracks a (possibly moving) target exactly.
+ * quantized to the 20 Hz tick. The walking turn uses an eased FOLLOW toward a
+ * live target supplied per frame — a trapezoidal/S-curve speed profile that
+ * ramps the angular speed up at the start (ease-in) and brakes it down as it
+ * nears the heading (ease-out) instead of whipping at a constant rate. REST
+ * holds the last applied rotation and tracks a (possibly moving) target exactly.
  * Deliberately free of Minecraft classes so it is unit-testable; time is passed
  * in as {@code nowMs} (monotonic milliseconds).
  */
@@ -15,11 +17,18 @@ public final class RotationController {
 
     public record Aim(float yaw, float pitch) {}
 
+    /** Seconds the angular speed takes to ramp between rest and the cruise
+     *  speed. Constant across cruise speeds so a faster {@code rotation-speed}
+     *  yields a shorter — but still eased — turn rather than a harder edge. */
+    private static final float RAMP_SECONDS = 0.25f;
+
     private Mode mode = Mode.REST;
     private float curYaw, curPitch;
 
     // Follow state
-    private float followDegPerSec;
+    private float followDegPerSec;      // cruise (peak) angular speed
+    private float followAccelDegPerSec2; // ramp accel/decel, derived from cruise
+    private float curSpeed;             // current angular speed along the turn
     private long lastSampleMs = Long.MIN_VALUE;
 
     public Mode mode() { return mode; }
@@ -31,15 +40,21 @@ public final class RotationController {
         curYaw = yaw;
         curPitch = pitch;
         mode = Mode.REST;
+        curSpeed = 0f;
         lastSampleMs = Long.MIN_VALUE;
     }
 
-    /** Switch to rate-limited follow at degPerSec; the target is supplied per
-     *  frame to {@link #sample}. */
+    /** Switch to eased follow with a cruise speed of degPerSec; the target is
+     *  supplied per frame to {@link #sample}. Entering follow from rest resets
+     *  the speed ramp so the turn eases in from a standstill. */
     public void follow(float degPerSec) {
-        if (mode != Mode.FOLLOW) lastSampleMs = Long.MIN_VALUE;
+        if (mode != Mode.FOLLOW) {
+            lastSampleMs = Long.MIN_VALUE;
+            curSpeed = 0f;
+        }
         mode = Mode.FOLLOW;
         followDegPerSec = degPerSec;
+        followAccelDegPerSec2 = degPerSec / RAMP_SECONDS;
     }
 
     /** Advance and return the rotation for this instant. */
@@ -48,9 +63,27 @@ public final class RotationController {
             float dtSec = lastSampleMs == Long.MIN_VALUE ? 0f
                 : Math.max(0f, (nowMs - lastSampleMs) / 1000f);
             lastSampleMs = nowMs;
-            float maxStep = followDegPerSec * dtSec;
-            curYaw = SweepAimController.stepAngle(curYaw, toYaw, maxStep);
-            curPitch = SweepAimController.stepAngle(curPitch, toPitch, maxStep);
+
+            // Remaining rotation, yaw taken the short way around the seam.
+            float remYaw = SweepAimController.wrapDegrees(toYaw - curYaw);
+            float remPitch = toPitch - curPitch;
+            float remaining = (float) Math.hypot(remYaw, remPitch);
+            if (remaining <= 1e-4f || dtSec <= 0f) {
+                if (remaining <= 1e-4f) curSpeed = 0f; // arrived → drop speed
+                return new Aim(curYaw, curPitch);
+            }
+
+            // Trapezoidal speed profile. Ease-in: raise the speed by the accel
+            // limit. Ease-out: never exceed the speed from which we can still
+            // brake to a dead stop exactly at the target (v = sqrt(2*a*d)).
+            float brakeSpeed = (float) Math.sqrt(2.0 * followAccelDegPerSec2 * remaining);
+            curSpeed = Math.min(followDegPerSec,
+                       Math.min(curSpeed + followAccelDegPerSec2 * dtSec, brakeSpeed));
+
+            float stepMag = Math.min(curSpeed * dtSec, remaining);
+            float k = stepMag / remaining; // 1.0 on the frame that lands
+            curYaw = SweepAimController.wrapDegrees(curYaw + remYaw * k);
+            curPitch = curPitch + remPitch * k;
         } else {
             // REST: hold on the live target, tracking it exactly if it drifts.
             curYaw = toYaw;
