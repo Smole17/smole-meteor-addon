@@ -2,6 +2,7 @@ package ru.smole.addon.pathfinder;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.BooleanSupplier;
 
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
@@ -46,7 +47,18 @@ public class AStarPathfinder {
      * @return List of BlockPos representing the path, or null if no path found
      */
     public List<BlockPos> findPath(PathAccess access, BlockPos start, BlockPos goal) {
-        calculating = true;
+        return findPath(access, start, goal, () -> false);
+    }
+
+    /**
+     * As {@link #findPath(PathAccess, BlockPos, BlockPos)}, but the main loop also
+     * stops as soon as {@code stop} returns {@code true}. This is the cancellation
+     * hook used by the off-thread pathfinding worker: the client thread signals
+     * {@code PathfindingService.requestStop()} and the search bails mid-flight
+     * instead of running to {@code maxIterations}. Uses only local search state
+     * (no {@code calculating} field), so it is safe to run on a worker thread.
+     */
+    public List<BlockPos> findPath(PathAccess access, BlockPos start, BlockPos goal, BooleanSupplier stop) {
         BinaryHeapOpenSet openSet = new BinaryHeapOpenSet();
         Long2ObjectOpenHashMap<PathNode> allNodes = new Long2ObjectOpenHashMap<>();
         LongOpenHashSet closed = new LongOpenHashSet();
@@ -61,7 +73,7 @@ public class AStarPathfinder {
         double closestDistance = startNode.hCost;
         int iterations = 0;
 
-        while (!openSet.isEmpty() && calculating && iterations < maxIterations) {
+        while (!openSet.isEmpty() && !stop.getAsBoolean() && iterations < maxIterations) {
             PathNode current = openSet.poll();
             long curKey = PathNode.longHash(current.x, current.y, current.z);
             if (!closed.add(curKey)) continue;
@@ -69,7 +81,6 @@ public class AStarPathfinder {
 
             if (current.hCost < closestDistance) { closestNode = current; closestDistance = current.hCost; }
             if (current.x == goal.getX() && current.y == goal.getY() && current.z == goal.getZ()) {
-                calculating = false;
                 return reconstructPath(current);
             }
 
@@ -91,7 +102,6 @@ public class AStarPathfinder {
                 }
             }
         }
-        calculating = false;
         if (closestNode != startNode && closestDistance < startNode.hCost) return reconstructPath(closestNode);
         return null;
     }

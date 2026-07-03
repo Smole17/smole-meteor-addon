@@ -26,6 +26,7 @@ import meteordevelopment.meteorclient.utils.render.color.SettingColor;
 import meteordevelopment.orbit.EventHandler;
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockState;
+import net.minecraft.block.ShapeContext;
 import net.minecraft.client.option.KeyBinding;
 import net.minecraft.client.world.ClientWorld;
 import net.minecraft.util.hit.BlockHitResult;
@@ -34,6 +35,7 @@ import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
+import net.minecraft.world.BlockView;
 import net.minecraft.world.RaycastContext;
 import ru.smole.addon.SmoleAddon;
 import ru.smole.addon.feature.superminer.BreakAction;
@@ -55,6 +57,7 @@ import ru.smole.addon.pathfinder.AStarPathfinder;
 import ru.smole.addon.pathfinder.BlockStateAccessor;
 import ru.smole.addon.pathfinder.ChunkSnapshot;
 import ru.smole.addon.pathfinder.PathExecutor;
+import ru.smole.addon.pathfinder.PathfindingService;
 import ru.smole.addon.pathfinder.WalkMath;
 import ru.smole.addon.pathfinder.WorldPathAccess;
 
@@ -641,6 +644,10 @@ public class SuperMiner extends Module {
     // Pathfinding / movement
     private AStarPathfinder pathfinder;
     private PathExecutor pathExecutor;
+    // Off-thread route computation: the stand-spot search + A* run on a worker,
+    // the result is applied back on the client thread guarded by a generation
+    // counter. Created in onActivate, shut down in onDeactivate.
+    private PathfindingService pathService;
     private int pathFailures = 0;
     private int pathCooldown = 0;
     private BlockPos lastPathTarget = null;
@@ -720,6 +727,7 @@ public class SuperMiner extends Module {
         pathExecutor = new PathExecutor();
         pathExecutor.setAllowSprint(allowSprint.get());
         pathExecutor.setAllowJump(allowJump.get());
+        pathService = new PathfindingService();
         pathFailures = 0;
         pathCooldown = 0;
         lastPathTarget = null;
@@ -770,6 +778,14 @@ public class SuperMiner extends Module {
         }
 
         if (pathfinder != null) pathfinder.stop();
+        // Cancel any in-flight off-thread search and stop accepting its result:
+        // shutdown() bumps nothing but sets the stop flag and kills the worker;
+        // nulling pathService makes applyPathResult drop a late mc.execute callback.
+        if (pathService != null) {
+            pathService.requestStop();
+            pathService.shutdown();
+            pathService = null;
+        }
         if (pathExecutor != null) {
             pathExecutor.stop();
             pathExecutor.releaseAllKeys();
@@ -810,6 +826,9 @@ public class SuperMiner extends Module {
                     pathExecutor.stop();
                     pathExecutor.releaseAllKeys();
                 }
+                // Leaving a walking state: any in-flight route search is now for a
+                // spot we no longer care about — cancel it so the worker bails.
+                if (pathService != null) pathService.requestStop();
                 releaseAllKeys();
                 pathCooldown = 0;
                 if (s == MinerState.RETURNING) returnTarget = null;
@@ -1892,7 +1911,13 @@ public class SuperMiner extends Module {
         boolean targetChanged = lastPathTarget == null || !lastPathTarget.equals(target);
         boolean pathEnded = pathExecutor == null || !pathExecutor.isActive();
 
-        if (targetChanged) pathFailures = 0;
+        if (targetChanged) {
+            pathFailures = 0;
+            // A search still running for the previous target is now stale — cancel
+            // it so the worker frees up for the new one instead of finishing a
+            // route we will discard on the generation guard anyway.
+            if (pathService != null) pathService.requestStop();
+        }
 
         if (targetChanged || pathEnded) {
             calculatePath(target);
@@ -1906,39 +1931,74 @@ public class SuperMiner extends Module {
     }
 
     private void calculatePath(BlockPos target) {
-        if (mc.player == null || pathfinder == null) return;
+        if (mc.player == null || mc.world == null || pathfinder == null || pathService == null) return;
+        // One search at a time: the PathExecutor keeps following the current path
+        // while the next is computed, so we never block the tick waiting.
+        if (pathService.isBusy()) return;
 
         BlockPos playerPos = mc.player.getBlockPos();
-        // Cached per target: calculatePath re-runs every few ticks while
-        // pathing to the same block, and the stand-spot scan (11x11x7 with a
-        // raycast per candidate) does not need redoing until the target moves.
-        BlockPos miningPos = miningSpotFor(target);
+        Vec3d eyePos = mc.player.getEyePos();
 
-        if (miningPos == null) miningPos = findNearestSafePosition(target);
+        // Fast MAIN-THREAD accept: already standing at the cached mining spot and
+        // the target is in reach — no search, no snapshot, no worker hop.
+        BlockPos cachedSpot = standSpotTarget != null && standSpotTarget.equals(target) ? standSpotCache : null;
+        if (cachedSpot != null && playerPos.getSquaredDistance(cachedSpot) < 2
+                && eyePos.squaredDistanceTo(Vec3d.ofCenter(target)) <= range.get() * range.get()
+                && reachableFromEye(target)) {
+            pathFailures = 0;
+            return;
+        }
 
-        if (miningPos == null) {
-            // Nowhere to stand that this block is minable from - drop it as a
-            // walk target instead of failing the same path forever.
+        // Capture the world (immutable chunk refs) + every scalar the worker needs
+        // ON THE MAIN THREAD. The submitted job must never touch mc.world/mc.player.
+        ChunkSnapshot snap = ChunkSnapshot.capture((ClientWorld) mc.world, playerPos, pathfindChunkRadius());
+        double rangeVal = range.get();
+        double miningDistanceVal = miningDistance.get();
+        boolean smooth = smoothPath.get();
+        int gen = pathService.bumpGeneration();
+        final BlockPos fTarget = target, fPlayer = playerPos;
+        final Vec3d fEye = eyePos;
+
+        pathService.submit(() -> {
+            try {
+                BlockStateAccessor a = new BlockStateAccessor(snap);
+                WorldPathAccess access = new WorldPathAccess(a);
+                BlockPos spot = findMiningPosition(a, access, fPlayer, fEye, fTarget, rangeVal, miningDistanceVal);
+                if (spot == null) spot = findNearestSafePosition(access, fPlayer, fTarget);
+                final BlockPos fSpot = spot;
+                List<BlockPos> path = (spot == null) ? null
+                    : pathfinder.findPath(access, fPlayer, spot, pathService::isStopRequested);
+                final List<BlockPos> fPath = (path != null && smooth) ? pathfinder.smoothPath(access, path) : path;
+                mc.execute(() -> applyPathResult(gen, fTarget, fSpot, fPath));
+            } catch (Throwable t) {
+                // A swallowed worker exception would look like a silent path failure
+                // forever — surface it instead.
+                SmoleAddon.LOG.error("SuperMiner off-thread path computation failed", t);
+            }
+        });
+    }
+
+    /**
+     * Apply an off-thread route result on the CLIENT THREAD. All mutations of the
+     * stand-spot cache, executor path and failure/cooldown counters happen here —
+     * never on the worker. Stale results (target changed / module toggled since
+     * the search started) are dropped via the generation guard.
+     */
+    private void applyPathResult(int gen, BlockPos target, BlockPos spot, List<BlockPos> path) {
+        if (pathService == null || !pathService.isCurrent(gen)) return; // stale: target changed or deactivated
+        if (pathExecutor == null) return;
+
+        if (spot == null) {
+            // Nowhere to stand that this block is minable from - drop it as a walk
+            // target instead of failing the same path forever.
             excludeWalkColumn(target);
             pathCooldown = 10;
             return;
         }
 
-        // Already at mining position
-        if (playerPos.getSquaredDistance(miningPos) < 2) {
-            Vec3d eyePos = mc.player.getEyePos();
-            if (eyePos.squaredDistanceTo(Vec3d.ofCenter(target)) <= range.get() * range.get()
-                && reachableFromEye(target)) {
-                pathFailures = 0;
-                return;
-            }
-        }
-
-        ChunkSnapshot snap = ChunkSnapshot.capture((ClientWorld) mc.world, playerPos, pathfindChunkRadius());
-        WorldPathAccess access = new WorldPathAccess(new BlockStateAccessor(snap));
-        List<BlockPos> path = pathfinder.findPath(access, playerPos, miningPos);
         if (path != null && !path.isEmpty()) {
-            if (smoothPath.get()) path = pathfinder.smoothPath(access, path);
+            standSpotTarget = target;
+            standSpotCache = spot;
             pathExecutor.setPath(path);
             lastPathTarget = target;
             pathFailures = 0;
@@ -2437,10 +2497,72 @@ public class SuperMiner extends Module {
         return bestPos;
     }
 
-    private BlockPos findNearestSafePosition(BlockPos target) {
-        if (mc.world == null || mc.player == null) return null;
+    // =========================================================================
+    // Pure (off-thread) stand-spot search
+    //
+    // These overloads read the world ONLY through the passed snapshot accessor
+    // `a` / `access` and the scalar values captured on the main thread. They
+    // touch no mc.* state and mutate no fields, so they are safe to call from the
+    // pathfinding worker thread. They must stay side-effect free — in particular
+    // they never write standSpotCache/standSpotTarget (applyPathResult does that
+    // on the client thread).
+    // =========================================================================
 
-        BlockPos playerPos = mc.player.getBlockPos();
+    /**
+     * Snapshot-based twin of {@link #findMiningPosition(BlockPos)}: the same
+     * search box and scoring, but reachability is a single COLLIDER raycast from
+     * the candidate eye to the target centre over the immutable snapshot view
+     * (see {@link #rayReachesTarget}). {@code range}/{@code miningDistance} are
+     * passed in as scalars snapshotted on the main thread.
+     */
+    private BlockPos findMiningPosition(BlockStateAccessor a, WorldPathAccess access,
+                                        BlockPos playerPos, Vec3d eyePos, BlockPos target,
+                                        double range, double miningDistance) {
+        double targetDistance = miningDistance;
+        double maxRange = range - 0.3;
+
+        BlockPos bestPos = null;
+        double bestScore = Double.MAX_VALUE;
+        int searchRadius = Math.max((int) Math.ceil(targetDistance) + 2, (int) Math.ceil(maxRange));
+        Vec3d targetCenter = Vec3d.ofCenter(target);
+
+        for (int dx = -searchRadius; dx <= searchRadius; dx++) {
+            for (int dz = -searchRadius; dz <= searchRadius; dz++) {
+                // -4: blocks 3-4 above the feet are minable from below, so stand
+                // spots that far down are legal. Every spot must pass the same
+                // accessibility rule MINING uses.
+                for (int dy = -4; dy <= 2; dy++) {
+                    BlockPos pos = target.add(dx, dy, dz);
+                    double distToTarget = Math.sqrt(pos.getSquaredDistance(target));
+
+                    if (distToTarget > maxRange || distToTarget < 0.5) continue;
+                    if (!isBlockAccessible(pos, target)) continue;
+                    if (!access.isSafeToStandAt(pos.getX(), pos.getY(), pos.getZ())) continue;
+
+                    Vec3d potentialEyePos = new Vec3d(pos.getX() + 0.5, pos.getY() + 1.62, pos.getZ() + 0.5);
+                    if (!rayReachesTarget(a.view(), potentialEyePos, targetCenter, target, ShapeContext.absent())) continue;
+
+                    double distanceDiff = Math.abs(distToTarget - targetDistance);
+                    double walkPenalty = Math.sqrt(pos.getSquaredDistance(playerPos)) * 0.5;
+                    double yPenalty = Math.abs(pos.getY() - playerPos.getY()) * 3.0;
+                    double score = distanceDiff * 10.0 + walkPenalty + yPenalty;
+
+                    if (score < bestScore) {
+                        bestScore = score;
+                        bestPos = pos;
+                        if (distanceDiff < 0.3 && pos.getSquaredDistance(playerPos) < 4) return bestPos;
+                    }
+                }
+            }
+        }
+        return bestPos;
+    }
+
+    /**
+     * Snapshot-based twin of {@link #findNearestSafePosition(BlockPos)}: reads
+     * standability through {@code access} instead of the live world.
+     */
+    private BlockPos findNearestSafePosition(WorldPathAccess access, BlockPos playerPos, BlockPos target) {
         BlockPos bestPos = null;
         double bestScore = Double.MAX_VALUE;
         double playerDistToTarget = playerPos.getSquaredDistance(target);
@@ -2449,7 +2571,7 @@ public class SuperMiner extends Module {
             for (int dz = -5; dz <= 5; dz++) {
                 for (int dy = -2; dy <= 2; dy++) {
                     BlockPos pos = playerPos.add(dx, dy, dz);
-                    if (!ru.smole.addon.pathfinder.MovementHelper.isSafeToStandAt(mc.world, pos)) continue;
+                    if (!access.isSafeToStandAt(pos.getX(), pos.getY(), pos.getZ())) continue;
 
                     double distToTarget = pos.getSquaredDistance(target);
                     if (distToTarget >= playerDistToTarget) continue;
@@ -2466,6 +2588,25 @@ public class SuperMiner extends Module {
             }
         }
         return bestPos;
+    }
+
+    /**
+     * COLLIDER raycast core shared by the main-thread {@link #findVisibleAimPoint}
+     * and the off-thread stand-spot search. Casts from {@code eye} to {@code point}
+     * over {@code view} and accepts when the ray reaches {@code target} itself (or
+     * flies clear). The caller supplies the block view (live world on the client
+     * thread, immutable snapshot on the worker) and the shape context — the player
+     * on-thread, {@link ShapeContext#absent()} off-thread; for the full-cube blocks
+     * mined here the two yield identical collision, so no behaviour drifts between
+     * the sync and async reachability tests.
+     */
+    private static boolean rayReachesTarget(BlockView view, Vec3d eye, Vec3d point, BlockPos target, ShapeContext ctx) {
+        BlockHitResult hit = view.raycast(new RaycastContext(
+            eye, point,
+            RaycastContext.ShapeType.COLLIDER,
+            RaycastContext.FluidHandling.NONE,
+            ctx));
+        return hit == null || hit.getType() != HitResult.Type.BLOCK || hit.getBlockPos().equals(target);
     }
 
     // =========================================================================
@@ -2716,18 +2857,11 @@ public class SuperMiner extends Module {
 
         for (Vec3d point : points) {
             if (!pitchWithinLimits(eyePos, point)) continue;
-            // The raycast below (COLLIDER) plus the hit==pos acceptance test
-            // already rejects any occluder between the eye and the target,
-            // breakable or not, exactly — no separate unbreakable pre-scan.
-
-            BlockHitResult hit = mc.world.raycast(new RaycastContext(
-                eyePos, point,
-                RaycastContext.ShapeType.COLLIDER,
-                RaycastContext.FluidHandling.NONE,
-                mc.player
-            ));
-            if (hit == null || hit.getType() != HitResult.Type.BLOCK
-                || hit.getBlockPos().equals(pos)) {
+            // The COLLIDER raycast plus the hit==pos acceptance test (shared with
+            // the off-thread stand-spot search via rayReachesTarget) already
+            // rejects any occluder between the eye and the target, breakable or
+            // not, exactly — no separate unbreakable pre-scan.
+            if (rayReachesTarget(mc.world, eyePos, point, pos, ShapeContext.of(mc.player))) {
                 return point;
             }
         }
