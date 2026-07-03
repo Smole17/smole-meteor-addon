@@ -38,6 +38,7 @@ import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.BlockView;
 import net.minecraft.world.RaycastContext;
 import ru.smole.addon.SmoleAddon;
+import ru.smole.addon.feature.superminer.BlockEval;
 import ru.smole.addon.feature.superminer.BreakAction;
 import ru.smole.addon.feature.superminer.BreakCadenceController;
 import ru.smole.addon.feature.superminer.BreakTier;
@@ -596,6 +597,12 @@ public class SuperMiner extends Module {
     private final Map<Long, Vec3d> aimPointMemo = new HashMap<>();
     private static final Vec3d AIM_MISS = new Vec3d(Double.NaN, Double.NaN, Double.NaN);
 
+    // Per-tick memo of the eye-independent per-block facts (state, hardness,
+    // break delta/ticks, accessibility) that collectAimCandidates,
+    // findBestReachableBlock, hasLocalMass and findNextTarget each recompute
+    // for the same block within one tick. Cleared at the top of onTick.
+    private final Map<Long, BlockEval> evalMemo = new HashMap<>();
+
     // Per-tick memo of the walk target: findWalkTarget is queried 2-3x per tick,
     // so compute it once and advance its 40-tick staleness age once per tick.
     private BlockPos walkTargetTick = null;
@@ -891,6 +898,7 @@ public class SuperMiner extends Module {
 
         // Per-tick memos: the world is constant within a tick.
         aimPointMemo.clear();
+        evalMemo.clear();
         walkTargetTickValid = false;
 
         // Periodic block scan (throttle the empty-area rescan off every-tick)
@@ -1029,9 +1037,9 @@ public class SuperMiner extends Module {
             Vec3d blockCenter = Vec3d.ofCenter(pos);
             if (eyePos.squaredDistanceTo(blockCenter) > gateSq) continue;
 
-            BlockState state = mc.world.getBlockState(pos);
-            if (state.isAir() || state.getHardness(mc.world, pos) < 0) continue;
-            if (!isBlockAccessible(playerPos, pos)) continue;
+            BlockEval e = evalAt(playerPos, pos);
+            if (e.state.isAir() || e.hardness < 0) continue;
+            if (!e.accessible) continue;
             if (!reachableFromEye(pos)) continue;
 
             if (++found >= LOCAL_MASS_MIN) return true;
@@ -1153,7 +1161,7 @@ public class SuperMiner extends Module {
 
         targetBlock = sweep.targetId() == SweepAimController.NO_TARGET
             ? null : BlockPos.fromLong(sweep.targetId());
-        findNextTarget();
+        if (renderNextTarget.get()) findNextTarget(); else nextTarget = null;
 
         if (tapCooldown > 0) tapCooldown--;
 
@@ -1202,21 +1210,20 @@ public class SuperMiner extends Module {
             double distSq = eyePos.squaredDistanceTo(blockCenter);
             if (distSq > rangeSq) continue;
 
-            BlockState blockState = mc.world.getBlockState(pos);
-            if (blockState.isAir()) continue;
-            if (blockState.getHardness(mc.world, pos) < 0) continue;
+            BlockEval e = evalAt(playerPos, pos);
+            if (e.state.isAir()) continue;
+            if (e.hardness < 0) continue;
 
-            float breakDelta = blockState.calcBlockBreakingDelta(mc.player, mc.world, pos);
-            if (breakDelta <= 0f) continue; // current tool cannot make progress
+            if (e.breakDelta <= 0f) continue; // current tool cannot make progress
 
-            if (!isBlockAccessible(playerPos, pos)) continue;
+            if (!e.accessible) continue;
             // The sweep aims at the exact point the visibility raycast passed,
             // so the crosshair is guaranteed to land on this block and not on
             // whatever is in front of it.
             Vec3d aimPoint = visibleAimPoint(pos);
             if (aimPoint == null) continue;
 
-            int breakTicks = BreakTiming.classify(breakDelta, mc.player.isOnGround()).breakTicks();
+            int breakTicks = e.breakTicks;
             // MightyMiner-style selection cost (non-angular part; the sweep adds
             // the angular term with coefficient 1, and priority == 1). breakTicks
             // stands in for hardness/miningSpeed. Floor blocks still go last: mine
@@ -1613,17 +1620,17 @@ public class SuperMiner extends Module {
             if (distSq > rangeSq) continue;
             if (upper == bestIsUpper && distSq >= bestDistSq) continue;
 
-            BlockState blockState = mc.world.getBlockState(pos);
-            if (blockState.isAir()) continue;
-            if (blockState.getHardness(mc.world, pos) < 0) continue;
+            BlockEval e = evalAt(playerPos, pos);
+            if (e.state.isAir()) continue;
+            if (e.hardness < 0) continue;
 
             // Mid-air a block is only worth targeting when it insta-breaks:
             // slower tools cannot finish before landing, which caused an
             // endless jump-and-swing loop against blocks visible only at the
             // jump apex.
-            if (airborne && blockState.calcBlockBreakingDelta(mc.player, mc.world, pos) < 1.0F) continue;
+            if (airborne && e.breakDelta < 1.0F) continue;
 
-            if (!isBlockAccessible(playerPos, pos)) continue;
+            if (!e.accessible) continue;
             if (!reachableFromEye(pos)) continue;
 
             best = pos;
@@ -1741,9 +1748,9 @@ public class SuperMiner extends Module {
             double distSq = eyePos.squaredDistanceTo(blockCenter);
             if (distSq > rangeSq || distSq >= bestDistSq) continue;
 
-            BlockState blockState = mc.world.getBlockState(pos);
-            if (blockState.isAir() || blockState.getHardness(mc.world, pos) < 0) continue;
-            if (!isBlockAccessible(playerPos, pos)) continue;
+            BlockEval e = evalAt(playerPos, pos);
+            if (e.state.isAir() || e.hardness < 0) continue;
+            if (!e.accessible) continue;
             if (!reachableFromEye(pos)) continue;
 
             nextTarget = pos;
@@ -2812,6 +2819,31 @@ public class SuperMiner extends Module {
     /** Player-eye reachability, memoized for the current tick. */
     private boolean reachableFromEye(BlockPos pos) {
         return visibleAimPoint(pos) != null;
+    }
+
+    /**
+     * Eye-independent per-block facts, memoized for the current tick: block
+     * state, hardness, tool break delta/ticks and accessibility. The four
+     * MINING target-selection passes (collectAimCandidates,
+     * findBestReachableBlock, hasLocalMass, findNextTarget) each recomputed
+     * these separately; the world is constant within a tick, so each block's
+     * facts are computed once here and shared. Deliberately does not include
+     * the aim point / eye reachability (see {@link #visibleAimPoint}) — those
+     * stay on their own memo since they are consulted by callers that must
+     * not be gated on breakDelta > 0 (e.g. the mine-vs-walk decision).
+     */
+    private BlockEval evalAt(BlockPos playerPos, BlockPos pos) {
+        long key = pos.asLong();
+        BlockEval e = evalMemo.get(key);
+        if (e != null) return e;
+        BlockState state = mc.world.getBlockState(pos);
+        float hardness = state.getHardness(mc.world, pos);
+        float breakDelta = state.isAir() ? 0f : state.calcBlockBreakingDelta(mc.player, mc.world, pos);
+        int breakTicks = breakDelta > 0f ? BreakTiming.classify(breakDelta, mc.player.isOnGround()).breakTicks() : 0;
+        boolean accessible = isBlockAccessible(playerPos, pos);
+        e = new BlockEval(state, hardness, breakDelta, breakTicks, accessible);
+        evalMemo.put(key, e);
+        return e;
     }
 
     private boolean isBlockReachable(Vec3d eyePos, Vec3d blockCenter) {
