@@ -49,6 +49,7 @@ import ru.smole.addon.feature.superminer.MineMode;
 import ru.smole.addon.feature.superminer.MineVsWalkPolicy;
 import ru.smole.addon.feature.superminer.Ease;
 import ru.smole.addon.feature.superminer.EaseRotation;
+import ru.smole.addon.feature.superminer.EvalInvalidation;
 import ru.smole.addon.feature.superminer.FaceScatter;
 import ru.smole.addon.feature.superminer.RotationController;
 import ru.smole.addon.feature.superminer.SweepAimController;
@@ -589,19 +590,30 @@ public class SuperMiner extends Module {
     private final Set<BlockPos> blocksToMineSet = new HashSet<>();
     private int scanTicks = 0;
 
-    // Per-tick memo of player-eye reachability / aim points: findBestReachableBlock,
+    // Cross-tick memo of player-eye reachability / aim points: findBestReachableBlock,
     // hasLocalMass, collectAimCandidates and findNextTarget all raycast the same
-    // blocks within one tick, and the world is constant within a tick, so each
-    // block's aim point is computed once. Cleared at the top of onTick. AIM_MISS
-    // marks a block proven unreachable this tick (vs. absent == not yet computed).
+    // blocks, and these results only change when the eye moves, the mined block
+    // breaks, or a periodic rescan runs — so entries persist across ticks and are
+    // invalidated selectively (see the onTick invalidation triggers below and
+    // invalidateAround). AIM_MISS marks a block proven unreachable (vs. absent ==
+    // not yet computed).
     private final Map<Long, Vec3d> aimPointMemo = new HashMap<>();
     private static final Vec3d AIM_MISS = new Vec3d(Double.NaN, Double.NaN, Double.NaN);
 
-    // Per-tick memo of the eye-independent per-block facts (state, hardness,
+    // Cross-tick memo of the eye-independent per-block facts (state, hardness,
     // break delta/ticks, accessibility) that collectAimCandidates,
     // findBestReachableBlock, hasLocalMass and findNextTarget each recompute
-    // for the same block within one tick. Cleared at the top of onTick.
+    // for the same block. Persists across ticks; invalidated selectively (held
+    // tool change, the watched block breaking, or a periodic rescan).
     private final Map<Long, BlockEval> evalMemo = new HashMap<>();
+
+    // Selective invalidation state for aimPointMemo/evalMemo (see onTick and
+    // invalidateAround): the eye position and held item as of the last cache
+    // refresh, and the block currently being watched for a completed break.
+    private Vec3d lastEvalEyePos;
+    private net.minecraft.item.Item lastHeldItem;
+    private BlockPos evalBreakWatch;
+    private static final double EVAL_EYE_EPS = 0.25;
 
     // Per-tick memo of the walk target: findWalkTarget is queried 2-3x per tick,
     // so compute it once and advance its 40-tick staleness age once per tick.
@@ -896,9 +908,29 @@ public class SuperMiner extends Module {
         if (mc.player.getAbilities().creativeMode) return;
         if (onlyPickaxe.get() && !isHoldingPickaxe()) return;
 
-        // Per-tick memos: the world is constant within a tick.
-        aimPointMemo.clear();
-        evalMemo.clear();
+        // aimPointMemo/evalMemo persist across ticks (see field comments above);
+        // invalidate them selectively rather than clearing every tick so a stable
+        // mining sweep does near-zero raycasts. Every trigger below only ever
+        // DROPS cache entries, never serves stale data as fresh, so a missed
+        // invalidation is at worst one selection tick stale and self-corrects
+        // via the next trigger or the periodic rescan in scanBlocks().
+
+        // (a) player moved enough that reachability/aim points may have shifted
+        Vec3d evalEye = mc.player.getEyePos();
+        if (EvalInvalidation.eyeMoved(lastEvalEyePos, evalEye, EVAL_EYE_EPS)) {
+            evalMemo.clear();
+            aimPointMemo.clear();
+            lastEvalEyePos = evalEye;
+        }
+        // (b) held tool changed -> break progress per tool changed
+        net.minecraft.item.Item held = mc.player.getMainHandStack().getItem();
+        if (held != lastHeldItem) { evalMemo.clear(); lastHeldItem = held; }
+        // (c) the block we were breaking is now air -> its neighbourhood's occlusion/facts changed
+        if (evalBreakWatch != null && mc.world.getBlockState(evalBreakWatch).isAir()) {
+            invalidateAround(evalBreakWatch);
+            evalBreakWatch = null;
+        }
+
         walkTargetTickValid = false;
 
         // Periodic block scan (throttle the empty-area rescan off every-tick)
@@ -941,6 +973,19 @@ public class SuperMiner extends Module {
             case MINING -> tickMining();
             case WALKING -> tickWalking();
             case RETURNING -> tickReturning(); // fallthrough safety
+        }
+
+        // Watch the current mining target so the next tick's guard (c) can
+        // detect the break and invalidate its neighbourhood. null is fine —
+        // guard (c) no-ops on a null watch.
+        evalBreakWatch = targetBlock;
+    }
+
+    /** Drops both cross-tick memos for every block in the (2r+1)^3 cube around p. */
+    private void invalidateAround(BlockPos p) {
+        for (long k : EvalInvalidation.neighborhoodKeys(p, 1)) {
+            evalMemo.remove(k);
+            aimPointMemo.remove(k);
         }
     }
 
@@ -1576,6 +1621,13 @@ public class SuperMiner extends Module {
         }));
 
         blocksToMineSet.addAll(blocksToMine);
+
+        // Staleness backstop: a periodic rescan (>= every SCAN_INTERVAL, or
+        // EMPTY_SCAN_INTERVAL ticks while idle) refreshes the cross-tick
+        // aim/eval caches so any world change not caught by the onTick
+        // eye-move/tool-change/break-watch triggers is bounded to this window.
+        evalMemo.clear();
+        aimPointMemo.clear();
     }
 
     // =========================================================================
