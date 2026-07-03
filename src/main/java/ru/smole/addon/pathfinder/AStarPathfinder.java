@@ -33,12 +33,6 @@ public class AStarPathfinder {
     private final boolean allowJump;
     private final int[][] moves;
 
-    // Per-search memo of block verdicts: the same neighbour cell is evaluated
-    // from many parent nodes, and the world does not change during one search.
-    private final BlockVerdictCache walkThroughCache = new BlockVerdictCache();
-    private final BlockVerdictCache safeToStandCache = new BlockVerdictCache();
-    private final BlockVerdictCache canFitCache = new BlockVerdictCache();
-
     private boolean calculating = false;
 
     public AStarPathfinder() {
@@ -64,17 +58,13 @@ public class AStarPathfinder {
     }
 
     public List<BlockPos> findPath(World world, BlockPos start, BlockPos goal) {
+        return findPath(worldAccess(world), start, goal);
+    }
+
+    public List<BlockPos> findPath(PathAccess access, BlockPos start, BlockPos goal) {
         calculating = true;
 
-        // World state is constant for this call; verdicts from a previous call
-        // are stale (mining changed the world) so start each search fresh.
-        walkThroughCache.clear();
-        safeToStandCache.clear();
-        canFitCache.clear();
-
-        PriorityQueue<PathNode> openSet = new PriorityQueue<>(
-                Comparator.comparingDouble(n -> n.fCost)
-        );
+        PriorityQueue<PathNode> openSet = new PriorityQueue<>(Comparator.comparingDouble(n -> n.fCost));
         Map<Long, PathNode> allNodes = new HashMap<>();
         Set<Long> closed = new HashSet<>();
 
@@ -86,62 +76,53 @@ public class AStarPathfinder {
 
         PathNode closestNode = startNode;
         double closestDistance = startNode.hCost;
-
         int iterations = 0;
 
         while (!openSet.isEmpty() && calculating && iterations < maxIterations) {
             PathNode current = openSet.poll();
-
-            // Lazy deletion: a node can sit in the queue multiple times with
-            // stale priorities; only the first (best) poll is expanded.
             if (!closed.add(BlockPos.asLong(current.x, current.y, current.z))) continue;
-
             iterations++;
 
-            if (current.hCost < closestDistance) {
-                closestNode = current;
-                closestDistance = current.hCost;
-            }
-
+            if (current.hCost < closestDistance) { closestNode = current; closestDistance = current.hCost; }
             if (current.x == goal.getX() && current.y == goal.getY() && current.z == goal.getZ()) {
                 calculating = false;
                 return reconstructPath(current);
             }
 
             for (int[] move : moves) {
-                int nx = current.x + move[0];
-                int ny = current.y + move[1];
-                int nz = current.z + move[2];
-
+                int nx = current.x + move[0], ny = current.y + move[1], nz = current.z + move[2];
                 long key = BlockPos.asLong(nx, ny, nz);
                 if (closed.contains(key)) continue;
 
-                double moveCost = calculateMoveCost(world, current.x, current.y, current.z, nx, ny, nz, move);
+                double moveCost = calculateMoveCost(access, current.x, current.y, current.z, nx, ny, nz, move);
                 if (moveCost >= INF_COST) continue;
 
                 PathNode neighbor = allNodes.get(key);
-                if (neighbor == null) {
-                    neighbor = new PathNode(nx, ny, nz, goal);
-                    allNodes.put(key, neighbor);
-                }
+                if (neighbor == null) { neighbor = new PathNode(nx, ny, nz, goal); allNodes.put(key, neighbor); }
 
                 double tentativeG = current.gCost + moveCost;
                 if (tentativeG < neighbor.gCost) {
                     neighbor.parent = current;
                     neighbor.gCost = tentativeG;
                     neighbor.fCost = tentativeG + neighbor.hCost;
-                    openSet.add(neighbor); // re-insert; stale copies skipped via `closed`
+                    openSet.add(neighbor);
                 }
             }
         }
-
         calculating = false;
-
-        if (closestNode != startNode && closestDistance < startNode.hCost) {
-            return reconstructPath(closestNode);
-        }
-
+        if (closestNode != startNode && closestDistance < startNode.hCost) return reconstructPath(closestNode);
         return null;
+    }
+
+    private static PathAccess worldAccess(World world) {
+        return new PathAccess() {
+            public boolean isChunkLoaded(int cx, int cz) { return world.isChunkLoaded(cx, cz); }
+            public boolean canWalkThrough(int x, int y, int z) { return MovementHelper.canWalkThrough(world, new BlockPos(x, y, z)); }
+            public boolean canStandOn(int x, int y, int z) { return MovementHelper.canStandOn(world, new BlockPos(x, y, z)); }
+            public boolean canFitAt(int x, int y, int z) { return MovementHelper.canFitAt(world, new BlockPos(x, y, z)); }
+            public boolean isSafeToStandAt(int x, int y, int z) { return MovementHelper.isSafeToStandAt(world, new BlockPos(x, y, z)); }
+            public int getFallDistance(int x, int y, int z) { return MovementHelper.getFallDistance(world, new BlockPos(x, y, z)); }
+        };
     }
 
     /**
@@ -218,43 +199,27 @@ public class AStarPathfinder {
      * Calculate the cost of moving from one position to another
      * Based on reference pathfinder logic with height difference handling
      */
-    private double calculateMoveCost(World world, int fromX, int fromY, int fromZ, int toX, int toY, int toZ, int[] move) {
-        BlockPos to = new BlockPos(toX, toY, toZ);
-
-        // Check if chunk is loaded
-        if (!world.isChunkLoaded(toX >> 4, toZ >> 4)) {
-            return INF_COST;
-        }
+    private double calculateMoveCost(PathAccess a, int fromX, int fromY, int fromZ,
+                                     int toX, int toY, int toZ, int[] move) {
+        if (!a.isChunkLoaded(toX >> 4, toZ >> 4)) return INF_COST;
 
         boolean isDiagonal = move[0] != 0 && move[2] != 0;
         boolean isAscending = move[1] > 0;
         boolean isDescending = move[1] < 0;
 
-        // Jump arc needs headroom above the CURRENT position only; the
-        // destination itself is validated by isSafeToStandAt (2 blocks tall).
-        if (isAscending && !walkThrough(world, new BlockPos(fromX, fromY + 2, fromZ))) {
-            return INF_COST;
-        }
+        if (isAscending && !a.canWalkThrough(fromX, fromY + 2, fromZ)) return INF_COST;
 
-        // Check if destination is valid (can stand there)
-        if (!safeToStand(world, to)) {
-            // Maybe we can fall to a safe position (only for flat cardinal moves)
+        if (!a.isSafeToStandAt(toX, toY, toZ)) {
             if (move[1] == 0 && !isDiagonal) {
-                if (!canFit(world, to)) return INF_COST;
-                int fallDist = MovementHelper.getFallDistance(world, to);
+                if (!a.canFitAt(toX, toY, toZ)) return INF_COST;
+                int fallDist = a.getFallDistance(toX, toY, toZ);
                 if (fallDist > 0 && fallDist <= maxFallHeight) {
-                    BlockPos landingPos = to.down(fallDist);
-                    if (safeToStand(world, landingPos)) {
+                    if (a.isSafeToStandAt(toX, toY - fallDist, toZ)) {
                         boolean canFall = true;
                         for (int i = 1; i < fallDist; i++) {
-                            if (!walkThrough(world, to.down(i))) {
-                                canFall = false;
-                                break;
-                            }
+                            if (!a.canWalkThrough(toX, toY - i, toZ)) { canFall = false; break; }
                         }
-                        if (canFall) {
-                            return WALK_COST + fallDist * FALL_COST;
-                        }
+                        if (canFall) return WALK_COST + fallDist * FALL_COST;
                     }
                 }
             }
@@ -262,65 +227,25 @@ public class AStarPathfinder {
         }
 
         double cost;
-
-        // Diagonal movement
         if (isDiagonal) {
-            BlockPos side1 = new BlockPos(fromX + move[0], fromY, fromZ);
-            BlockPos side2 = new BlockPos(fromX, fromY, fromZ + move[2]);
-
-            boolean canPassSide1 = canFit(world, side1);
-            boolean canPassSide2 = canFit(world, side2);
-
-            if (!canPassSide1 && !canPassSide2) {
-                return INF_COST;
-            }
+            boolean canPassSide1 = a.canFitAt(fromX + move[0], fromY, fromZ);
+            boolean canPassSide2 = a.canFitAt(fromX, fromY, fromZ + move[2]);
+            if (!canPassSide1 && !canPassSide2) return INF_COST;
             cost = DIAGONAL_COST;
-
-            if (isAscending) {
-                cost += JUMP_COST;
-            } else if (isDescending) {
-                cost += FALL_COST * Math.abs(move[1]);
-            }
-        }
-        // Ascending (jumping up 1 block)
-        else if (isAscending) {
+            if (isAscending) cost += JUMP_COST;
+            else if (isDescending) cost += FALL_COST * Math.abs(move[1]);
+        } else if (isAscending) {
             cost = JUMP_COST;
-        }
-        // Descending (drop down 1+ blocks)
-        else if (isDescending) {
+        } else if (isDescending) {
             int fallHeight = Math.abs(move[1]);
-
-            // Check that the path is clear for falling
             for (int i = 0; i < fallHeight; i++) {
-                BlockPos fallPos = new BlockPos(toX, fromY - i, toZ);
-                if (!walkThrough(world, fallPos)) {
-                    return INF_COST;
-                }
+                if (!a.canWalkThrough(toX, fromY - i, toZ)) return INF_COST;
             }
-
             cost = WALK_COST + fallHeight * FALL_COST;
-        }
-        // Normal horizontal walk
-        else {
+        } else {
             cost = WALK_COST;
         }
-
         return cost;
-    }
-
-    // Cached wrappers over the hot MovementHelper predicates. Same position is
-    // asked about by many neighbouring expansions; the verdict is stable within
-    // one search, so memoize it by packed BlockPos long.
-    private boolean walkThrough(World world, BlockPos pos) {
-        return walkThroughCache.compute(pos.asLong(), () -> MovementHelper.canWalkThrough(world, pos));
-    }
-
-    private boolean safeToStand(World world, BlockPos pos) {
-        return safeToStandCache.compute(pos.asLong(), () -> MovementHelper.isSafeToStandAt(world, pos));
-    }
-
-    private boolean canFit(World world, BlockPos pos) {
-        return canFitCache.compute(pos.asLong(), () -> MovementHelper.canFitAt(world, pos));
     }
 
     /**
