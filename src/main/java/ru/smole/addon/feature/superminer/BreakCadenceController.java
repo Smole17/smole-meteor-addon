@@ -56,9 +56,16 @@ public final class BreakCadenceController {
      * @param allowAirborneBreak caller override: break in the air now even if penalized.
      * @param blockJustBroke    the block we were breaking last tick is gone this tick.
      */
+    /** Back-compat: treat the crosshair as already on target (no arrival gate). */
     public BreakAction tick(Config cfg, long targetId, BreakTier tier,
                             boolean onGround, boolean allowAirborneBreak,
                             boolean blockJustBroke) {
+        return tick(cfg, targetId, tier, onGround, allowAirborneBreak, blockJustBroke, true);
+    }
+
+    public BreakAction tick(Config cfg, long targetId, BreakTier tier,
+                            boolean onGround, boolean allowAirborneBreak,
+                            boolean blockJustBroke, boolean crosshairOnTarget) {
         // 1. The block we were breaking just broke → start an inter-block pause.
         if (blockJustBroke) {
             engagedTargetId = NO_TARGET;
@@ -127,6 +134,16 @@ public final class BreakCadenceController {
         if (phase == Phase.TAP_SETTLE) {
             if (--counter > 0) return BreakAction.WAIT;
             phase = Phase.IDLE;
+        }
+
+        // Break-arrival gate: never start a fresh tap/hold until the crosshair
+        // has actually reached the block — the eased transition can take longer
+        // than the reaction delay. The block-broke, inter-block pause, and
+        // reaction countdowns above still run, so they overlap the travel
+        // instead of stacking after it. A HOLD already in progress (returned at
+        // step 7) is unaffected.
+        if (!crosshairOnTarget) {
+            return BreakAction.WAIT;
         }
 
         // 9. Engage decision.

@@ -127,4 +127,31 @@ class BreakCadenceControllerTest {
         assertEquals(BreakAction.WAIT, c.tick(cfg, A, BreakTier.MULTI_TICK, true, false, true));  // A breaks, pause suppressed → single wait
         assertEquals(BreakAction.HOLD, c.tick(cfg, B, BreakTier.MULTI_TICK, true, false, false)); // next block immediately
     }
+
+    @Test
+    void offTarget_neverStartsTapOrHold() {
+        BreakCadenceController c = controller();
+        BreakCadenceController.Config cfg = cfg(false, 0, 0, 0);
+        // INSTANT would normally TAP at once; off-target (crosshair still
+        // traveling) must WAIT instead of taping into air.
+        assertEquals(BreakAction.WAIT,
+            c.tick(cfg, A, BreakTier.INSTANT, true, false, false, false));
+    }
+
+    @Test
+    void onTarget_engagesAfterTraveling() {
+        BreakCadenceController c = controller();
+        BreakCadenceController.Config cfg = cfg(false, 0, 0, 0);
+        assertEquals(BreakAction.WAIT,
+            c.tick(cfg, A, BreakTier.INSTANT, true, false, false, false)); // traveling
+        assertEquals(BreakAction.TAP,
+            c.tick(cfg, A, BreakTier.INSTANT, true, false, false, true));  // arrived
+    }
+
+    @Test
+    void sixArgOverload_behavesAsOnTarget() {
+        BreakCadenceController c = controller();
+        BreakCadenceController.Config cfg = cfg(false, 0, 0, 0);
+        assertEquals(BreakAction.TAP, c.tick(cfg, A, BreakTier.INSTANT, true, false, false));
+    }
 }
