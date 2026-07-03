@@ -11,6 +11,7 @@ public class PathNode {
     public double hCost;                      // Heuristic cost to goal
     public double fCost = Double.MAX_VALUE;  // Total cost (g + h)
     public PathNode parent = null;
+    public int heapPosition = -1;
 
     public PathNode(int x, int y, int z, BlockPos goal) {
         this.x = x;
