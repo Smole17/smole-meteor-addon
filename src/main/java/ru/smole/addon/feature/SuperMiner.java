@@ -1191,13 +1191,12 @@ public class SuperMiner extends Module {
             if (aimPoint == null) continue;
 
             int breakTicks = BreakTiming.classify(breakDelta, mc.player.isOnGround()).breakTicks();
-            // Selection bias (degrees, added to the angular distance): a
-            // tiebreaker only — linear distance stays below ~range degrees so
-            // the nearest-angle serpentine sweep keeps its order; slow blocks
-            // are pushed back proportionally to their break time. Floor
-            // blocks go last even when allowed: mine everything at eye level
-            // first, then take the ground out from under yourself.
-            float costBias = (float) (Math.sqrt(distSq) + breakTicks * 0.5);
+            // MightyMiner-style selection cost (non-angular part; the sweep adds
+            // the angular term with coefficient 1, and priority == 1). breakTicks
+            // stands in for hardness/miningSpeed. Floor blocks still go last: mine
+            // everything at eye level first, then take the ground out from under
+            // yourself (our dig-down safety, absent from MightyMiner).
+            float costBias = breakTicks * MINING_COEF + (float) distSq * DISTANCE_COEF;
             if (pos.getY() < playerPos.getY()) {
                 costBias += (playerPos.getY() - pos.getY()) * 10f;
             }
