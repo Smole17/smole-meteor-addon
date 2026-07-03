@@ -27,6 +27,7 @@ import meteordevelopment.orbit.EventHandler;
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockState;
 import net.minecraft.client.option.KeyBinding;
+import net.minecraft.client.world.ClientWorld;
 import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.BlockPos;
@@ -51,8 +52,11 @@ import ru.smole.addon.feature.superminer.SweepAimController;
 import ru.smole.addon.feature.superminer.WalkTargetExclusions;
 import ru.smole.addon.mixin.IKeyBindingAccessor;
 import ru.smole.addon.pathfinder.AStarPathfinder;
+import ru.smole.addon.pathfinder.BlockStateAccessor;
+import ru.smole.addon.pathfinder.ChunkSnapshot;
 import ru.smole.addon.pathfinder.PathExecutor;
 import ru.smole.addon.pathfinder.WalkMath;
+import ru.smole.addon.pathfinder.WorldPathAccess;
 
 public class SuperMiner extends Module {
 
@@ -1930,9 +1934,11 @@ public class SuperMiner extends Module {
             }
         }
 
-        List<BlockPos> path = pathfinder.findPath(playerPos, miningPos);
+        ChunkSnapshot snap = ChunkSnapshot.capture((ClientWorld) mc.world, playerPos, pathfindChunkRadius());
+        WorldPathAccess access = new WorldPathAccess(new BlockStateAccessor(snap));
+        List<BlockPos> path = pathfinder.findPath(access, playerPos, miningPos);
         if (path != null && !path.isEmpty()) {
-            if (smoothPath.get()) path = pathfinder.smoothPath(path);
+            if (smoothPath.get()) path = pathfinder.smoothPath(access, path);
             pathExecutor.setPath(path);
             lastPathTarget = target;
             pathFailures = 0;
@@ -1941,6 +1947,15 @@ public class SuperMiner extends Module {
             pathFailures++;
             pathCooldown = 10;
         }
+    }
+
+    /**
+     * Chunk radius to snapshot around the player before pathfinding: covers the
+     * {@code range * 3} search reach used elsewhere plus slack for the
+     * stand-spot scan box, converted from blocks to chunks.
+     */
+    private int pathfindChunkRadius() {
+        return Math.max(2, (int) Math.ceil((range.get() * 3 + 16) / 16.0));
     }
 
     private void applyPathfindingMovement(PathExecutor.MovementInput input) {

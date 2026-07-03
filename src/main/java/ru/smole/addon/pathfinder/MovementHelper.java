@@ -82,6 +82,49 @@ public class MovementHelper {
     }
 
     /**
+     * {@link BlockStateAccessor}-backed mirror of {@link #canWalkThrough(World, BlockPos)},
+     * reading through the cached snapshot accessor instead of the live world.
+     */
+    public static boolean canWalkThrough(BlockStateAccessor a, int x, int y, int z) {
+        BlockState state = a.get(x, y, z);
+        Block block = state.getBlock();
+        if (state.isAir()) return true;
+        if (block == Blocks.FIRE || block == Blocks.SOUL_FIRE) return false;
+        if (block == Blocks.COBWEB) return false;
+        if (block == Blocks.END_PORTAL || block == Blocks.NETHER_PORTAL) return false;
+        if (block == Blocks.SWEET_BERRY_BUSH) return false;
+        if (block == Blocks.POWDER_SNOW) return false;
+        if (!state.getFluidState().isEmpty()) return false;
+        if (state.getCollisionShape(a.view(), new BlockPos(x, y, z)).isEmpty()) return true;
+        if (block instanceof PlantBlock) return true;
+        if (block instanceof TallPlantBlock) return true;
+        if (block instanceof DoorBlock) return state.get(DoorBlock.OPEN);
+        if (block instanceof FenceGateBlock) return state.get(FenceGateBlock.OPEN);
+        if (block instanceof TrapdoorBlock) return false;
+        if (block instanceof AbstractSignBlock) return true;
+        if (block instanceof ButtonBlock) return true;
+        if (block instanceof PressurePlateBlock) return true;
+        return false;
+    }
+
+    /**
+     * {@link BlockStateAccessor}-backed mirror of {@link #canStandOn(World, BlockPos)},
+     * reading through the cached snapshot accessor instead of the live world.
+     */
+    public static boolean canStandOn(BlockStateAccessor a, int x, int y, int z) {
+        BlockState state = a.get(x, y, z);
+        Block block = state.getBlock();
+        if (state.isAir()) return false;
+        if (!state.getFluidState().isEmpty()) return false;
+        if (state.getCollisionShape(a.view(), new BlockPos(x, y, z)).isEmpty()) return false;
+        if (block instanceof FenceBlock) return true;
+        if (block instanceof WallBlock) return true;
+        if (block instanceof SlabBlock) return true;
+        if (block instanceof StairsBlock) return true;
+        return true;
+    }
+
+    /**
      * Check if a block can be stood on (is solid)
      */
     public static boolean canStandOn(BlockPos pos) {

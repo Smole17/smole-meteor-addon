@@ -9,15 +9,12 @@ import java.util.Map;
 import java.util.PriorityQueue;
 import java.util.Set;
 
-import net.minecraft.client.MinecraftClient;
 import net.minecraft.util.math.BlockPos;
-import net.minecraft.world.World;
 
 /**
  * A* Pathfinder implementation based on reference code
  */
 public class AStarPathfinder {
-    private static final MinecraftClient mc = MinecraftClient.getInstance();
 
     // Movement costs
     private static final double WALK_COST = 1.0;
@@ -52,15 +49,6 @@ public class AStarPathfinder {
      *
      * @return List of BlockPos representing the path, or null if no path found
      */
-    public List<BlockPos> findPath(BlockPos start, BlockPos goal) {
-        if (mc.world == null) return null;
-        return findPath(mc.world, start, goal);
-    }
-
-    public List<BlockPos> findPath(World world, BlockPos start, BlockPos goal) {
-        return findPath(worldAccess(world), start, goal);
-    }
-
     public List<BlockPos> findPath(PathAccess access, BlockPos start, BlockPos goal) {
         calculating = true;
 
@@ -112,17 +100,6 @@ public class AStarPathfinder {
         calculating = false;
         if (closestNode != startNode && closestDistance < startNode.hCost) return reconstructPath(closestNode);
         return null;
-    }
-
-    private static PathAccess worldAccess(World world) {
-        return new PathAccess() {
-            public boolean isChunkLoaded(int cx, int cz) { return world.isChunkLoaded(cx, cz); }
-            public boolean canWalkThrough(int x, int y, int z) { return MovementHelper.canWalkThrough(world, new BlockPos(x, y, z)); }
-            public boolean canStandOn(int x, int y, int z) { return MovementHelper.canStandOn(world, new BlockPos(x, y, z)); }
-            public boolean canFitAt(int x, int y, int z) { return MovementHelper.canFitAt(world, new BlockPos(x, y, z)); }
-            public boolean isSafeToStandAt(int x, int y, int z) { return MovementHelper.isSafeToStandAt(world, new BlockPos(x, y, z)); }
-            public int getFallDistance(int x, int y, int z) { return MovementHelper.getFallDistance(world, new BlockPos(x, y, z)); }
-        };
     }
 
     /**
@@ -268,7 +245,7 @@ public class AStarPathfinder {
      * merged: collapsing step-ups produced 2-block rises the executor cannot
      * climb.
      */
-    public List<BlockPos> smoothPath(List<BlockPos> path) {
+    public List<BlockPos> smoothPath(PathAccess access, List<BlockPos> path) {
         if (path == null || path.size() <= 2) return path;
 
         List<BlockPos> smoothed = new ArrayList<>();
@@ -279,7 +256,7 @@ public class AStarPathfinder {
             int furthest = current + 1;
 
             for (int i = path.size() - 1; i > current + 1; i--) {
-                if (isSameYRun(path, current, i) && hasLineOfSight(path.get(current), path.get(i))) {
+                if (isSameYRun(path, current, i) && hasLineOfSight(access, path.get(current), path.get(i))) {
                     furthest = i;
                     break;
                 }
@@ -303,9 +280,7 @@ public class AStarPathfinder {
     /**
      * Check if there's a clear line of sight between two positions
      */
-    private boolean hasLineOfSight(BlockPos from, BlockPos to) {
-        if (mc.world == null) return false;
-
+    private boolean hasLineOfSight(PathAccess access, BlockPos from, BlockPos to) {
         // Simple Bresenham-like check
         int dx = to.getX() - from.getX();
         int dy = to.getY() - from.getY();
@@ -323,8 +298,7 @@ public class AStarPathfinder {
             int y = from.getY() + (int) Math.round(stepY * i);
             int z = from.getZ() + (int) Math.round(stepZ * i);
 
-            BlockPos pos = new BlockPos(x, y, z);
-            if (!MovementHelper.isSafeToStandAt(mc.world, pos)) {
+            if (!access.isSafeToStandAt(x, y, z)) {
                 return false;
             }
         }
