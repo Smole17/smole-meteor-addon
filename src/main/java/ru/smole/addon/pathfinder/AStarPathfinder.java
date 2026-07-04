@@ -233,14 +233,14 @@ public class AStarPathfinder {
      * Reconstruct path from goal node back to start
      */
     private List<BlockPos> reconstructPath(PathNode endNode) {
+        // Walk parents (goal -> start) appending to the tail, then reverse once.
+        // add(0, ...) shifted the whole ArrayList on every node (O(n^2) for a
+        // long route); append + single reverse is O(n) with the same ordering.
         List<BlockPos> path = new ArrayList<>();
-        PathNode current = endNode;
-
-        while (current != null) {
-            path.add(0, current.getBlockPos());
-            current = current.parent;
+        for (PathNode current = endNode; current != null; current = current.parent) {
+            path.add(current.getBlockPos());
         }
-
+        java.util.Collections.reverse(path);
         return path;
     }
 

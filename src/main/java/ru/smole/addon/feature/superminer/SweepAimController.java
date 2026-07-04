@@ -94,6 +94,25 @@ public final class SweepAimController {
      */
     public TargetDecision tick(float curYaw, float curPitch, List<Candidate> candidates,
                                boolean accrueStuck) {
+        return tick(curYaw, curPitch, curYaw, curPitch, candidates, accrueStuck);
+    }
+
+    /**
+     * As {@link #tick(float, float, List, boolean)}, but the SELECTION reference
+     * ({@code selYaw}/{@code selPitch}) is decoupled from the actual head
+     * ({@code lookYaw}/{@code lookPitch}). selectBest scores candidates against the
+     * selection reference; on-target/dwell/travel/resting all use the live look.
+     *
+     * <p>The caller uses this to keep selecting against the heading it is committed
+     * to mining even when a brief WALKING turn has physically dragged the head
+     * elsewhere (toward a walk target that may sit behind the mining face). Without
+     * it, a walk-turned head as the selection reference lets a block <em>behind</em>
+     * the player win the next selection and the crosshair snaps to it — the "digs a
+     * block behind, then turns back" oscillation. When {@code selYaw == lookYaw} and
+     * {@code selPitch == lookPitch} this is identical to the shorter overloads.
+     */
+    public TargetDecision tick(float selYaw, float selPitch, float lookYaw, float lookPitch,
+                               List<Candidate> candidates, boolean accrueStuck) {
         tickExclusions();
         pruneStaleExclusions(candidates);
 
@@ -103,8 +122,10 @@ public final class SweepAimController {
         // Anti-stuck: dwell (rest) budget scales with break time and counts only
         // while resting on the target; the travel cap abandons targets never
         // landed on. Suppressed while breaking is paused (accrueStuck == false).
+        // Measured against the LIVE look — whether the crosshair actually rests on
+        // the block, not against the (possibly stale) selection reference.
         if (accrueStuck && target != null) {
-            boolean onTarget = angularDistance(curYaw, curPitch, target.yaw(), target.pitch()) <= DEAD_ZONE_DEG;
+            boolean onTarget = angularDistance(lookYaw, lookPitch, target.yaw(), target.pitch()) <= DEAD_ZONE_DEG;
             if (onTarget ? ++dwellTicks > targetBudget(target) : ++travelTicks > TRAVEL_CAP_TICKS) {
                 excluded.put(targetId, exclusionTtl);
                 target = null;
@@ -112,7 +133,7 @@ public final class SweepAimController {
         }
 
         if (target == null) {
-            target = selectBest(curYaw, curPitch, candidates);
+            target = selectBest(selYaw, selPitch, candidates);
             targetId = target == null ? NO_TARGET : target.id();
             dwellTicks = 0;
             travelTicks = 0;
@@ -121,10 +142,10 @@ public final class SweepAimController {
         }
 
         if (target == null) {
-            return new TargetDecision(NO_TARGET, curYaw, curPitch, false, false);
+            return new TargetDecision(NO_TARGET, lookYaw, lookPitch, false, false);
         }
 
-        boolean onTarget = angularDistance(curYaw, curPitch, target.yaw(), target.pitch()) <= DEAD_ZONE_DEG;
+        boolean onTarget = angularDistance(lookYaw, lookPitch, target.yaw(), target.pitch()) <= DEAD_ZONE_DEG;
         if (onTarget) {
             resting = true;
         } else if (resting) {

@@ -7,6 +7,7 @@ import net.minecraft.item.Items;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import ru.smole.addon.feature.*;
+import ru.smole.addon.pathfinder.PathfinderWarmup;
 
 public class SmoleAddon extends MeteorAddon {
 
@@ -35,6 +36,10 @@ public class SmoleAddon extends MeteorAddon {
         Modules.get().add(new PetRNGFishing());
         Modules.get().add(new MinecrementAutoAbility());
         Modules.get().add(new OffhandRefill());
+
+        // Pre-JIT the SuperMiner A* stack off-thread so its first activation is
+        // not paying cold class-load + interpreter cost (the toggle-to-fix cost).
+        PathfinderWarmup.warmUpAsync();
     }
 
     @Override

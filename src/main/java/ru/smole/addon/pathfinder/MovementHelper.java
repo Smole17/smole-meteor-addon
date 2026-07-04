@@ -26,6 +26,15 @@ import net.minecraft.world.World;
 public class MovementHelper {
     private static final MinecraftClient mc = MinecraftClient.getInstance();
 
+    // Reused per calling thread for getCollisionShape in the accessor-backed
+    // (worker) methods below: every solid cell examined during a search would
+    // otherwise allocate a fresh immutable BlockPos just to satisfy the shape
+    // signature. Thread-local because the main thread also calls these statics.
+    // Vanilla getCollisionShape reads the position immediately and never retains
+    // it, so reusing a mutable is safe.
+    private static final ThreadLocal<BlockPos.Mutable> SHAPE_POS =
+        ThreadLocal.withInitial(BlockPos.Mutable::new);
+
     /**
      * Check if a block can be walked through (is passable)
      */
@@ -95,7 +104,7 @@ public class MovementHelper {
         if (block == Blocks.SWEET_BERRY_BUSH) return false;
         if (block == Blocks.POWDER_SNOW) return false;
         if (!state.getFluidState().isEmpty()) return false;
-        if (state.getCollisionShape(a.view(), new BlockPos(x, y, z)).isEmpty()) return true;
+        if (state.getCollisionShape(a.view(), SHAPE_POS.get().set(x, y, z)).isEmpty()) return true;
         if (block instanceof PlantBlock) return true;
         if (block instanceof TallPlantBlock) return true;
         if (block instanceof DoorBlock) return state.get(DoorBlock.OPEN);
@@ -116,7 +125,7 @@ public class MovementHelper {
         Block block = state.getBlock();
         if (state.isAir()) return false;
         if (!state.getFluidState().isEmpty()) return false;
-        if (state.getCollisionShape(a.view(), new BlockPos(x, y, z)).isEmpty()) return false;
+        if (state.getCollisionShape(a.view(), SHAPE_POS.get().set(x, y, z)).isEmpty()) return false;
         if (block instanceof FenceBlock) return true;
         if (block instanceof WallBlock) return true;
         if (block instanceof SlabBlock) return true;

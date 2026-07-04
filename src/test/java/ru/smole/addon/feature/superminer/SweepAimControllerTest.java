@@ -259,4 +259,49 @@ class SweepAimControllerTest {
         c.tick(1f, 0f, one, true); // dwell exceeds budget -> excluded
         assertEquals(SweepAimController.NO_TARGET, c.targetId());
     }
+
+    @Test
+    void selection_uses_the_committed_reference_not_the_live_look() {
+        // A brief WALKING turn dragged the head 180 deg (look=180) toward a walk
+        // target behind the mining face, but the committed mining heading is still
+        // forward (selRef=0). Selection must stay on the forward block, not snap to
+        // the one behind — the fix for "digs a block behind, then turns back".
+        SweepAimController c = controller();
+        List<Candidate> candidates = List.of(
+            new Candidate(1L, 0f, 0f),    // in front of the committed heading
+            new Candidate(2L, 180f, 0f)   // directly behind (where the head points)
+        );
+        TargetDecision d = c.tick(0f, 0f, 180f, 0f, candidates, true);
+        assertEquals(1L, d.targetId(), "committed forward reference keeps selection forward");
+    }
+
+    @Test
+    void behind_block_wins_when_the_live_look_is_the_reference() {
+        // Characterizes the pre-fix behaviour the decoupling avoids: when the
+        // selection reference IS the walk-turned head (selRef==look==180), the
+        // block behind wins and the head snaps to it.
+        SweepAimController c = controller();
+        List<Candidate> candidates = List.of(
+            new Candidate(1L, 0f, 0f),
+            new Candidate(2L, 180f, 0f)
+        );
+        TargetDecision d = c.tick(180f, 0f, 180f, 0f, candidates, true);
+        assertEquals(2L, d.targetId());
+    }
+
+    @Test
+    void on_target_tracks_the_live_look_not_the_selection_reference() {
+        // Target is forward (yaw 0). The committed reference is on it (selRef=0) but
+        // the actual head is 180 deg away: the crosshair is NOT on the target, so
+        // onTarget must reflect the live look, not the selection reference.
+        SweepAimController c = controller();
+        List<Candidate> one = List.of(new Candidate(7L, 0f, 0f));
+        TargetDecision off = c.tick(0f, 0f, 180f, 0f, one, true);
+        assertEquals(7L, off.targetId());
+        assertFalse(off.onTarget(), "onTarget follows the live look, not the selection reference");
+        // Head now resting on the target -> onTarget regardless of the reference.
+        SweepAimController c2 = controller();
+        TargetDecision on = c2.tick(180f, 0f, 0f, 0f, one, true);
+        assertTrue(on.onTarget());
+    }
 }

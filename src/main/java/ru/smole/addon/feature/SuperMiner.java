@@ -38,6 +38,7 @@ import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.BlockView;
 import net.minecraft.world.RaycastContext;
 import ru.smole.addon.SmoleAddon;
+import ru.smole.addon.feature.superminer.AimReferencePolicy;
 import ru.smole.addon.feature.superminer.BlockEval;
 import ru.smole.addon.feature.superminer.BreakAction;
 import ru.smole.addon.feature.superminer.BreakCadenceController;
@@ -53,6 +54,7 @@ import ru.smole.addon.feature.superminer.EvalInvalidation;
 import ru.smole.addon.feature.superminer.FaceScatter;
 import ru.smole.addon.feature.superminer.RotationController;
 import ru.smole.addon.feature.superminer.SweepAimController;
+import ru.smole.addon.feature.superminer.WalkStarvationPolicy;
 import ru.smole.addon.feature.superminer.WalkTargetExclusions;
 import ru.smole.addon.mixin.IKeyBindingAccessor;
 import ru.smole.addon.pathfinder.AStarPathfinder;
@@ -91,14 +93,13 @@ public class SuperMiner extends Module {
     private static final int MAX_PATH_FAILURES = 3;
     private static final int LAYER_STUCK_THRESHOLD = 60;
     private static final int WALK_EXCLUSION_TTL = 600; // 30s: retry failed walk targets later
+    private static final int WALK_EXCLUSION_CLEAR_COOLDOWN = 100; // 5s: rate-limit the starvation safety-clear
     private static final int WALK_TARGET_CACHE_TICKS = 40; // 2s: cluster scoring is O(n * 125)
     private static final int LOCAL_MASS_MIN = 4; // reachable at-or-above blocks that justify sweeping in place
-    // Trek gate: a denser mass whose centre is beyond this eye distance is too
-    // far to abandon reachable work for — mine what's in front first. Must stay
-    // above range + mass depth (~7.5) so a mass being approached is not nibbled
-    // from the edge of reach. See MineVsWalkPolicy.
-    private static final double TREK_GATE_MIN = 8.0;
-    private static final double TREK_GATE_RANGE_MULT = 1.8;
+    // Past this squared horizontal displacement a WALKING excursion was a real
+    // reposition, so the committed mining heading is stale and target selection
+    // re-syncs to the live head. (1.5 blocks)^2. See AimReferencePolicy.
+    private static final double AIM_REF_REPOSITION_DISTSQ = 2.25;
     // When the area is exhausted, rescan the range*3 cube at most this often
     // instead of every tick.
     private static final int EMPTY_SCAN_INTERVAL = 5;
@@ -658,6 +659,14 @@ public class SuperMiner extends Module {
     // Last sweep target seen in tickMining; a change means a genuine block->block
     // switch, which is when the head-turn ramp fires.
     private long prevSweepTargetId = SweepAimController.NO_TARGET;
+    // Committed mining heading: the reference the sweep SELECTS against, frozen
+    // across brief WALKING excursions so a reposition turn does not yank the aim
+    // to a block behind the player (the "digs a block behind, then turns back"
+    // oscillation). Re-synced to the live head once the player has genuinely
+    // repositioned past AIM_REF_REPOSITION_DISTSQ (see AimReferencePolicy).
+    private float aimRefYaw, aimRefPitch;
+    private boolean aimRefValid = false;
+    private double aimRefX, aimRefZ;
     private float clampMaxPitch = 90f;       // per-target endpoint pitch clamp (dig-down exempt)
     private static final float WALK_TURN_MULTIPLIER = 1.5f;  // face the path a bit faster than mining
     private static final float MINE_TURN_MULTIPLIER = 2.0f;  // sweep between blocks faster than a plain walk turn
@@ -687,7 +696,14 @@ public class SuperMiner extends Module {
     private PathfindingService pathService;
     private int pathFailures = 0;
     private int pathCooldown = 0;
-    private BlockPos lastPathTarget = null;
+    // The walk target the most recently SUBMITTED off-thread search was issued
+    // for (in flight or done), set in calculatePath. The per-tick recompute/
+    // cancel decision keys on this, NOT on the last *successful* target: keying
+    // on success re-issued and cancelled the in-flight search every tick until
+    // it succeeded, so any search longer than one tick (cold-JVM first
+    // activation, or a long route) never survived to feed the executor. See
+    // PathReuse#targetChanged.
+    private BlockPos lastRequestedTarget = null;
     // Set by onTick's break-detection guard (c) when a broken block sits within
     // 1 block of a remaining path waypoint; consumed (and cleared) by the next
     // handlePathfinding recompute decision so a wall opening near the route
@@ -701,6 +717,7 @@ public class SuperMiner extends Module {
 
     // Walk-target exclusions + cached stand spot for the current walk target
     private WalkTargetExclusions walkExclusions = new WalkTargetExclusions(WALK_EXCLUSION_TTL);
+    private int walkExclusionClearCooldown = 0;
     private BlockPos standSpotTarget = null;
     private BlockPos standSpotCache = null;
     private BlockPos walkTargetCached = null;
@@ -772,7 +789,7 @@ public class SuperMiner extends Module {
         pathService = new PathfindingService();
         pathFailures = 0;
         pathCooldown = 0;
-        lastPathTarget = null;
+        lastRequestedTarget = null;
         initialBlocksInRange = 0;
 
         sweep = new SweepAimController(SWEEP_FAILSAFE_TICKS, 100, new Random());
@@ -781,8 +798,10 @@ public class SuperMiner extends Module {
         driveRotation = false;
         emptyCandidateTicks = 0;
         prevSweepTargetId = SweepAimController.NO_TARGET;
+        aimRefValid = false;
 
         walkExclusions = new WalkTargetExclusions(WALK_EXCLUSION_TTL);
+        walkExclusionClearCooldown = 0;
         standSpotTarget = null;
         standSpotCache = null;
         walkTargetCached = null;
@@ -874,6 +893,10 @@ public class SuperMiner extends Module {
                     pathService.bumpGeneration();
                     pathService.requestStop();
                 }
+                // The cancelled search is abandoned; forget the target it was for
+                // so re-entering WALKING issues a fresh one rather than treating
+                // the stale request as still in flight.
+                lastRequestedTarget = null;
                 releaseAllKeys();
                 pathCooldown = 0;
                 if (s == MinerState.RETURNING) returnTarget = null;
@@ -981,6 +1004,7 @@ public class SuperMiner extends Module {
         }
 
         walkExclusions.tick();
+        if (walkExclusionClearCooldown > 0) walkExclusionClearCooldown--;
 
         // Handle layer progression
         if (useArea.get() && layerMining.get()) {
@@ -1132,26 +1156,24 @@ public class SuperMiner extends Module {
         return false;
     }
 
-    /** Squared trek-gate distance: a denser mass beyond it is too far to
-     *  abandon reachable work for. Scales with range, floored at 8 blocks. */
-    private double trekGateSq() {
-        double gate = Math.max(TREK_GATE_MIN, range.get() * TREK_GATE_RANGE_MULT);
-        return gate * gate;
-    }
-
     /**
      * Whether to MINE the reachable block now instead of WALKING to the denser
      * walk-target mass. Applied identically at the IDLE and WALKING decision
-     * points. See {@link MineVsWalkPolicy}.
+     * points. Nearest-first: an at-or-above reachable block always mines here.
+     * See {@link MineVsWalkPolicy}.
      */
     private boolean mineBeatsWalk(BlockPos reachable, BlockPos walkTarget) {
         if (reachable == null || mc.player == null) return false;
         if (walkTarget == null) return true;
+        boolean upper = reachable.getY() >= mc.player.getBlockPos().getY();
+        // Nearest-first: a block reachable at or above the feet is always mined
+        // before trekking, so skip the pricey isNearMass/hasLocalMass passes.
+        if (upper) return true;
+        // Floor-only: defer to the near/local mass (dig-down) decision so a lone
+        // floor block does not bore a shaft straight down.
         boolean near = isNearMass(walkTarget);
         boolean local = !near && hasLocalMass(walkTarget); // hasLocalMass is the pricey pass
-        boolean upper = reachable.getY() >= mc.player.getBlockPos().getY();
-        double distSq = mc.player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(walkTarget));
-        return MineVsWalkPolicy.mineInPlace(true, upper, true, near, local, distSq, trekGateSq());
+        return MineVsWalkPolicy.mineInPlace(true, false, true, near, local);
     }
 
     // =========================================================================
@@ -1195,7 +1217,19 @@ public class SuperMiner extends Module {
         float maxP = maxPitch.get().floatValue();
 
         if (rotate.get()) {
-            SweepAimController.TargetDecision d = sweep.tick(serverYaw, serverPitch, candidates, !breakPaused);
+            // Select against the committed mining heading, not the live head: a
+            // brief WALKING turn can have dragged the head toward a walk target
+            // behind the mining face, and selecting from there picks a block
+            // behind the player (the "digs a block behind, then turns back"
+            // oscillation). Keep the committed heading until the player has
+            // genuinely repositioned, then adopt the live head. The live head
+            // (serverYaw/serverPitch) still drives on-target/dwell and the ease.
+            boolean useCommittedRef = aimRefValid && !AimReferencePolicy.repositioned(
+                aimRefX, aimRefZ, mc.player.getX(), mc.player.getZ(), AIM_REF_REPOSITION_DISTSQ);
+            float selYaw = useCommittedRef ? aimRefYaw : serverYaw;
+            float selPitch = useCommittedRef ? aimRefPitch : serverPitch;
+            SweepAimController.TargetDecision d =
+                sweep.tick(selYaw, selPitch, serverYaw, serverPitch, candidates, !breakPaused);
 
             // Endpoint pitch clamp follows the target's needed pitch when it
             // legitimately exceeds max-pitch (own-column straight-down digs,
@@ -1218,8 +1252,53 @@ public class SuperMiner extends Module {
             }
             prevSweepTargetId = sweepTid;
 
+            // Commit to this target's heading as the selection reference for the
+            // following ticks. It stays frozen while WALKING (tickMining is not
+            // called there), anchored at the mining spot, so a walk turn cannot
+            // yank the next selection behind — until AimReferencePolicy sees a
+            // real reposition and the branch above falls back to the live head.
+            if (sweepTid != SweepAimController.NO_TARGET) {
+                aimRefYaw = rotTargetYaw;
+                aimRefPitch = rotTargetPitch;
+                aimRefX = mc.player.getX();
+                aimRefZ = mc.player.getZ();
+                aimRefValid = true;
+            }
+
             driveRotation = true;
-            crosshairOnTarget = d.onTarget();
+            // Gate the break on the block actually under the crosshair, not on the
+            // sweep's angular distance to the deterministic aim-point centre. The
+            // head eases to a randomized face-scatter point (scheduleTransition),
+            // which can sit farther than the sweep dead-zone from that centre, so
+            // d.onTarget() can read false while the crosshair visibly rests on the
+            // target block — stalling the break. getCrosshairBlock() is the ground
+            // truth for which block the next click hits.
+            BlockPos crosshairBlock = getCrosshairBlock();
+            crosshairOnTarget = crosshairBlock != null
+                && sweepTid != SweepAimController.NO_TARGET
+                && crosshairBlock.asLong() == sweepTid;
+
+            // Stall rescue: the head is driven by the SCATTERED ease
+            // (scheduleTransition), which fires only on a target CHANGE. For a
+            // stable target the ease comes to rest on a scatter/edge point whose
+            // float-degree-quantized angle makes getCrosshairBlock() graze into
+            // air — so the crosshair never lands, the break gate never opens, and
+            // with no re-aim the head holds LMB on air indefinitely (the observed
+            // mine=40/brk=0/xAir=40 dead stalls). When the ease has SETTLED but
+            // the crosshair is not on the target, re-aim straight (no scatter, no
+            // bow) at the sweep's own validated aim — rotTargetYaw/Pitch is the
+            // yaw/pitch of visibleAimPoint, the reliable central strike point the
+            // candidate was accepted on — so the crosshair lands and mining
+            // resumes. Only fires when settled+off-target, so the humanized
+            // block-to-block ease is untouched.
+            if (!crosshairOnTarget && sweepTid != SweepAimController.NO_TARGET
+                    && miningRot != null && !miningRot.active()) {
+                miningRot.clear();
+                miningRot.queue(EaseRotation.buildHop(serverYaw, serverPitch,
+                    rotTargetYaw, rotTargetPitch,
+                    Math.max(1L, transitionTime.get() / 3L), maxTurnSpeed.get(), 0f));
+                miningRot.start(serverYaw, serverPitch, nowMs());
+            }
         } else {
             // No mining rotation: track the vanilla crosshair, still keep a
             // target for the attack-key logic and render.
@@ -1580,10 +1659,8 @@ public class SuperMiner extends Module {
         Vec3d eyePos = mc.player.getEyePos();
         BlockPos playerPos = mc.player.getBlockPos();
 
-        boolean includeAllInArea = useArea.get();
         double extendedRange = range.get() * 3;
         double extendedRangeSq = extendedRange * extendedRange;
-        double rangeSq = range.get() * range.get();
 
         int minX, minY, minZ, maxX, maxY, maxZ;
 
@@ -1615,32 +1692,41 @@ public class SuperMiner extends Module {
             }
         }
 
+        // Hoisted out of the ~24k-cell loop (settings don't change mid-scan);
+        // the area-mode distance branch was dead (`useArea && !useArea`), so the
+        // per-cell distance is only needed — and only computed — in radius mode.
+        boolean area = useArea.get();
+        ListMode mode = listMode.get();
+        var wl = whitelist.get();
+        var bl = blacklist.get();
+        final double eyeX = eyePos.x, eyeY = eyePos.y, eyeZ = eyePos.z;
+        BlockPos.Mutable probe = new BlockPos.Mutable();
+
         for (int x = minX; x <= maxX; x++) {
             for (int y = layerMinY; y <= layerMaxY; y++) {
                 for (int z = minZ; z <= maxZ; z++) {
-                    BlockPos pos = new BlockPos(x, y, z);
-                    Vec3d blockCenter = Vec3d.ofCenter(pos);
-                    double distSq = eyePos.squaredDistanceTo(blockCenter);
+                    if (!area) {
+                        double cx = x + 0.5 - eyeX, cy = y + 0.5 - eyeY, cz = z + 0.5 - eyeZ;
+                        if (cx * cx + cy * cy + cz * cz > extendedRangeSq) continue;
+                    }
 
-                    if (!useArea.get() && distSq > extendedRangeSq) continue;
-                    if (useArea.get() && !includeAllInArea && distSq > rangeSq) continue;
-
-                    BlockState blockState = mc.world.getBlockState(pos);
+                    probe.set(x, y, z);
+                    BlockState blockState = mc.world.getBlockState(probe);
                     if (blockState.isAir()) continue;
-                    if (blockState.getHardness(mc.world, pos) < 0) continue;
+                    if (blockState.getHardness(mc.world, probe) < 0) continue;
 
                     Block block = blockState.getBlock();
-                    if (listMode.get() == ListMode.Whitelist && !whitelist.get().contains(block)) continue;
-                    if (listMode.get() == ListMode.Blacklist && blacklist.get().contains(block)) continue;
+                    if (mode == ListMode.Whitelist && !wl.contains(block)) continue;
+                    if (mode == ListMode.Blacklist && bl.contains(block)) continue;
 
-                    blocksToMine.add(pos);
+                    blocksToMine.add(probe.toImmutable());
                 }
             }
         }
 
         // Sort by distance, penalize blocks above player when jump is disabled.
         // Key is computed inline (no Vec3d.ofCenter allocation per comparison).
-        final double eyeX = eyePos.x, eyeY = eyePos.y, eyeZ = eyePos.z;
+        // eyeX/eyeY/eyeZ hoisted above the scan loop are reused here.
         final boolean penalizeUp = !allowJump.get();
         final int refY = playerPos.getY();
         blocksToMine.sort(Comparator.comparingDouble(pos -> {
@@ -1755,6 +1841,33 @@ public class SuperMiner extends Module {
         walkTargetCacheAge = 0;
         walkTargetCached = null;
 
+        BlockPos best = scanWalkTarget();
+
+        // Safety valve: a session-long build-up of walk-target exclusions can
+        // bury every workable mass so the scan finds nothing and the miner idles
+        // until 30s TTLs expire — the "toggle it off/on to reposition again" bug
+        // in the default (non-layer) config, where nothing else clears the set.
+        // When starved, wipe the exclusions once (rate-limited) and re-scan: the
+        // automatic equivalent of a manual toggle.
+        if (WalkStarvationPolicy.shouldClearExclusions(
+                best == null, walkExclusions.size(), walkExclusionClearCooldown)) {
+            walkExclusions.clear();
+            walkExclusionClearCooldown = WALK_EXCLUSION_CLEAR_COOLDOWN;
+            best = scanWalkTarget();
+        }
+
+        walkTargetCached = best;
+        return best;
+    }
+
+    /**
+     * Score every non-excluded, surface-exposed block by cluster density (minus
+     * distance and top-down penalties) and return the best walk target, or null
+     * if none qualifies. Extracted from {@link #computeWalkTarget()} so the
+     * exclusion safety valve can re-run it after a clear. Caller guarantees
+     * {@code mc.player != null} and a non-empty {@code blocksToMine}.
+     */
+    private BlockPos scanWalkTarget() {
         Vec3d eyePos = mc.player.getEyePos();
         BlockPos playerPos = mc.player.getBlockPos();
         BlockPos best = null;
@@ -1806,7 +1919,6 @@ public class SuperMiner extends Module {
         if (!allowJump.get() && bestNoJump != null && bestNoJumpScore >= bestScore - 4.0) {
             best = bestNoJump;
         }
-        walkTargetCached = best;
         return best;
     }
 
@@ -2001,6 +2113,11 @@ public class SuperMiner extends Module {
             if (pathExecutor != null && pathExecutor.isActive()) {
                 PathExecutor.MovementInput input = pathExecutor.tick();
                 applyPathfindingMovement(input);
+            } else {
+                // No path is executing during the cooldown (post-failure/stuck or
+                // waiting on the next search) — creep straight toward the target
+                // instead of standing frozen, so the approach never dead-times.
+                moveToward(target);
             }
             return;
         }
@@ -2026,7 +2143,7 @@ public class SuperMiner extends Module {
 
         // Recompute only on a real trigger (target changed, obstacle broke near the
         // path, stuck, or no active path); otherwise reuse the path already in flight.
-        boolean targetChanged = lastPathTarget == null || !lastPathTarget.equals(target);
+        boolean targetChanged = PathReuse.targetChanged(lastRequestedTarget, target);
         boolean noActivePath = pathExecutor == null || !pathExecutor.isActive();
         boolean brokeNearPath = consumeBrokeNearPathFlag();
 
@@ -2049,6 +2166,14 @@ public class SuperMiner extends Module {
         if (pathExecutor != null && pathExecutor.isActive()) {
             PathExecutor.MovementInput input = pathExecutor.tick();
             applyPathfindingMovement(input);
+        } else {
+            // The async search just submitted above has not fed the executor yet
+            // (initial start after IDLE, right after a path completed, or after a
+            // stuck-stop): rather than stand frozen for the worker round-trip plus
+            // an mc.execute hop, creep straight toward the target this tick. The
+            // executor overrides this within a few ticks once applyPathResult sets
+            // the path. Same degraded-mode call as the max-path-failures fallback.
+            moveToward(target);
         }
     }
 
@@ -2093,8 +2218,10 @@ public class SuperMiner extends Module {
             pathExecutor.stop();
             pathExecutor.releaseAllKeys();
         }
-        // Don't let a later genuine recompute be suppressed as "same target".
-        lastPathTarget = null;
+        // Don't let a later genuine recompute be suppressed as "same target":
+        // clear the last requested target so the next non-trivial tick issues a
+        // fresh search for this block.
+        lastRequestedTarget = null;
         moveToward(spot);
         return true;
     }
@@ -2152,6 +2279,11 @@ public class SuperMiner extends Module {
         final BlockPos fTarget = target, fPlayer = playerPos;
         final Vec3d fEye = eyePos;
 
+        // Record the target this search is FOR: until it changes, the per-tick
+        // recompute decision (PathReuse#targetChanged) must not cancel/re-issue
+        // this in-flight search, so a multi-tick search can run to completion.
+        lastRequestedTarget = target;
+
         pathService.submit(() -> {
             try {
                 BlockStateAccessor a = new BlockStateAccessor(snap);
@@ -2182,9 +2314,13 @@ public class SuperMiner extends Module {
         if (pathExecutor == null) return;
 
         if (spot == null) {
-            // Nowhere to stand that this block is minable from - drop it as a walk
-            // target instead of failing the same path forever.
-            excludeWalkColumn(target);
+            // Nowhere to stand that this block is minable from - drop the whole
+            // scored cluster, not just this column: a column-only exclusion lets
+            // findWalkTarget immediately re-nominate an adjacent block of the same
+            // unworkable mass, submit another doomed search, and fixate here for a
+            // string of pathCooldown idles. Excluding the neighbourhood the scan
+            // scores on moves selection to a different mass (matches giveUpWalk).
+            excludeWalkCluster(target);
             pathCooldown = 10;
             return;
         }
@@ -2193,7 +2329,6 @@ public class SuperMiner extends Module {
             standSpotTarget = target;
             standSpotCache = spot;
             pathExecutor.setPath(path);
-            lastPathTarget = target;
             pathFailures = 0;
             pathCooldown = 3;
         } else {
@@ -2262,8 +2397,27 @@ public class SuperMiner extends Module {
     // Mining Actions
     // =========================================================================
 
+    /** Whether the block under the crosshair right now is one we're allowed to
+     *  mine (present in the scanned, filtered mine set). The break key is gated
+     *  on this so a Whitelist user never breaks a non-listed block that the
+     *  humanized head grazes between targets. */
+    private boolean crosshairOnWantedBlock() {
+        BlockPos cb = getCrosshairBlock();
+        return cb != null && blocksToMineSet.contains(cb);
+    }
+
     private void mineBlockHold(boolean shouldHold) {
         if (mc.player == null || mc.world == null) return;
+
+        // Never break a block that isn't in the mine list. Vanilla breaks
+        // whatever the crosshair rests on, and the humanized head can graze a
+        // non-whitelisted neighbour mid-sweep — so in Whitelist mode it could
+        // break the wrong block. Gate the actual key on the crosshair block being
+        // one we want. Releasing here only happens while the crosshair is OFF a
+        // wanted block, so it never resets vanilla progress on a real target.
+        if (shouldHold && !crosshairOnWantedBlock()) {
+            shouldHold = false;
+        }
 
         if (shouldHold) {
             // Handle hold reset
@@ -2373,6 +2527,9 @@ public class SuperMiner extends Module {
     private void tapOnce(BlockPos pos) {
         if (pos == null || mc.player == null || mc.world == null) return;
         if (tapCooldown > 0) return;
+        // A tap registers a click on whatever the crosshair hits — only allow it
+        // when that block is one we want (same guard as the hold path).
+        if (!crosshairOnWantedBlock()) return;
         KeyBinding attackKey = mc.options.attackKey;
         IKeyBindingAccessor accessor = (IKeyBindingAccessor) attackKey;
         accessor.setTimesPressed(accessor.getTimesPressed() + 1);
@@ -2663,41 +2820,48 @@ public class SuperMiner extends Module {
         if (mc.world == null || mc.player == null) return null;
 
         double targetDistance = miningDistance.get();
-        double maxRange = range.get() - 0.3;
+        double maxRange = range.get() - 0.3;         // range min is 1 -> maxRange >= 0.7 > 0
+        double maxRangeSq = maxRange * maxRange;
         BlockPos playerPos = mc.player.getBlockPos();
 
         BlockPos bestPos = null;
         double bestScore = Double.MAX_VALUE;
         int searchRadius = Math.max((int) Math.ceil(targetDistance) + 2, (int) Math.ceil(maxRange));
+        Vec3d targetCenter = Vec3d.ofCenter(target);
+        int tx = target.getX(), ty = target.getY(), tz = target.getZ();
+        int px = playerPos.getX(), py = playerPos.getY(), pz = playerPos.getZ();
 
         for (int dx = -searchRadius; dx <= searchRadius; dx++) {
             for (int dz = -searchRadius; dz <= searchRadius; dz++) {
+                int hSq = dx * dx + dz * dz;
+                if (hSq > maxRangeSq) continue;      // whole column out of reach
                 // -4: blocks 3-4 above the feet are minable from below, so
                 // stand spots that far down are legal. Every spot must pass
                 // the same accessibility rule MINING uses, or we would walk
                 // somewhere the block cannot actually be worked from.
                 for (int dy = -4; dy <= 2; dy++) {
-                    BlockPos pos = target.add(dx, dy, dz);
-                    double distToTarget = Math.sqrt(pos.getSquaredDistance(target));
+                    double distSq = hSq + (double) dy * dy;
+                    if (distSq > maxRangeSq || distSq < 0.25) continue;
+                    double distToTarget = Math.sqrt(distSq);
 
-                    if (distToTarget > maxRange || distToTarget < 0.5) continue;
+                    // Score is pure geometry; gate the reachability raycast (and
+                    // the accessibility/stand checks) on it beating the incumbent.
+                    int ddx = tx + dx - px, ddy = ty + dy - py, ddz = tz + dz - pz;
+                    double playerDistSq = (double) ddx * ddx + (double) ddy * ddy + (double) ddz * ddz;
+                    double distanceDiff = Math.abs(distToTarget - targetDistance);
+                    double score = distanceDiff * 10.0 + Math.sqrt(playerDistSq) * 0.5 + Math.abs(ddy) * 3.0;
+                    if (score >= bestScore) continue;
+
+                    BlockPos pos = target.add(dx, dy, dz);
                     if (!isBlockAccessible(pos, target)) continue;
                     if (!ru.smole.addon.pathfinder.MovementHelper.isSafeToStandAt(mc.world, pos)) continue;
 
                     Vec3d potentialEyePos = new Vec3d(pos.getX() + 0.5, pos.getY() + 1.62, pos.getZ() + 0.5);
-                    Vec3d targetCenter = Vec3d.ofCenter(target);
                     if (!isBlockReachable(potentialEyePos, targetCenter)) continue;
 
-                    double distanceDiff = Math.abs(distToTarget - targetDistance);
-                    double walkPenalty = Math.sqrt(pos.getSquaredDistance(playerPos)) * 0.5;
-                    double yPenalty = Math.abs(pos.getY() - playerPos.getY()) * 3.0;
-                    double score = distanceDiff * 10.0 + walkPenalty + yPenalty;
-
-                    if (score < bestScore) {
-                        bestScore = score;
-                        bestPos = pos;
-                        if (distanceDiff < 0.3 && pos.getSquaredDistance(playerPos) < 4) return bestPos;
-                    }
+                    bestScore = score;
+                    bestPos = pos;
+                    if (distanceDiff < 0.3 && playerDistSq < 4) return bestPos;
                 }
             }
         }
@@ -2726,39 +2890,52 @@ public class SuperMiner extends Module {
                                         BlockPos playerPos, Vec3d eyePos, BlockPos target,
                                         double range, double miningDistance) {
         double targetDistance = miningDistance;
-        double maxRange = range - 0.3;
+        double maxRange = range - 0.3;               // range min is 1 -> maxRange >= 0.7 > 0
+        double maxRangeSq = maxRange * maxRange;
 
         BlockPos bestPos = null;
         double bestScore = Double.MAX_VALUE;
         int searchRadius = Math.max((int) Math.ceil(targetDistance) + 2, (int) Math.ceil(maxRange));
         Vec3d targetCenter = Vec3d.ofCenter(target);
+        int tx = target.getX(), ty = target.getY(), tz = target.getZ();
+        int px = playerPos.getX(), py = playerPos.getY(), pz = playerPos.getZ();
 
         for (int dx = -searchRadius; dx <= searchRadius; dx++) {
             for (int dz = -searchRadius; dz <= searchRadius; dz++) {
+                // Whole (dx,dz) column is out of reach when its horizontal offset
+                // alone already exceeds maxRange (adding dy only grows distance).
+                int hSq = dx * dx + dz * dz;
+                if (hSq > maxRangeSq) continue;
                 // -4: blocks 3-4 above the feet are minable from below, so stand
                 // spots that far down are legal. Every spot must pass the same
                 // accessibility rule MINING uses.
                 for (int dy = -4; dy <= 2; dy++) {
-                    BlockPos pos = target.add(dx, dy, dz);
-                    double distToTarget = Math.sqrt(pos.getSquaredDistance(target));
+                    // Squared-distance cull (exact vs the old sqrt compare since
+                    // maxRange/0.5 are positive); no sqrt, no BlockPos yet.
+                    double distSq = hSq + (double) dy * dy;
+                    if (distSq > maxRangeSq || distSq < 0.25) continue;
+                    double distToTarget = Math.sqrt(distSq);
 
-                    if (distToTarget > maxRange || distToTarget < 0.5) continue;
+                    // The score is pure geometry; the reachability raycast below
+                    // is the expensive step. Compute the score first and skip the
+                    // whole candidate (raycast + accessibility + stand checks +
+                    // the BlockPos allocation) when it cannot beat the incumbent.
+                    int ddx = tx + dx - px, ddy = ty + dy - py, ddz = tz + dz - pz;
+                    double playerDistSq = (double) ddx * ddx + (double) ddy * ddy + (double) ddz * ddz;
+                    double distanceDiff = Math.abs(distToTarget - targetDistance);
+                    double score = distanceDiff * 10.0 + Math.sqrt(playerDistSq) * 0.5 + Math.abs(ddy) * 3.0;
+                    if (score >= bestScore) continue;
+
+                    BlockPos pos = target.add(dx, dy, dz);
                     if (!isBlockAccessible(pos, target)) continue;
                     if (!access.isSafeToStandAt(pos.getX(), pos.getY(), pos.getZ())) continue;
 
                     Vec3d potentialEyePos = new Vec3d(pos.getX() + 0.5, pos.getY() + 1.62, pos.getZ() + 0.5);
                     if (!rayReachesTarget(a.view(), potentialEyePos, targetCenter, target, ShapeContext.absent())) continue;
 
-                    double distanceDiff = Math.abs(distToTarget - targetDistance);
-                    double walkPenalty = Math.sqrt(pos.getSquaredDistance(playerPos)) * 0.5;
-                    double yPenalty = Math.abs(pos.getY() - playerPos.getY()) * 3.0;
-                    double score = distanceDiff * 10.0 + walkPenalty + yPenalty;
-
-                    if (score < bestScore) {
-                        bestScore = score;
-                        bestPos = pos;
-                        if (distanceDiff < 0.3 && pos.getSquaredDistance(playerPos) < 4) return bestPos;
-                    }
+                    bestScore = score;
+                    bestPos = pos;
+                    if (distanceDiff < 0.3 && playerDistSq < 4) return bestPos;
                 }
             }
         }
@@ -2769,24 +2946,30 @@ public class SuperMiner extends Module {
         BlockPos bestPos = null;
         double bestScore = Double.MAX_VALUE;
         double playerDistToTarget = playerPos.getSquaredDistance(target);
+        int px = playerPos.getX(), py = playerPos.getY(), pz = playerPos.getZ();
+        int tx = target.getX(), ty = target.getY(), tz = target.getZ();
 
         for (int dx = -5; dx <= 5; dx++) {
             for (int dz = -5; dz <= 5; dz++) {
                 for (int dy = -2; dy <= 2; dy++) {
-                    BlockPos pos = playerPos.add(dx, dy, dz);
-                    if (!access.isSafeToStandAt(pos.getX(), pos.getY(), pos.getZ())) continue;
-
-                    double distToTarget = pos.getSquaredDistance(target);
+                    // Cheap arithmetic culls first — only cells nearer the target
+                    // than the player, with a winning score, can be selected — so
+                    // the ~half that are farther skip isSafeToStandAt entirely and
+                    // no BlockPos is allocated for a culled candidate.
+                    int ex = px + dx - tx, ey = py + dy - ty, ez = pz + dz - tz;
+                    double distToTarget = (double) ex * ex + (double) ey * ey + (double) ez * ez;
                     if (distToTarget >= playerDistToTarget) continue;
 
-                    double distToPlayer = pos.getSquaredDistance(playerPos);
+                    double distToPlayer = (double) dx * dx + (double) dy * dy + (double) dz * dz;
                     double score = distToTarget + distToPlayer * 0.5;
+                    if (score >= bestScore) continue;
 
-                    if (score < bestScore) {
-                        bestScore = score;
-                        bestPos = pos;
-                        if (distToPlayer < 4 && distToTarget < playerDistToTarget * 0.5) return bestPos;
-                    }
+                    int wx = px + dx, wy = py + dy, wz = pz + dz;
+                    if (!access.isSafeToStandAt(wx, wy, wz)) continue;
+
+                    bestScore = score;
+                    bestPos = new BlockPos(wx, wy, wz);
+                    if (distToPlayer < 4 && distToTarget < playerDistToTarget * 0.5) return bestPos;
                 }
             }
         }

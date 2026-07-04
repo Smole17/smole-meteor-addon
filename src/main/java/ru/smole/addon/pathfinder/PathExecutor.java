@@ -15,6 +15,12 @@ public class PathExecutor {
     private static final MinecraftClient mc = MinecraftClient.getInstance();
 
     private List<BlockPos> path;
+    // Path node centre coordinates, cached when the path is set. The path is
+    // never mutated in place (only replaced via setPath), so these are constant
+    // for the whole walk — building them once here instead of allocating two
+    // double[] and refilling them over the entire path every tick.
+    private double[] pathXs;
+    private double[] pathZs;
     private int currentIndex = 0;
     private boolean active = false;
 
@@ -51,6 +57,19 @@ public class PathExecutor {
         this.active = path != null && !path.isEmpty();
         this.stuckTicks = 0;
         this.lastPosition = null;
+        if (path != null && !path.isEmpty()) {
+            int n = path.size();
+            pathXs = new double[n];
+            pathZs = new double[n];
+            for (int i = 0; i < n; i++) {
+                BlockPos p = path.get(i);
+                pathXs[i] = p.getX() + 0.5;
+                pathZs[i] = p.getZ() + 0.5;
+            }
+        } else {
+            pathXs = null;
+            pathZs = null;
+        }
     }
 
     /**
@@ -249,16 +268,9 @@ public class PathExecutor {
 
         // Look-ahead heading: aim at a node a few blocks along the path so the
         // body faces the direction of travel through corners instead of crabbing.
-        int n = path.size();
-        double[] xs = new double[n];
-        double[] zs = new double[n];
-        for (int i = 0; i < n; i++) {
-            BlockPos p = path.get(i);
-            xs[i] = p.getX() + 0.5;
-            zs[i] = p.getZ() + 0.5;
-        }
+        // Coordinate arrays are built once in setPath (constant for the walk).
         float predictedYaw = WalkMath.lookaheadYaw(
-                playerPos.x, playerPos.z, xs, zs, currentIndex, LOOKAHEAD_BLOCKS);
+                playerPos.x, playerPos.z, pathXs, pathZs, currentIndex, LOOKAHEAD_BLOCKS);
         if (Float.isNaN(predictedYaw)) predictedYaw = targetYaw;
 
         // Face-before-move: until the body is roughly aligned with the heading,
