@@ -127,4 +127,45 @@ class EaseRotationTest {
         long large = EaseRotation.capDuration(1L, 170.0, 120.0);
         assertTrue(large >= small, "larger angle -> >= duration: " + large + " vs " + small);
     }
+
+    @Test
+    void build_hop_uses_rest_start_ease_and_respects_speed_cap() {
+        // Small adjacent turn (the common mining case that used to lurch).
+        EaseRotation.Step near = EaseRotation.buildHop(0f, 0f, 15f, 4f, 250L, 240.0, 1f);
+        assertEquals(Ease.EASE_IN_OUT_SINE, near.ease());
+        assertEquals(15f, near.targetYaw(), 1e-3);
+        assertEquals(4f, near.targetPitch(), 1e-3);
+
+        // A 90-degree turn must be floored so the AVERAGE speed stays <= the cap.
+        EaseRotation.Step big = EaseRotation.buildHop(0f, 0f, 90f, 0f, 250L, 240.0, 1f);
+        assertEquals(Ease.EASE_IN_OUT_SINE, big.ease());
+        double avgSpeed = 90.0 / (big.durationMs() / 1000.0);
+        assertTrue(avgSpeed <= 240.0 + 1e-6, "avg speed " + avgSpeed + " exceeds cap");
+    }
+
+    /** The fix: a rest-start hop opens far gentler than a front-loaded ease-out,
+     *  which commands near-peak speed on frame one (the "jerky snap"). */
+    @Test
+    void rest_start_hop_opens_far_gentler_than_front_loaded() {
+        float restOpen = openingFrameYaw(Ease.EASE_IN_OUT_SINE);
+        float frontOpen = openingFrameYaw(Ease.EASE_OUT_QUAD);
+        assertTrue(frontOpen > 5f * restOpen,
+            "front-loaded opening " + frontOpen + " should dwarf rest-start opening " + restOpen);
+
+        // And the rest-start opening is a small fraction of the average step, i.e.
+        // it accelerates from rest rather than starting at speed.
+        float avgPerFrame = 90f / (375f / 16f);
+        assertTrue(restOpen < 0.3f * avgPerFrame,
+            "rest-start opening " + restOpen + " not gentle vs avg " + avgPerFrame);
+    }
+
+    /** |yaw(16ms) - yaw(0)| for a 90-degree, 375ms hop from rest with the given ease. */
+    private static float openingFrameYaw(Ease ease) {
+        EaseRotation r = new EaseRotation();
+        r.queue(new EaseRotation.Step(90f, 0f, 375L, ease, 1f));
+        r.start(0f, 0f, 0L);
+        float y0 = r.sample(0L).yaw();
+        float y1 = r.sample(16L).yaw();
+        return Math.abs(y1 - y0);
+    }
 }

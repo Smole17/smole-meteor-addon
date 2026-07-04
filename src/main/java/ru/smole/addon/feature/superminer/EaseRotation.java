@@ -129,4 +129,24 @@ public final class EaseRotation {
         long floor = (long) Math.ceil(pythDeg / maxDegPerSec * 1000.0);
         return Math.max(scaledMs, Math.max(1L, floor));
     }
+
+    /**
+     * Build one rest-starting eased hop from (fromYaw,fromPitch) to
+     * (toYaw,toPitch). The duration is {@code baseMs} scaled by the turn
+     * distance and then floored by the angular-speed cap. The ease is always
+     * {@link Ease#EASE_IN_OUT_SINE} so the head accelerates from rest instead of
+     * commanding peak angular velocity on the very first frame — the latter is a
+     * velocity discontinuity (the head is parked on the previous block) and reads
+     * as a robotic "snap straight to the target". {@code curveMult} is the signed
+     * Bezier bow, passed straight through (bow does not reintroduce the opening
+     * jerk: a rest-start ease has zero velocity at t=0 regardless of the bow).
+     */
+    public static Step buildHop(float fromYaw, float fromPitch, float toYaw, float toPitch,
+                                long baseMs, double capDegPerSec, float curveMult) {
+        float dYaw = SweepAimController.wrapDegrees(toYaw - fromYaw);
+        float dPitch = toPitch - fromPitch;
+        double angle = pythagoras(dYaw, dPitch);
+        long dur = capDuration(scaleDurationByDistance(angle, baseMs), angle, capDegPerSec);
+        return new Step(toYaw, toPitch, dur, Ease.EASE_IN_OUT_SINE, curveMult);
+    }
 }

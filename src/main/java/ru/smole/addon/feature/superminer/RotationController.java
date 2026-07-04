@@ -35,6 +35,16 @@ public final class RotationController {
     public float curYaw() { return curYaw; }
     public float curPitch() { return curPitch; }
 
+    /** Resolve a follow cruise speed against an optional cap. {@code capDegPerSec
+     *  <= 0} leaves the base untouched (old, uncapped turn); otherwise the cruise
+     *  is floored to the cap so a walk/return turn never whips faster than it —
+     *  the same {@code max-turn-speed} ceiling the mining turn already respects, so
+     *  leaving a block to face another target eases instead of snapping. */
+    public static float cappedCruise(float baseDegPerSec, double capDegPerSec) {
+        if (capDegPerSec <= 0) return baseDegPerSec;
+        return (float) Math.min(baseDegPerSec, capDegPerSec);
+    }
+
     /** Snap internal state to the live camera and rest there; cancels any follow. */
     public void sync(float yaw, float pitch) {
         curYaw = yaw;
@@ -55,6 +65,17 @@ public final class RotationController {
         mode = Mode.FOLLOW;
         followDegPerSec = degPerSec;
         followAccelDegPerSec2 = degPerSec / RAMP_SECONDS;
+    }
+
+    /** Begin (or continue) an eased follow at {@code cruiseDegPerSec}. When not
+     *  already following, re-anchor to the live look {@code (fromYaw,fromPitch)}
+     *  so the turn eases from where the head actually is — not from a stale
+     *  internal anchor left frozen while another driver (e.g. a mining ease) was
+     *  moving the head. A follow already in progress keeps its anchor and just
+     *  updates the cruise speed. */
+    public void followFrom(float cruiseDegPerSec, float fromYaw, float fromPitch) {
+        if (mode != Mode.FOLLOW) sync(fromYaw, fromPitch);
+        follow(cruiseDegPerSec);
     }
 
     /** Advance and return the rotation for this instant. */

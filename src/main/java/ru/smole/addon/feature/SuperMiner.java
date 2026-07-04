@@ -47,7 +47,6 @@ import ru.smole.addon.feature.superminer.DigDownPolicy;
 import ru.smole.addon.feature.superminer.ListMode;
 import ru.smole.addon.feature.superminer.MineMode;
 import ru.smole.addon.feature.superminer.MineVsWalkPolicy;
-import ru.smole.addon.feature.superminer.Ease;
 import ru.smole.addon.feature.superminer.EaseRotation;
 import ru.smole.addon.feature.superminer.EvalInvalidation;
 import ru.smole.addon.feature.superminer.FaceScatter;
@@ -263,7 +262,7 @@ public class SuperMiner extends Module {
         .name("transition-time")
         .description("Base milliseconds to ease the head to the next block (scaled by turn distance).")
         .defaultValue(250)
-        .min(50).max(1000).sliderRange(50, 1000)
+        .min(1).max(1000).sliderRange(1, 1000)
         .visible(rotate::get)
         .build()
     );
@@ -279,7 +278,7 @@ public class SuperMiner extends Module {
 
     private final Setting<Double> maxTurnSpeed = sgRotation.add(new DoubleSetting.Builder()
         .name("max-turn-speed")
-        .description("Cap the mining head-turn speed (degrees/second). Large turns to off-course blocks are stretched to stay under it and start gently. 0 = no limit (old snap).")
+        .description("Cap head-turn speed (degrees/second) for both mining AND walking/returning turns. Large or opposite turns are stretched to stay under it and start gently, so leaving a block to go to another target eases instead of snapping. 0 = no limit (old snap).")
         .defaultValue(240.0)
         .min(0).max(1000).sliderRange(60, 600)
         .visible(rotate::get)
@@ -2147,7 +2146,21 @@ public class SuperMiner extends Module {
      *  `rotate` setting): the tick sets the follow target + rate, the frame
      *  handler applies it smoothly. */
     private void turnTowardWalk(float targetYaw, float targetPitch) {
-        rot.follow(rotationSpeed.get().floatValue() * 20f * WALK_TURN_MULTIPLIER);
+        // Cap the cruise at max-turn-speed, the same ceiling the mining turn
+        // respects. Without it the walk FOLLOW whips at rotationSpeed*20*1.5
+        // (750 deg/s by default) — ~3x the softened mining speed — so leaving a
+        // block to face another target snapped where the mining sweeps were
+        // gentle. 0 = no cap (old fast turn).
+        float cruise = RotationController.cappedCruise(
+            rotationSpeed.get().floatValue() * 20f * WALK_TURN_MULTIPLIER, maxTurnSpeed.get());
+        // Anchor a fresh walk turn to the LIVE look. rot's follow anchor only
+        // advances while walking (applyRotationFrame samples it); across a MINING
+        // stretch it freezes at the mining-entry heading while the sweep drives
+        // the real head far away. Starting follow from that stale anchor snapped
+        // the view to a random side for one frame before easing to the path — the
+        // "flick to the side on a new path". followFrom re-anchors on REST->FOLLOW
+        // only, so an in-progress walk turn keeps easing uninterrupted.
+        rot.followFrom(cruise, mc.player.getYaw(), mc.player.getPitch());
         rotTargetYaw = targetYaw;
         rotTargetPitch = targetPitch;
         driveRotation = true;
@@ -2660,10 +2673,6 @@ public class SuperMiner extends Module {
         return bestPos;
     }
 
-    /**
-     * Snapshot-based twin of {@link #findNearestSafePosition(BlockPos)}: reads
-     * standability through {@code access} instead of the live world.
-     */
     private BlockPos findNearestSafePosition(WorldPathAccess access, BlockPos playerPos, BlockPos target) {
         BlockPos bestPos = null;
         double bestScore = Double.MAX_VALUE;
@@ -2828,21 +2837,16 @@ public class SuperMiner extends Module {
 
         long base = transitionTime.get() + (transitionTimeRandom.get() > 0
             ? rotRandom.nextInt(transitionTimeRandom.get() + 1) : 0);
-        float dYaw = SweepAimController.wrapDegrees(h1Yaw - serverYaw);
-        float dPitch = h1Pitch - serverPitch;
         double cap = maxTurnSpeed.get();
-        double angle1 = EaseRotation.pythagoras(dYaw, dPitch);
-        long scaled1 = EaseRotation.scaleDurationByDistance(angle1, base);
-        long dur = EaseRotation.capDuration(scaled1, angle1, cap);
-        // The cap stretching the duration marks a large/opposite turn: start it
-        // from rest (ease-in-out) instead of a front-loaded ease-out that snaps.
-        boolean big1 = dur > scaled1;
         float curve = curveAmount.get().floatValue();
 
+        // Every hop starts from rest (EASE_IN_OUT_SINE) so the head ramps up
+        // instead of lurching at peak speed on frame one — see buildHop. The
+        // randomized duration (transition-time-random) and signed Bezier bow
+        // keep the motion human, not uniform.
         miningRot.clear();
-        miningRot.queue(new EaseRotation.Step(h1Yaw, h1Pitch, dur,
-            big1 ? Ease.EASE_IN_OUT_SINE : Ease.pick(rotRandom),
-            (rotRandom.nextBoolean() ? 1f : -1f) * curve));
+        miningRot.queue(EaseRotation.buildHop(serverYaw, serverPitch, h1Yaw, h1Pitch,
+            base, cap, (rotRandom.nextBoolean() ? 1f : -1f) * curve));
 
         // Settle hop: a second drift to a farther point on the same block.
         if (settleDrift.get() && pts.size() >= 2 && rotRandom.nextBoolean()) {
@@ -2850,14 +2854,8 @@ public class SuperMiner extends Module {
             Vec3d hop2 = pts.get(half + rotRandom.nextInt(pts.size() - half));  // farther half
             float h2Yaw = getYaw(hop2);
             float h2Pitch = MathHelper.clamp(getPitch(hop2), minP, clampMaxPitch);
-            double angle2 = EaseRotation.pythagoras(
-                SweepAimController.wrapDegrees(h2Yaw - h1Yaw), h2Pitch - h1Pitch);
-            long scaled2 = EaseRotation.scaleDurationByDistance(angle2, base * 2L);
-            long dur2 = EaseRotation.capDuration(scaled2, angle2, cap);
-            boolean big2 = dur2 > scaled2;
-            miningRot.queue(new EaseRotation.Step(h2Yaw, h2Pitch, dur2,
-                big2 ? Ease.EASE_IN_OUT_SINE : Ease.pick(rotRandom),
-                (rotRandom.nextBoolean() ? 1f : -1f) * curve));
+            miningRot.queue(EaseRotation.buildHop(h1Yaw, h1Pitch, h2Yaw, h2Pitch,
+                base * 2L, cap, (rotRandom.nextBoolean() ? 1f : -1f) * curve));
         }
 
         miningRot.start(serverYaw, serverPitch, nowMs());

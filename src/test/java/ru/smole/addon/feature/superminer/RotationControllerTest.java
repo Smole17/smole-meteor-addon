@@ -104,6 +104,73 @@ class RotationControllerTest {
     }
 
     @Test
+    void follow_from_eases_from_the_live_look_not_a_stale_anchor() {
+        RotationController r = new RotationController();
+        // Anchor parked at yaw 0 (e.g. the heading when mining began). While
+        // mining, the real head was swept to 90 without this controller ever
+        // sampling — so its internal anchor is stale.
+        r.sync(0f, 0f);
+        // Starting the walk turn must ease from the live look (90), not snap to
+        // the stale 0 for a frame.
+        r.followFrom(200f, 90f, 0f);
+        Aim first = r.sample(0L, 100f, 0f); // priming frame: dt=0, no motion yet
+        assertEquals(90f, first.yaw(), 1e-4,
+            "a fresh follow holds the live look, no one-frame flick to the stale anchor");
+    }
+
+    @Test
+    void follow_from_keeps_its_anchor_while_already_following() {
+        RotationController r = new RotationController();
+        r.sync(0f, 0f);
+        r.followFrom(200f, 0f, 0f);
+        r.sample(0L, 90f, 0f);           // prime
+        float mid = r.sample(100L, 90f, 0f).yaw();
+        assertTrue(mid > 0f && mid < 90f, "mid-turn progress: " + mid);
+        // A re-issued walk turn (still following) must ignore the passed look and
+        // keep easing forward rather than yanking the anchor backward.
+        r.followFrom(200f, -45f, 0f);
+        float after = r.sample(110L, 90f, 0f).yaw();
+        assertTrue(after >= mid,
+            "already-following turn keeps its anchor: " + after + " >= " + mid);
+    }
+
+    @Test
+    void capped_cruise_floors_a_fast_walk_turn_to_the_cap() {
+        // Walk base is fast: rotationSpeed 25 * 20 * WALK_TURN_MULTIPLIER 1.5 = 750.
+        // A 240 deg/s cap must slow it so the reorientation eases like mining does.
+        assertEquals(240f, RotationController.cappedCruise(750f, 240.0), 1e-4);
+    }
+
+    @Test
+    void capped_cruise_leaves_a_slow_base_untouched() {
+        assertEquals(120f, RotationController.cappedCruise(120f, 240.0), 1e-4);
+    }
+
+    @Test
+    void capped_cruise_off_when_cap_not_positive() {
+        // 0 = no limit = old uncapped walk turn preserved.
+        assertEquals(750f, RotationController.cappedCruise(750f, 0.0), 1e-4);
+        assertEquals(750f, RotationController.cappedCruise(750f, -5.0), 1e-4);
+    }
+
+    @Test
+    void follow_peak_speed_never_exceeds_the_cruise_cap() {
+        // End to end: a big turn at a capped cruise must never step faster than the
+        // cap on any frame (this is what makes the leave-to-walk turn gentle).
+        RotationController r = new RotationController();
+        r.sync(0f, 0f);
+        float cruise = RotationController.cappedCruise(750f, 240.0); // = 240
+        r.follow(cruise);
+        long stepMs = 10L;
+        float maxDegPerFrame = 240f * (stepMs / 1000f); // 2.4 deg/frame ceiling
+        List<Float> d = runFollow(r, 170f, stepMs, 4000L);
+        for (float step : d) {
+            assertTrue(Math.abs(step) <= maxDegPerFrame + 1e-3f,
+                "frame step " + step + " exceeds the " + maxDegPerFrame + " deg/frame cap");
+        }
+    }
+
+    @Test
     void sync_snaps_to_rest_at_the_given_look() {
         RotationController r = new RotationController();
         r.follow(90f);
