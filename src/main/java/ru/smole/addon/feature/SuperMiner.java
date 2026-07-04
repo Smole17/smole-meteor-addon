@@ -44,6 +44,7 @@ import ru.smole.addon.feature.superminer.BreakCadenceController;
 import ru.smole.addon.feature.superminer.BreakTier;
 import ru.smole.addon.feature.superminer.BreakTiming;
 import ru.smole.addon.feature.superminer.DigDownPolicy;
+import ru.smole.addon.feature.superminer.DirectRepositionPolicy;
 import ru.smole.addon.feature.superminer.ListMode;
 import ru.smole.addon.feature.superminer.MineMode;
 import ru.smole.addon.feature.superminer.MineVsWalkPolicy;
@@ -101,6 +102,14 @@ public class SuperMiner extends Module {
     // When the area is exhausted, rescan the range*3 cube at most this often
     // instead of every tick.
     private static final int EMPTY_SCAN_INTERVAL = 5;
+
+    // Direct-reposition fast-path: when the stand spot is a flat step / single
+    // block up-down and within this horizontal gate, walk straight there this
+    // tick instead of the off-thread stand-spot search + A*. See
+    // tryDirectReposition / DirectRepositionPolicy.
+    private static final double DIRECT_REPOSITION_MAX = 3.0;
+    private static final double DIRECT_REPOSITION_MAX_SQ =
+        DIRECT_REPOSITION_MAX * DIRECT_REPOSITION_MAX;
 
     // =========================================================================
     // Settings
@@ -1974,6 +1983,12 @@ public class SuperMiner extends Module {
             initialBlocksInRange = 0;
         }
 
+        // Trivial reposition on simple terrain: walk straight there this tick,
+        // skipping the off-thread route round-trip + pathCooldown that make a
+        // one-step hop feel sluggish. Far / obstructed / steep targets fall
+        // through to the A* path below unchanged.
+        if (tryDirectReposition(target)) return;
+
         // Cooldown between path calculations
         if (pathCooldown > 0) {
             pathCooldown--;
@@ -2029,6 +2044,77 @@ public class SuperMiner extends Module {
             PathExecutor.MovementInput input = pathExecutor.tick();
             applyPathfindingMovement(input);
         }
+    }
+
+    /**
+     * Instant reposition on trivial terrain. When the stand spot for
+     * {@code target} is one flat step away or a single block up/down and the
+     * straight corridor to it is clear, walk there this tick with simple
+     * movement — skipping the off-thread stand-spot search, A*, and pathCooldown
+     * that make a one-step hop feel sluggish. Only fires while WALKING (the
+     * RETURNING target is a raw stand position, not a block to find a spot for).
+     * Returns true when it drove movement this tick (caller returns); false to
+     * fall through to the normal off-thread pathfinding.
+     */
+    private boolean tryDirectReposition(BlockPos target) {
+        if (mc.player == null || mc.world == null) return false;
+        if (state != MinerState.WALKING) return false;
+
+        // Cheap pre-gate on the TARGET so we never run the (main-thread)
+        // stand-spot search for a far cluster just to reject it — that is the
+        // cost the off-thread route computation exists to avoid.
+        double tdx = target.getX() + 0.5 - mc.player.getX();
+        double tdz = target.getZ() + 0.5 - mc.player.getZ();
+        double preGate = range.get() + 2.0;
+        if (tdx * tdx + tdz * tdz > preGate * preGate) return false;
+
+        BlockPos spot = miningSpotFor(target);
+        if (spot == null) return false;
+
+        BlockPos playerPos = mc.player.getBlockPos();
+        double sdx = spot.getX() + 0.5 - mc.player.getX();
+        double sdz = spot.getZ() + 0.5 - mc.player.getZ();
+        double spotHorizSq = sdx * sdx + sdz * sdz;
+        if (!DirectRepositionPolicy.isTrivial(playerPos.getY(), spot.getY(),
+                spotHorizSq, DIRECT_REPOSITION_MAX_SQ)) {
+            return false;
+        }
+
+        if (!directCorridorClear(playerPos, spot)) return false;
+
+        // Trivial hop: drop any A* follow and walk straight there this tick.
+        if (pathExecutor != null && pathExecutor.isActive()) {
+            pathExecutor.stop();
+            pathExecutor.releaseAllKeys();
+        }
+        // Don't let a later genuine recompute be suppressed as "same target".
+        lastPathTarget = null;
+        moveToward(spot);
+        return true;
+    }
+
+    /**
+     * Whether the straight horizontal line from {@code from} to {@code to} is
+     * walkable: every sampled intermediate column has passable body space (feet
+     * and head) at the higher of the two feet levels, where the body actually
+     * passes before any single-block drop. Conservative — any blocked column
+     * returns false so the caller falls back to A*.
+     */
+    private boolean directCorridorClear(BlockPos from, BlockPos to) {
+        if (mc.world == null) return false;
+        int dx = to.getX() - from.getX();
+        int dz = to.getZ() - from.getZ();
+        int steps = Math.max(Math.abs(dx), Math.abs(dz));
+        if (steps == 0) return true; // same column
+        int bodyY = Math.max(from.getY(), to.getY());
+        for (int i = 1; i <= steps; i++) {
+            int cx = from.getX() + Math.round((float) dx * i / steps);
+            int cz = from.getZ() + Math.round((float) dz * i / steps);
+            BlockPos feet = new BlockPos(cx, bodyY, cz);
+            if (!ru.smole.addon.pathfinder.MovementHelper.canWalkThrough(mc.world, feet)) return false;
+            if (!ru.smole.addon.pathfinder.MovementHelper.canWalkThrough(mc.world, feet.up())) return false;
+        }
+        return true;
     }
 
     private void calculatePath(BlockPos target) {
@@ -2103,7 +2189,7 @@ public class SuperMiner extends Module {
             pathExecutor.setPath(path);
             lastPathTarget = target;
             pathFailures = 0;
-            pathCooldown = 5;
+            pathCooldown = 3;
         } else {
             pathFailures++;
             pathCooldown = 10;
