@@ -1975,6 +1975,12 @@ public class SuperMiner extends Module {
                 if (pathExecutor != null && pathExecutor.isActive()) {
                     pathExecutor.stop();
                     pathExecutor.releaseAllKeys();
+                } else {
+                    // The direct-reposition fast-path drives movement via
+                    // moveToward with the executor stopped, so its forward/sprint
+                    // keys are not the executor's to release — clear them here, or
+                    // the player keeps walking while we mean to hold and mine.
+                    releaseAllKeys();
                 }
                 return;
             }
