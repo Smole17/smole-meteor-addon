@@ -149,4 +149,20 @@ public final class EaseRotation {
         long dur = capDuration(scaleDurationByDistance(angle, baseMs), angle, capDegPerSec);
         return new Step(toYaw, toPitch, dur, Ease.EASE_IN_OUT_SINE, curveMult);
     }
+
+    /**
+     * Build a fast "snap-through" micro-hop for a small block-to-block re-aim.
+     * Unlike {@link #buildHop} the duration is a fixed {@code snapMs} and is
+     * <em>not</em> floored by an angular-speed cap: the whole point is to cross
+     * the tiny gap to an adjacent (or straight-down) block within ~one tick so
+     * the break gate does not stall — capping it to {@code max-turn-speed} would
+     * stretch the hop back out and defeat the fix. Still a rest-starting
+     * {@link Ease#EASE_IN_OUT_SINE} (no opening jerk) and straight (no bow),
+     * which is exactly how a human flicks between neighbouring blocks in a vein.
+     * The caller gates which turns are "small" (see RotationSnapPolicy), so this
+     * only ever runs for sub-threshold angles.
+     */
+    public static Step buildSnap(float toYaw, float toPitch, long snapMs) {
+        return new Step(toYaw, toPitch, Math.max(1L, snapMs), Ease.EASE_IN_OUT_SINE, 0f);
+    }
 }

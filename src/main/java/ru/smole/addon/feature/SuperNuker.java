@@ -190,7 +190,7 @@ public class SuperNuker extends Module {
         }
 
         if (blocksBrokenMessage.get() && totalBroken > 0) {
-            ChatUtils.info("%s blocks broken.".formatted(totalBroken));
+            ChatUtils.info("%s blocks broken.", totalBroken);
         }
     }
 
@@ -330,7 +330,7 @@ public class SuperNuker extends Module {
             }
 
             if (blocksBrokenMessage.get()) {
-                ChatUtils.info("%s blocks broken.".formatted(count));
+                ChatUtils.info("%s blocks broken.", count);
             }
 
             nearbyBlocks.clear();

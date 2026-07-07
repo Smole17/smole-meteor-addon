@@ -159,6 +159,33 @@ class EaseRotationTest {
             "rest-start opening " + restOpen + " not gentle vs avg " + avgPerFrame);
     }
 
+    /** buildSnap uses a FIXED duration regardless of angle — it must not be
+     *  floored by an angular-speed cap the way buildHop is, so a wide-ish snap
+     *  still lands in ~1 tick. */
+    @Test
+    void buildSnap_fixedDuration_notFlooredByTurnSpeed() {
+        EaseRotation.Step small = EaseRotation.buildSnap(3f, 88f, 40L);
+        EaseRotation.Step wide = EaseRotation.buildSnap(30f, 0f, 40L);
+        assertEquals(40L, small.durationMs());
+        assertEquals(40L, wide.durationMs(), "wide snap must keep the fixed 40ms, not stretch to the turn cap");
+        assertEquals(Ease.EASE_IN_OUT_SINE, wide.ease());
+        assertEquals(0f, wide.curveMult(), "snap is straight — no bow");
+    }
+
+    @Test
+    void buildSnap_clampsDurationToAtLeastOne() {
+        assertEquals(1L, EaseRotation.buildSnap(5f, 5f, 0L).durationMs());
+    }
+
+    /** For contrast: buildHop DOES floor a 30-degree turn to the speed cap, so it
+     *  is much slower than the snap — the reason the snap exists. */
+    @Test
+    void buildHop_flooredByTurnSpeed_slowerThanSnap() {
+        EaseRotation.Step hop = EaseRotation.buildHop(0f, 0f, 30f, 0f, 40L, 320.0, 0f);
+        assertTrue(hop.durationMs() > 40L,
+            "buildHop should floor 30deg to the 320deg/s cap (~93ms), well above the 40ms snap");
+    }
+
     /** |yaw(16ms) - yaw(0)| for a 90-degree, 375ms hop from rest with the given ease. */
     private static float openingFrameYaw(Ease ease) {
         EaseRotation r = new EaseRotation();
