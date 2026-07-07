@@ -54,6 +54,7 @@ import ru.smole.addon.feature.superminer.MineMode;
 import ru.smole.addon.feature.superminer.MineVsWalkPolicy;
 import ru.smole.addon.feature.superminer.EaseRotation;
 import ru.smole.addon.feature.superminer.EvalInvalidation;
+import ru.smole.addon.feature.superminer.LadderColumnScan;
 import ru.smole.addon.feature.superminer.FaceScatter;
 import ru.smole.addon.feature.superminer.FrontDrillPolicy;
 import ru.smole.addon.feature.superminer.RotationController;
@@ -83,6 +84,7 @@ public class SuperMiner extends Module {
         IDLE,       // No blocks to mine
         MINING,     // Actively breaking a target block
         WALKING,    // Moving to a block via pathfinder or simple movement
+        CLIMBING,   // Riding a ladder up during a sweep ascent (see tickAscent)
         RETURNING   // Walking back to mining area
     }
 
@@ -168,6 +170,20 @@ public class SuperMiner extends Module {
     // to dig straight down into, or an occluded/excluded pocket — so stopping
     // would strand legitimate descent.
     private static final int CRUMB_STOP_MIN = 8;
+
+    // Sweep ladder ascent (LadderAscentPolicy / LadderColumnScan /
+    // LadderDismountPolicy; docs/superpowers/specs/2026-07-08-superminer-ladder-ascent-design.md):
+    // when the sweep is starved at a mined-out bottom, walk to the nearest
+    // ladder column and climb until minable blocks appear.
+    private static final int ASCENT_STARVE_TICKS = 50;        // 2.5s of confirmed starvation before committing
+    private static final int ASCENT_COOLDOWN_TICKS = 300;     // 15s: commit to the new layer after a dismount
+    private static final int ASCENT_RESEARCH_COOLDOWN = 100;  // 5s between ladder scans while starved
+    private static final int LADDER_SEARCH_RADIUS = 24;       // horizontal ladder-scan radius (blocks)
+    private static final int LADDER_SCAN_DOWN = 4;            // ladder-scan Y window below the feet...
+    private static final int LADDER_SCAN_UP = 8;              // ...and above (entries matter, tops extend live)
+    private static final int LADDER_EXCLUSION_TTL = 600;      // 30s: retry failed columns later
+    private static final int CLIMB_STUCK_TICKS = 40;          // 2s without rising -> abort the climb
+    private static final float CLIMB_PITCH = -35f;            // look up the ladder while climbing
     // Sweep "layer done → descend" trigger (see LayerDescentPolicy). Once the
     // reachable at-or-above-feet blocks in range have thinned to at most
     // DESCEND_UPPER_THIN_MAX while at least DESCEND_FLOOR_SOLID_MIN mineable
@@ -535,6 +551,13 @@ public class SuperMiner extends Module {
         .build()
     );
 
+    private final Setting<Boolean> climbLadders = sgPathfinder.add(new BoolSetting.Builder()
+        .name("climb-ladders")
+        .description("When the area is mined out, walk to the nearest ladder and climb up until minable blocks appear. Sweep mode without a fixed area only.")
+        .defaultValue(true)
+        .build()
+    );
+
     private final Setting<Boolean> useSneak = sgPathfinder.add(new BoolSetting.Builder()
         .name("use-sneak")
         .description("Hold sneak while mining (releases when jumping).")
@@ -840,6 +863,8 @@ public class SuperMiner extends Module {
     private int diagWinStuckExcluded = 0;   // unbreakable blocks excluded this window (STUCK_BREAK_TICKS)
     private int diagWinFrontDrillTicks = 0; // MINING ticks the front-drill preemption supplied the aim
     private int diagWinReseeds = 0;          // mid-episode sweep-face re-seeds this window (stale-face re-aims)
+    private int diagWinClimbTicks = 0;       // ticks spent in CLIMBING this window
+    private int diagWinAscents = 0;          // ladder ascents triggered this window
     private long bpsWatchId = Long.MIN_VALUE; // block under the crosshair we're breaking (accurate BPS count)
     private MinerState diagLastState = null;
 
@@ -939,6 +964,20 @@ public class SuperMiner extends Module {
     // occluding / wrong tool) — skipped by every mining selector for a TTL so the
     // sweep never freezes on them. See STUCK_BREAK_TICKS.
     private WalkTargetExclusions stuckBlocks = new WalkTargetExclusions(STUCK_BLOCK_TTL);
+
+    // Sweep ladder ascent runtime state (see tickAscent). ascentColumn != null
+    // means an ascent is in flight: approaching the base while state==WALKING,
+    // riding up while state==CLIMBING.
+    private WalkTargetExclusions ladderExclusions = new WalkTargetExclusions(LADDER_EXCLUSION_TTL);
+    private LadderColumnScan.Column ascentColumn = null;
+    private BlockPos ascentBase = null;       // ladder column base cell
+    private BlockPos ascentApproach = null;   // walkable cell to path to (in front of the ladder)
+    private int ascentStarvedTicks = 0;
+    private int ascentCooldown = 0;
+    private int ladderResearchCooldown = 0;
+    private double climbMaxY = -Double.MAX_VALUE;
+    private int climbNoProgressTicks = 0;
+    private BlockPos dismountTarget = null;   // floor cell chosen to step off onto
     private int stuckWatchTicks = 0;   // consecutive held-crosshair ticks the watched block hasn't broken
     private BlockPos standSpotTarget = null;
     private BlockPos standSpotCache = null;
@@ -983,6 +1022,7 @@ public class SuperMiner extends Module {
             case IDLE -> "Idle";
             case MINING -> "Mining";
             case WALKING -> "Walk";
+            case CLIMBING -> "Climb";
             case RETURNING -> "Return";
         };
         if (useArea.get() && layerMining.get()) {
@@ -1007,6 +1047,7 @@ public class SuperMiner extends Module {
         diagLastState = null;
         diagWinBrokeDown = diagWinBrokeFlat = 0;
         diagWinMiningTicks = diagWinWalkingTicks = diagWinIdleTicks = 0;
+        diagWinClimbTicks = diagWinAscents = 0;
         diagWinStateFlips = diagWinStallTicks = diagWinTransitions = diagWinSnaps = 0;
         diagWinCandSum = diagWinWalkPastReachable = diagWinFwdTicks = 0;
         diagWinStuckExcluded = diagWinFrontDrillTicks = diagWinReseeds = 0;
@@ -1050,6 +1091,10 @@ public class SuperMiner extends Module {
         aimRefValid = false;
 
         walkExclusions = new WalkTargetExclusions(WALK_EXCLUSION_TTL);
+        ladderExclusions = new WalkTargetExclusions(LADDER_EXCLUSION_TTL);
+        resetAscent();
+        ascentCooldown = 0;
+        ladderResearchCooldown = 0;
         walkExclusionClearCooldown = 0;
         stuckBlocks = new WalkTargetExclusions(STUCK_BLOCK_TTL);
         stuckWatchTicks = 0;
@@ -1088,6 +1133,7 @@ public class SuperMiner extends Module {
     @Override
     public void onDeactivate() {
         exitState(state);
+        resetAscent();
         blocksToMine.clear();
         blocksToMineSet.clear();
         targetBlock = null;
@@ -1118,6 +1164,17 @@ public class SuperMiner extends Module {
     // =========================================================================
     // State Machine
     // =========================================================================
+
+    /** Drops any in-flight ascent (approach or climb) without touching cooldowns. */
+    private void resetAscent() {
+        ascentColumn = null;
+        ascentBase = null;
+        ascentApproach = null;
+        dismountTarget = null;
+        climbMaxY = -Double.MAX_VALUE;
+        climbNoProgressTicks = 0;
+        ascentStarvedTicks = 0;
+    }
 
     private void setState(MinerState newState) {
         if (state == newState) return;
@@ -1161,6 +1218,7 @@ public class SuperMiner extends Module {
                 pathCooldown = 0;
                 if (s == MinerState.RETURNING) returnTarget = null;
             }
+            case CLIMBING -> releaseAllKeys();
             default -> {}
         }
     }
@@ -1201,6 +1259,11 @@ public class SuperMiner extends Module {
                 returnTarget = null;
                 walkingStuckTicks = 0;
                 progressDest = null;
+            }
+            case CLIMBING -> {
+                climbMaxY = -Double.MAX_VALUE;
+                climbNoProgressTicks = 0;
+                dismountTarget = null;
             }
             default -> {}
         }
@@ -1337,6 +1400,9 @@ public class SuperMiner extends Module {
         walkExclusions.tick();
         stuckBlocks.tick();
         if (walkExclusionClearCooldown > 0) walkExclusionClearCooldown--;
+        ladderExclusions.tick();
+        if (ascentCooldown > 0) ascentCooldown--;
+        if (ladderResearchCooldown > 0) ladderResearchCooldown--;
 
         // Handle layer progression
         if (useArea.get() && layerMining.get()) {
@@ -1419,6 +1485,7 @@ public class SuperMiner extends Module {
         switch (state) {
             case MINING -> diagWinMiningTicks++;
             case WALKING, RETURNING -> diagWinWalkingTicks++;
+            case CLIMBING -> diagWinClimbTicks++;
             case IDLE -> diagWinIdleTicks++;
         }
         if (diagLastState != null && diagLastState != state) diagWinStateFlips++;
@@ -1434,15 +1501,16 @@ public class SuperMiner extends Module {
         int fwdPct = diagWinMiningTicks > 0 ? diagWinFwdTicks * 100 / diagWinMiningTicks : 0;
         int frontPct = diagWinMiningTicks > 0 ? diagWinFrontDrillTicks * 100 / diagWinMiningTicks : 0;
         ChatUtils.info("[SM diag %.1fs] %.1f BPS (down %d / flat %d) | eases/blk %.1f snap %d/%d | "
-                + "stall %d | state M%d W%d I%d flips %d | fwd %d%% front %d%% reseed %d | cand~%.1f | stuck %d/%d",
+                + "stall %d | state M%d W%d C%d I%d flips %d | fwd %d%% front %d%% reseed %d asc %d | cand~%.1f | stuck %d/%d",
             elapsed / 1000.0, bps, diagWinBrokeDown, diagWinBrokeFlat, easesPerBlock,
             diagWinSnaps, diagWinTransitions,
-            diagWinStallTicks, diagWinMiningTicks, diagWinWalkingTicks, diagWinIdleTicks,
-            diagWinStateFlips, fwdPct, frontPct, diagWinReseeds, avgCand, diagWinStuckExcluded, stuckBlocks.size());
+            diagWinStallTicks, diagWinMiningTicks, diagWinWalkingTicks, diagWinClimbTicks, diagWinIdleTicks,
+            diagWinStateFlips, fwdPct, frontPct, diagWinReseeds, diagWinAscents, avgCand, diagWinStuckExcluded, stuckBlocks.size());
 
         diagWinStartMs = now;
         diagWinBrokeDown = diagWinBrokeFlat = 0;
         diagWinMiningTicks = diagWinWalkingTicks = diagWinIdleTicks = 0;
+        diagWinClimbTicks = diagWinAscents = 0;
         diagWinStateFlips = diagWinStallTicks = diagWinTransitions = diagWinSnaps = 0;
         diagWinCandSum = diagWinWalkPastReachable = diagWinFwdTicks = 0;
         diagWinStuckExcluded = diagWinFrontDrillTicks = diagWinReseeds = 0;
