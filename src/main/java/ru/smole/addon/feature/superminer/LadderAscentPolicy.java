@@ -37,4 +37,20 @@ public final class LadderAscentPolicy {
     public static boolean shouldAscend(int starvedTicks, int starveMinTicks, int cooldownTicks) {
         return starvedTicks >= starveMinTicks && cooldownTicks <= 0;
     }
+
+    /**
+     * Whether the whole scan cube holds too little work to bother staying —
+     * the second leg of "starved". Strict starvation (no viable mass at all)
+     * proved too narrow in-game: a mined-out mine bottom keeps a scatter of
+     * tiny 3-block pockets, each "viable" to the walk-target scorer, so the
+     * bot ground pockets instead of climbing to the big mass above. A sweep
+     * at ~20 BPS clears {@code poorAreaMin} blocks in seconds; below that
+     * total the ladder trip wins.
+     *
+     * @param totalBlocks how many minable blocks the scan found in range
+     * @param poorAreaMin threshold; {@code <= 0} disables the poor-area check
+     */
+    public static boolean areaPoor(int totalBlocks, int poorAreaMin) {
+        return poorAreaMin > 0 && totalBlocks < poorAreaMin;
+    }
 }
