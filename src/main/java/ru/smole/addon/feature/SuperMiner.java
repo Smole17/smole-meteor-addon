@@ -1457,14 +1457,20 @@ public class SuperMiner extends Module {
         double avgCand = diagWinMiningTicks > 0 ? (double) diagWinCandSum / diagWinMiningTicks : 0.0;
         int fwdPct = diagWinMiningTicks > 0 ? diagWinFwdTicks * 100 / diagWinMiningTicks : 0;
         int frontPct = diagWinMiningTicks > 0 ? diagWinFrontDrillTicks * 100 / diagWinMiningTicks : 0;
+        // Depth-cap readout: "layers-below-top / cap" (d >= cap means the cap is
+        // actively suppressing descent this window), or "off" when the cap does
+        // not apply (area mode or disabled) so the log never shows a meaningless
+        // depth for a cap that isn't governing.
+        boolean capOn = !useArea.get() && maxDescentDepth.get() > 0;
+        String depthStr = (capOn && cycleTopY != Integer.MIN_VALUE && mc.player != null)
+            ? (cycleTopY - mc.player.getBlockPos().getY()) + "/" + maxDescentDepth.get()
+            : "off";
         ChatUtils.info("[SM diag %.1fs] %.1f BPS (down %d / flat %d) | eases/blk %.1f snap %d/%d | "
-                + "stall %d | state M%d W%d I%d flips %d | fwd %d%% front %d%% reseed %d depth %d/%d | cand~%.1f | stuck %d/%d",
+                + "stall %d | state M%d W%d I%d flips %d | fwd %d%% front %d%% reseed %d depth %s | cand~%.1f | stuck %d/%d",
             elapsed / 1000.0, bps, diagWinBrokeDown, diagWinBrokeFlat, easesPerBlock,
             diagWinSnaps, diagWinTransitions,
             diagWinStallTicks, diagWinMiningTicks, diagWinWalkingTicks, diagWinIdleTicks,
-            diagWinStateFlips, fwdPct, frontPct, diagWinReseeds,
-            (cycleTopY == Integer.MIN_VALUE || mc.player == null) ? 0 : cycleTopY - mc.player.getBlockPos().getY(),
-            maxDescentDepth.get(),
+            diagWinStateFlips, fwdPct, frontPct, diagWinReseeds, depthStr,
             avgCand, diagWinStuckExcluded, stuckBlocks.size());
 
         diagWinStartMs = now;
