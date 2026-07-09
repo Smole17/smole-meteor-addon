@@ -181,6 +181,7 @@ public class SuperMiner extends Module {
     // when the sweep is starved at a mined-out bottom, walk to the nearest
     // ladder column and climb until minable blocks appear.
     private static final int ASCENT_STARVE_TICKS = 50;        // 2.5s of confirmed starvation before committing
+    private static final int ASCENT_MINE_DECAY = 2;          // leaky drain per MINING tick: a sustained vein pins the starve counter to 0 (never abandoned mid-dig), a brief pocket burst only nibbles it (see LadderAscentPolicy.nextStarvedTicks)
     private static final int ASCENT_COOLDOWN_TICKS = 300;     // 15s: commit to the new layer after a dismount
     private static final int ASCENT_RESEARCH_COOLDOWN = 100;  // 5s between ladder scans while starved
     private static final int LADDER_SEARCH_RADIUS = 24;       // horizontal ladder-scan radius (blocks)
@@ -560,6 +561,15 @@ public class SuperMiner extends Module {
         .name("climb-ladders")
         .description("When the area is mined out, walk to the nearest ladder and climb up until minable blocks appear. Sweep mode without a fixed area only.")
         .defaultValue(true)
+        .build()
+    );
+
+    private final Setting<Integer> ascendMinBlocks = sgPathfinder.add(new IntSetting.Builder()
+        .name("ascend-min-blocks")
+        .description("Climb the ladder once FEWER than this many minable blocks remain in scan range, even while a few tiny pockets keep the bot busy. Strict empty/crumbs starvation alone never fires at a bottom scattered with 3-block pockets. NOTE: this counts blocks that match your list filter, so with a SPARSE whitelist (a target rarer than this many in range) the bot treats every spot as worked-out and climbs to look for a denser layer — set this to 0 (or turn off climb-ladders) if you want to grind a sparse whitelist in place. 0 disables this poor-area trigger (climb only on a fully worked-out bottom). Needs climb-ladders on, Sweep mode, no fixed area.")
+        .defaultValue(48)
+        .min(0).max(512).sliderRange(0, 256)
+        .visible(() -> climbLadders.get() && mineMode.get() == MineMode.Sweep && !useArea.get())
         .build()
     );
 
@@ -1738,6 +1748,15 @@ public class SuperMiner extends Module {
         // Thin upper layer? Only reachable at/above-feet blocks count (occluded /
         // behind-a-wall blocks are not "this layer"). Early-out past the threshold
         // so a full layer costs only a handful of reach checks.
+        //
+        // A wider "workable a short reposition away" count was tried (2026-07-09,
+        // descend-nearby-radius/max) to stop descending while blocks still sat up
+        // top. It counted surface-exposed at/above-feet blocks over range*2 with NO
+        // reach/LOS gate — which in a solid area box (use-area, layer-mining off)
+        // is ALWAYS far more than the cap, so descendNow() could never fire, the
+        // floor never unlocked, and the miner ground the top of the box forever
+        // instead of digging down (the "circles the first layer breaking air" bug).
+        // Reverted: descent keys only off the immediately-reachable upper set.
         int upperReachable = 0;
         for (BlockPos pos : blocksToMine) {
             if (pos.getY() < playerPos.getY()) continue;
@@ -2370,7 +2389,18 @@ public class SuperMiner extends Module {
         boolean releaseForWhitelist = false;
         BlockPos cross = getCrosshairBlock();
         if (cross != null && !blocksToMineSet.contains(cross)) releaseForWhitelist = true;
-        setAttackKeyPressed(!breakPaused && !releaseForWhitelist);
+        // Drive the vanilla key DIRECTLY, not via setAttackKeyPressed: that helper
+        // bumps vanilla's timesPressed on every released->pressed edge, which the
+        // server reads as a discrete CLICK. The sweep is a continuous HOLD (mirror
+        // of mineBlockHold's hold path at ~4042), so a momentary release — an
+        // aim==null tick, a whitelist graze, a brief candidate gap while the sweep
+        // is stalled/marginal — must resume as a seamless hold, never machine-gun
+        // into per-tick clicks (a public-server anti-cheat tell). Vanilla continuous
+        // block-breaking is driven by isPressed(), not timesPressed, so a purely
+        // held key still mines at full speed.
+        if (mc.options != null) {
+            mc.options.attackKey.setPressed(!breakPaused && !releaseForWhitelist);
+        }
         if (!breakPaused && useSneak.get() && mc.options != null) {
             mc.options.sneakKey.setPressed(true);
         }
@@ -2786,14 +2816,28 @@ public class SuperMiner extends Module {
             return true;
         }
 
-        // Not ascending: track starvation, maybe trigger. Never interrupt
-        // active mining or an area return — starvation implies neither anyway.
-        if (state == MinerState.MINING || state == MinerState.RETURNING) {
-            ascentStarvedTicks = 0;
-            return false;
-        }
-        boolean starved = blocksToMine.isEmpty() || sweepOnlyCrumbsLeft();
-        ascentStarvedTicks = starved ? ascentStarvedTicks + 1 : 0;
+        // Not ascending: track starvation, maybe trigger. "Starved" has three
+        // legs — an empty scan, a POOR AREA (few total minables in the whole
+        // scan sphere), or the strict crumb-stop test. The poor-area leg is what
+        // fires at a mined-out bottom whose scattered 3-block pockets keep
+        // walkTargetViable=true so the strict test never holds. During MINING
+        // only the poor-area leg counts (and we skip the O(n) crumb scan): the
+        // counter LEAKS rather than hard-resetting there, so brief darts to those
+        // pockets no longer wipe the accrued starvation, while a sustained
+        // productive vein drains it to 0 and is never abandoned mid-dig. A rich
+        // area (not starved) resets it to 0 the same tick. See LadderAscentPolicy.
+        boolean mining = state == MinerState.MINING;
+        boolean poor = LadderAscentPolicy.areaPoor(blocksToMine.size(), ascendMinBlocks.get());
+        boolean starved = mining ? poor
+            : (poor || blocksToMine.isEmpty() || sweepOnlyCrumbsLeft());
+        ascentStarvedTicks = LadderAscentPolicy.nextStarvedTicks(
+            ascentStarvedTicks, starved, mining, ASCENT_MINE_DECAY, ASCENT_STARVE_TICKS);
+
+        // Never START an ascent mid-break; the counter above still accrues so a
+        // poor-area burst carries the progress forward. (RETURNING can't reach
+        // here — the useArea mode-gate above short-circuits first, and RETURNING
+        // only exists in area mode.)
+        if (mining) return false;
         if (!LadderAscentPolicy.shouldAscend(ascentStarvedTicks, ASCENT_STARVE_TICKS, ascentCooldown)) {
             return false;
         }
@@ -2803,9 +2847,15 @@ public class SuperMiner extends Module {
         if (col == null) {
             // No ladder anywhere in range: degrade to today's behaviour
             // (crumb-stop / idle), but don't burn a world scan every tick.
+            if (diagnostics.get())
+                ChatUtils.warning("[SM asc] starved %dt, %d blocks left, no ladder within r=%d",
+                    ascentStarvedTicks, blocksToMine.size(), LADDER_SEARCH_RADIUS);
             ladderResearchCooldown = ASCENT_RESEARCH_COOLDOWN;
             return false;
         }
+        if (diagnostics.get())
+            ChatUtils.info("[SM asc] ascend: %d blocks left, starved %dt -> ladder @ %d,%d,%d",
+                blocksToMine.size(), ascentStarvedTicks, col.x(), col.baseY(), col.z());
         beginAscent(col);
         return true;
     }

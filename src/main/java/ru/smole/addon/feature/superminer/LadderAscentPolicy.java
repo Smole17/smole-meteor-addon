@@ -53,4 +53,38 @@ public final class LadderAscentPolicy {
     public static boolean areaPoor(int totalBlocks, int poorAreaMin) {
         return poorAreaMin > 0 && totalBlocks < poorAreaMin;
     }
+
+    /**
+     * Next value of the starvation accumulator that {@link #shouldAscend} reads.
+     *
+     * <p>The naive counter reset the accumulator to 0 on every MINING tick, so
+     * the brief darts to scattered 3-block pockets at a worked-out bottom (the
+     * {@code M11}/{@code M21} bursts in the diag) kept zeroing it and it never
+     * reached the threshold — the ascent never fired. Instead of a hard reset,
+     * a MINING tick LEAKS the counter by {@code mineDecay}:
+     * <ul>
+     *   <li><b>Rich area</b> ({@code !starved}) — hard-reset to 0, so real work
+     *       reappearing always cancels a pending climb.</li>
+     *   <li><b>Starved, walking</b> — rise by 1. A worked-out bottom is
+     *       WALKING-dominant, so the counter climbs to the threshold.</li>
+     *   <li><b>Starved, mining</b> — fall by {@code mineDecay}. A brief pocket
+     *       burst only nibbles the accrued starvation, but a <em>sustained</em>
+     *       productive vein produces enough consecutive mining ticks to drain
+     *       the counter to 0 and pin it there, so a real vein is never abandoned
+     *       mid-dig to chase the ladder.</li>
+     * </ul>
+     * Clamped to {@code [0, cap]}.
+     *
+     * @param prev       current accumulator value
+     * @param starved    whether this tick is starved (empty / poor-area / crumbs)
+     * @param mining     whether the miner is actively breaking a block this tick
+     * @param mineDecay  leak per mining tick (>= 1 enforced)
+     * @param cap        upper clamp (the starve threshold)
+     */
+    public static int nextStarvedTicks(int prev, boolean starved, boolean mining,
+                                       int mineDecay, int cap) {
+        if (!starved) return 0;
+        int next = mining ? prev - Math.max(1, mineDecay) : prev + 1;
+        return Math.max(0, Math.min(next, cap));
+    }
 }
