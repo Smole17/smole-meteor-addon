@@ -27,9 +27,7 @@ import meteordevelopment.meteorclient.utils.render.color.SettingColor;
 import meteordevelopment.orbit.EventHandler;
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockState;
-import net.minecraft.block.LadderBlock;
 import net.minecraft.block.ShapeContext;
-import net.minecraft.registry.tag.BlockTags;
 import net.minecraft.client.option.KeyBinding;
 import net.minecraft.client.world.ClientWorld;
 import net.minecraft.util.hit.BlockHitResult;
@@ -56,9 +54,6 @@ import ru.smole.addon.feature.superminer.MineMode;
 import ru.smole.addon.feature.superminer.MineVsWalkPolicy;
 import ru.smole.addon.feature.superminer.EaseRotation;
 import ru.smole.addon.feature.superminer.EvalInvalidation;
-import ru.smole.addon.feature.superminer.LadderAscentPolicy;
-import ru.smole.addon.feature.superminer.LadderColumnScan;
-import ru.smole.addon.feature.superminer.LadderDismountPolicy;
 import ru.smole.addon.feature.superminer.FaceScatter;
 import ru.smole.addon.feature.superminer.FrontDrillPolicy;
 import ru.smole.addon.feature.superminer.RotationController;
@@ -89,7 +84,6 @@ public class SuperMiner extends Module {
         IDLE,       // No blocks to mine
         MINING,     // Actively breaking a target block
         WALKING,    // Moving to a block via pathfinder or simple movement
-        CLIMBING,   // Riding a ladder up during a sweep ascent (see tickAscent)
         RETURNING   // Walking back to mining area
     }
 
@@ -176,20 +170,6 @@ public class SuperMiner extends Module {
     // would strand legitimate descent.
     private static final int CRUMB_STOP_MIN = 8;
 
-    // Sweep ladder ascent (LadderAscentPolicy / LadderColumnScan /
-    // LadderDismountPolicy; docs/superpowers/specs/2026-07-08-superminer-ladder-ascent-design.md):
-    // when the sweep is starved at a mined-out bottom, walk to the nearest
-    // ladder column and climb until minable blocks appear.
-    private static final int ASCENT_STARVE_TICKS = 50;        // 2.5s of confirmed starvation before committing
-    private static final int ASCENT_MINE_DECAY = 2;          // leaky drain per MINING tick: a sustained vein pins the starve counter to 0 (never abandoned mid-dig), a brief pocket burst only nibbles it (see LadderAscentPolicy.nextStarvedTicks)
-    private static final int ASCENT_COOLDOWN_TICKS = 300;     // 15s: commit to the new layer after a dismount
-    private static final int ASCENT_RESEARCH_COOLDOWN = 100;  // 5s between ladder scans while starved
-    private static final int LADDER_SEARCH_RADIUS = 24;       // horizontal ladder-scan radius (blocks)
-    private static final int LADDER_SCAN_DOWN = 4;            // ladder-scan Y window below the feet...
-    private static final int LADDER_SCAN_UP = 8;              // ...and above (entries matter, tops extend live)
-    private static final int LADDER_EXCLUSION_TTL = 600;      // 30s: retry failed columns later
-    private static final int CLIMB_STUCK_TICKS = 40;          // 2s without rising -> abort the climb
-    private static final float CLIMB_PITCH = -35f;            // look up the ladder while climbing
     // Sweep "layer done → descend" trigger (see LayerDescentPolicy). Once the
     // reachable at-or-above-feet blocks in range have thinned to at most
     // DESCEND_UPPER_THIN_MAX while at least DESCEND_FLOOR_SOLID_MIN mineable
@@ -557,22 +537,6 @@ public class SuperMiner extends Module {
         .build()
     );
 
-    private final Setting<Boolean> climbLadders = sgPathfinder.add(new BoolSetting.Builder()
-        .name("climb-ladders")
-        .description("When the area is mined out, walk to the nearest ladder and climb up until minable blocks appear. Sweep mode without a fixed area only.")
-        .defaultValue(true)
-        .build()
-    );
-
-    private final Setting<Integer> ascendMinBlocks = sgPathfinder.add(new IntSetting.Builder()
-        .name("ascend-min-blocks")
-        .description("Climb the ladder once FEWER than this many minable blocks remain in scan range, even while a few tiny pockets keep the bot busy. Strict empty/crumbs starvation alone never fires at a bottom scattered with 3-block pockets. NOTE: this counts blocks that match your list filter, so with a SPARSE whitelist (a target rarer than this many in range) the bot treats every spot as worked-out and climbs to look for a denser layer — set this to 0 (or turn off climb-ladders) if you want to grind a sparse whitelist in place. 0 disables this poor-area trigger (climb only on a fully worked-out bottom). Needs climb-ladders on, Sweep mode, no fixed area.")
-        .defaultValue(48)
-        .min(0).max(512).sliderRange(0, 256)
-        .visible(() -> climbLadders.get() && mineMode.get() == MineMode.Sweep && !useArea.get())
-        .build()
-    );
-
     private final Setting<Boolean> useSneak = sgPathfinder.add(new BoolSetting.Builder()
         .name("use-sneak")
         .description("Hold sneak while mining (releases when jumping).")
@@ -878,8 +842,6 @@ public class SuperMiner extends Module {
     private int diagWinStuckExcluded = 0;   // unbreakable blocks excluded this window (STUCK_BREAK_TICKS)
     private int diagWinFrontDrillTicks = 0; // MINING ticks the front-drill preemption supplied the aim
     private int diagWinReseeds = 0;          // mid-episode sweep-face re-seeds this window (stale-face re-aims)
-    private int diagWinClimbTicks = 0;       // ticks spent in CLIMBING this window
-    private int diagWinAscents = 0;          // ladder ascents triggered this window
     private long bpsWatchId = Long.MIN_VALUE; // block under the crosshair we're breaking (accurate BPS count)
     private MinerState diagLastState = null;
 
@@ -980,19 +942,6 @@ public class SuperMiner extends Module {
     // sweep never freezes on them. See STUCK_BREAK_TICKS.
     private WalkTargetExclusions stuckBlocks = new WalkTargetExclusions(STUCK_BLOCK_TTL);
 
-    // Sweep ladder ascent runtime state (see tickAscent). ascentColumn != null
-    // means an ascent is in flight: approaching the base while state==WALKING,
-    // riding up while state==CLIMBING.
-    private WalkTargetExclusions ladderExclusions = new WalkTargetExclusions(LADDER_EXCLUSION_TTL);
-    private LadderColumnScan.Column ascentColumn = null;
-    private BlockPos ascentBase = null;       // ladder column base cell
-    private BlockPos ascentApproach = null;   // walkable cell to path to (in front of the ladder)
-    private int ascentStarvedTicks = 0;
-    private int ascentCooldown = 0;
-    private int ladderResearchCooldown = 0;
-    private double climbMaxY = -Double.MAX_VALUE;
-    private int climbNoProgressTicks = 0;
-    private BlockPos dismountTarget = null;   // floor cell chosen to step off onto
     private int stuckWatchTicks = 0;   // consecutive held-crosshair ticks the watched block hasn't broken
     private BlockPos standSpotTarget = null;
     private BlockPos standSpotCache = null;
@@ -1037,7 +986,6 @@ public class SuperMiner extends Module {
             case IDLE -> "Idle";
             case MINING -> "Mining";
             case WALKING -> "Walk";
-            case CLIMBING -> "Climb";
             case RETURNING -> "Return";
         };
         if (useArea.get() && layerMining.get()) {
@@ -1062,7 +1010,6 @@ public class SuperMiner extends Module {
         diagLastState = null;
         diagWinBrokeDown = diagWinBrokeFlat = 0;
         diagWinMiningTicks = diagWinWalkingTicks = diagWinIdleTicks = 0;
-        diagWinClimbTicks = diagWinAscents = 0;
         diagWinStateFlips = diagWinStallTicks = diagWinTransitions = diagWinSnaps = 0;
         diagWinCandSum = diagWinWalkPastReachable = diagWinFwdTicks = 0;
         diagWinStuckExcluded = diagWinFrontDrillTicks = diagWinReseeds = 0;
@@ -1106,10 +1053,6 @@ public class SuperMiner extends Module {
         aimRefValid = false;
 
         walkExclusions = new WalkTargetExclusions(WALK_EXCLUSION_TTL);
-        ladderExclusions = new WalkTargetExclusions(LADDER_EXCLUSION_TTL);
-        resetAscent();
-        ascentCooldown = 0;
-        ladderResearchCooldown = 0;
         walkExclusionClearCooldown = 0;
         stuckBlocks = new WalkTargetExclusions(STUCK_BLOCK_TTL);
         stuckWatchTicks = 0;
@@ -1148,7 +1091,6 @@ public class SuperMiner extends Module {
     @Override
     public void onDeactivate() {
         exitState(state);
-        resetAscent();
         blocksToMine.clear();
         blocksToMineSet.clear();
         targetBlock = null;
@@ -1179,17 +1121,6 @@ public class SuperMiner extends Module {
     // =========================================================================
     // State Machine
     // =========================================================================
-
-    /** Drops any in-flight ascent (approach or climb) without touching cooldowns. */
-    private void resetAscent() {
-        ascentColumn = null;
-        ascentBase = null;
-        ascentApproach = null;
-        dismountTarget = null;
-        climbMaxY = -Double.MAX_VALUE;
-        climbNoProgressTicks = 0;
-        ascentStarvedTicks = 0;
-    }
 
     private void setState(MinerState newState) {
         if (state == newState) return;
@@ -1233,7 +1164,6 @@ public class SuperMiner extends Module {
                 pathCooldown = 0;
                 if (s == MinerState.RETURNING) returnTarget = null;
             }
-            case CLIMBING -> releaseAllKeys();
             default -> {}
         }
     }
@@ -1274,11 +1204,6 @@ public class SuperMiner extends Module {
                 returnTarget = null;
                 walkingStuckTicks = 0;
                 progressDest = null;
-            }
-            case CLIMBING -> {
-                climbMaxY = -Double.MAX_VALUE;
-                climbNoProgressTicks = 0;
-                dismountTarget = null;
             }
             default -> {}
         }
@@ -1415,9 +1340,6 @@ public class SuperMiner extends Module {
         walkExclusions.tick();
         stuckBlocks.tick();
         if (walkExclusionClearCooldown > 0) walkExclusionClearCooldown--;
-        ladderExclusions.tick();
-        if (ascentCooldown > 0) ascentCooldown--;
-        if (ladderResearchCooldown > 0) ladderResearchCooldown--;
 
         // Handle layer progression
         if (useArea.get() && layerMining.get()) {
@@ -1434,16 +1356,6 @@ public class SuperMiner extends Module {
         // If we were returning but are now back inside, transition out
         if (state == MinerState.RETURNING) {
             setState(MinerState.IDLE);
-        }
-
-        // Sweep ladder ascent: when the bottom is mined out, walk to the
-        // nearest ladder and climb until minable blocks appear. Must run
-        // BEFORE the empty-blocks and crumb-stop early-returns below — both
-        // fire in exactly the starved situation the ascent exists for, and
-        // neither may stomp an active approach/climb.
-        if (tickAscent()) {
-            diagTick();
-            return;
         }
 
         // No blocks -> IDLE
@@ -1482,7 +1394,6 @@ public class SuperMiner extends Module {
             case IDLE -> tickIdle();
             case MINING -> tickMining();
             case WALKING -> tickWalking();
-            case CLIMBING -> tickClimbing(); // normally unreachable: tickAscent owns CLIMBING ticks
             case RETURNING -> tickReturning(); // fallthrough safety
         }
 
@@ -1511,7 +1422,6 @@ public class SuperMiner extends Module {
         switch (state) {
             case MINING -> diagWinMiningTicks++;
             case WALKING, RETURNING -> diagWinWalkingTicks++;
-            case CLIMBING -> diagWinClimbTicks++;
             case IDLE -> diagWinIdleTicks++;
         }
         if (diagLastState != null && diagLastState != state) diagWinStateFlips++;
@@ -1527,16 +1437,15 @@ public class SuperMiner extends Module {
         int fwdPct = diagWinMiningTicks > 0 ? diagWinFwdTicks * 100 / diagWinMiningTicks : 0;
         int frontPct = diagWinMiningTicks > 0 ? diagWinFrontDrillTicks * 100 / diagWinMiningTicks : 0;
         ChatUtils.info("[SM diag %.1fs] %.1f BPS (down %d / flat %d) | eases/blk %.1f snap %d/%d | "
-                + "stall %d | state M%d W%d C%d I%d flips %d | fwd %d%% front %d%% reseed %d asc %d | cand~%.1f | stuck %d/%d",
+                + "stall %d | state M%d W%d I%d flips %d | fwd %d%% front %d%% reseed %d | cand~%.1f | stuck %d/%d",
             elapsed / 1000.0, bps, diagWinBrokeDown, diagWinBrokeFlat, easesPerBlock,
             diagWinSnaps, diagWinTransitions,
-            diagWinStallTicks, diagWinMiningTicks, diagWinWalkingTicks, diagWinClimbTicks, diagWinIdleTicks,
-            diagWinStateFlips, fwdPct, frontPct, diagWinReseeds, diagWinAscents, avgCand, diagWinStuckExcluded, stuckBlocks.size());
+            diagWinStallTicks, diagWinMiningTicks, diagWinWalkingTicks, diagWinIdleTicks,
+            diagWinStateFlips, fwdPct, frontPct, diagWinReseeds, avgCand, diagWinStuckExcluded, stuckBlocks.size());
 
         diagWinStartMs = now;
         diagWinBrokeDown = diagWinBrokeFlat = 0;
         diagWinMiningTicks = diagWinWalkingTicks = diagWinIdleTicks = 0;
-        diagWinClimbTicks = diagWinAscents = 0;
         diagWinStateFlips = diagWinStallTicks = diagWinTransitions = diagWinSnaps = 0;
         diagWinCandSum = diagWinWalkPastReachable = diagWinFwdTicks = 0;
         diagWinStuckExcluded = diagWinFrontDrillTicks = diagWinReseeds = 0;
@@ -2791,322 +2700,6 @@ public class SuperMiner extends Module {
     }
 
     // =========================================================================
-    // Sweep Ladder Ascent (see the 2026-07-08 ladder-ascent design)
-    // =========================================================================
-
-    /**
-     * Ascent driver. Returns true when it owns this tick (an approach or climb
-     * is in flight) — the caller must then skip the normal state tick. When no
-     * ascent is active it only accumulates the starvation counter and fires
-     * the trigger.
-     */
-    private boolean tickAscent() {
-        if (!climbLadders.get() || mineMode.get() != MineMode.Sweep || useArea.get()) {
-            if (ascentColumn != null || state == MinerState.CLIMBING) abortAscent(false);
-            ascentStarvedTicks = 0;
-            return false;
-        }
-
-        if (state == MinerState.CLIMBING) {
-            tickClimbing();
-            return true;
-        }
-        if (ascentColumn != null) {
-            tickAscentApproach();
-            return true;
-        }
-
-        // Not ascending: track starvation, maybe trigger. "Starved" has three
-        // legs — an empty scan, a POOR AREA (few total minables in the whole
-        // scan sphere), or the strict crumb-stop test. The poor-area leg is what
-        // fires at a mined-out bottom whose scattered 3-block pockets keep
-        // walkTargetViable=true so the strict test never holds. During MINING
-        // only the poor-area leg counts (and we skip the O(n) crumb scan): the
-        // counter LEAKS rather than hard-resetting there, so brief darts to those
-        // pockets no longer wipe the accrued starvation, while a sustained
-        // productive vein drains it to 0 and is never abandoned mid-dig. A rich
-        // area (not starved) resets it to 0 the same tick. See LadderAscentPolicy.
-        boolean mining = state == MinerState.MINING;
-        boolean poor = LadderAscentPolicy.areaPoor(blocksToMine.size(), ascendMinBlocks.get());
-        boolean starved = mining ? poor
-            : (poor || blocksToMine.isEmpty() || sweepOnlyCrumbsLeft());
-        ascentStarvedTicks = LadderAscentPolicy.nextStarvedTicks(
-            ascentStarvedTicks, starved, mining, ASCENT_MINE_DECAY, ASCENT_STARVE_TICKS);
-
-        // Never START an ascent mid-break; the counter above still accrues so a
-        // poor-area burst carries the progress forward. (RETURNING can't reach
-        // here — the useArea mode-gate above short-circuits first, and RETURNING
-        // only exists in area mode.)
-        if (mining) return false;
-        if (!LadderAscentPolicy.shouldAscend(ascentStarvedTicks, ASCENT_STARVE_TICKS, ascentCooldown)) {
-            return false;
-        }
-        if (ladderResearchCooldown > 0) return false;
-
-        LadderColumnScan.Column col = findLadderColumn();
-        if (col == null) {
-            // No ladder anywhere in range: degrade to today's behaviour
-            // (crumb-stop / idle), but don't burn a world scan every tick.
-            if (diagnostics.get())
-                ChatUtils.warning("[SM asc] starved %dt, %d blocks left, no ladder within r=%d",
-                    ascentStarvedTicks, blocksToMine.size(), LADDER_SEARCH_RADIUS);
-            ladderResearchCooldown = ASCENT_RESEARCH_COOLDOWN;
-            return false;
-        }
-        if (diagnostics.get())
-            ChatUtils.info("[SM asc] ascend: %d blocks left, starved %dt -> ladder @ %d,%d,%d",
-                blocksToMine.size(), ascentStarvedTicks, col.x(), col.baseY(), col.z());
-        beginAscent(col);
-        return true;
-    }
-
-    /**
-     * One-shot world scan for the nearest climbable column. Runs only when the
-     * ascent trigger fires — never per-tick. ~49x49x13 getBlockState calls,
-     * comparable to one scanBlocks() pass.
-     */
-    private LadderColumnScan.Column findLadderColumn() {
-        BlockPos feet = mc.player.getBlockPos();
-        List<LadderColumnScan.Cell> cells = new ArrayList<>();
-        BlockPos.Mutable probe = new BlockPos.Mutable();
-        for (int x = feet.getX() - LADDER_SEARCH_RADIUS; x <= feet.getX() + LADDER_SEARCH_RADIUS; x++) {
-            for (int z = feet.getZ() - LADDER_SEARCH_RADIUS; z <= feet.getZ() + LADDER_SEARCH_RADIUS; z++) {
-                for (int y = feet.getY() - LADDER_SCAN_DOWN; y <= feet.getY() + LADDER_SCAN_UP; y++) {
-                    probe.set(x, y, z);
-                    if (mc.world.getBlockState(probe).isIn(BlockTags.CLIMBABLE)) {
-                        cells.add(new LadderColumnScan.Cell(x, y, z));
-                    }
-                }
-            }
-        }
-        if (cells.isEmpty()) return null;
-        return LadderColumnScan.nearest(
-            LadderColumnScan.group(cells), mc.player.getX(), mc.player.getZ(),
-            c -> ladderExclusions.isExcluded(BlockPos.asLong(c.x(), c.baseY(), c.z())));
-    }
-
-    private void beginAscent(LadderColumnScan.Column col) {
-        ascentColumn = col;
-        ascentBase = new BlockPos(col.x(), col.baseY(), col.z());
-        // Approach the cell in FRONT of the ladder (A* can stand there; the
-        // ladder cell itself has a collision shape A* won't route into), then
-        // push into the ladder for the mount. Vines etc. have no facing —
-        // approach the cell directly.
-        BlockState bs = mc.world.getBlockState(ascentBase);
-        ascentApproach = bs.contains(LadderBlock.FACING)
-            ? ascentBase.offset(bs.get(LadderBlock.FACING))
-            : ascentBase;
-        ascentStarvedTicks = 0;
-        if (diagnostics.get()) diagWinAscents++;
-        setState(MinerState.WALKING);
-    }
-
-    /** WALKING leg of the ascent: get to the ladder base and mount it. */
-    private void tickAscentApproach() {
-        BlockPos feet = mc.player.getBlockPos();
-        boolean inColumn = feet.getX() == ascentColumn.x() && feet.getZ() == ascentColumn.z()
-            && feet.getY() >= ascentColumn.baseY() - 1 && feet.getY() <= ascentColumn.topY();
-        if (inColumn || mc.player.isClimbing()) {
-            setState(MinerState.CLIMBING);
-            return;
-        }
-
-        // The whole point of climbing is finding ore: if a rescan found a real
-        // mass while we walked, drop the ascent and let the normal flow mine it.
-        findWalkTarget();
-        if (walkTargetViable) {
-            resetAscent();
-            setState(MinerState.IDLE);
-            return;
-        }
-
-        nextTarget = ascentBase; // render the goal
-
-        double dx = ascentApproach.getX() + 0.5 - mc.player.getX();
-        double dz = ascentApproach.getZ() + 0.5 - mc.player.getZ();
-        boolean nearApproach = dx * dx + dz * dz <= 1.5 * 1.5;
-        BlockPos dest = nearApproach ? ascentBase : ascentApproach;
-
-        if (checkNoProgress(dest)) {
-            abortAscent(true); // can't reach this column — try another later
-            return;
-        }
-        if (usePathfinder.get() && autoWalk.get() && !nearApproach) {
-            handlePathfinding(dest);
-        } else {
-            // Final push into the ladder cell (or the whole trip when the
-            // pathfinder is off) — moveToward pre-rotates and walks straight.
-            moveToward(dest);
-        }
-    }
-
-    /** CLIMBING leg: ride the ladder up until the dismount policy says stop. */
-    private void tickClimbing() {
-        BlockPos feet = mc.player.getBlockPos();
-
-        // Dismount leg: walk off the ladder onto the chosen floor cell.
-        if (dismountTarget != null) {
-            double ddx = dismountTarget.getX() + 0.5 - mc.player.getX();
-            double ddz = dismountTarget.getZ() + 0.5 - mc.player.getZ();
-            boolean arrived = ddx * ddx + ddz * ddz <= 0.25
-                || (mc.player.isOnGround() && !mc.player.isClimbing());
-            if (arrived) {
-                finishAscent();
-                return;
-            }
-            moveToward(dismountTarget);
-            return;
-        }
-
-        // Knocked off / walked off: on the ground away from the column. Not
-        // the ladder's fault — no exclusion; the trigger may retry it.
-        boolean inColumn = feet.getX() == ascentColumn.x() && feet.getZ() == ascentColumn.z();
-        if (!mc.player.isClimbing() && !inColumn && mc.player.isOnGround()) {
-            abortAscent(false);
-            return;
-        }
-
-        // The scan window clips topY at +8; while nearing the top, extend it
-        // live so a tall shaft is not mistaken for "ran out of ladder".
-        if (feet.getY() >= ascentColumn.topY() - 2) {
-            BlockPos.Mutable up = new BlockPos.Mutable(
-                ascentColumn.x(), ascentColumn.topY() + 1, ascentColumn.z());
-            while (mc.world.getBlockState(up).isIn(BlockTags.CLIMBABLE)) {
-                ascentColumn = new LadderColumnScan.Column(
-                    ascentColumn.x(), ascentColumn.z(), ascentColumn.baseY(), up.getY());
-                up.setY(up.getY() + 1);
-            }
-        }
-
-        // Y-progress watchdog.
-        double y = mc.player.getY();
-        if (y > climbMaxY + 0.05) {
-            climbMaxY = y;
-            climbNoProgressTicks = 0;
-        } else {
-            climbNoProgressTicks++;
-        }
-
-        BlockPos exit = standableExit(feet);
-        LadderDismountPolicy.Decision d = LadderDismountPolicy.decide(
-            climbMassNearby(),
-            exit != null,
-            feet.getY() >= ascentColumn.topY(),
-            climbNoProgressTicks,
-            CLIMB_STUCK_TICKS);
-
-        switch (d) {
-            case DISMOUNT -> dismountTarget = exit;
-            case ABORT -> abortAscent(true);
-            case CONTINUE -> {
-                // Face the ladder's wall, look up, hold forward — vanilla
-                // climbing does the rest. No mining from the ladder.
-                turnTowardWalk(climbYaw(feet), CLIMB_PITCH);
-                mc.options.forwardKey.setPressed(true);
-                mc.options.jumpKey.setPressed(false);
-                mc.options.sprintKey.setPressed(false);
-                mc.options.sneakKey.setPressed(false); // sneak freezes the climb
-                nextTarget = new BlockPos(ascentColumn.x(), ascentColumn.topY(), ascentColumn.z());
-            }
-        }
-    }
-
-    /**
-     * A viable cluster within horizontal reach at a height workable from here
-     * (feet-1 .. feet+2) — the "saw ore while climbing" dismount cue. Same
-     * 5x5x5 cluster counting as scanWalkTarget, but Y-banded so an old mass
-     * far below (walk-exclusion expiry) can't pull the miner back down.
-     */
-    private boolean climbMassNearby() {
-        if (blocksToMine.isEmpty()) return false;
-        BlockPos feet = mc.player.getBlockPos();
-        double r = range.get() * 1.5;
-        double rSq = r * r;
-        BlockPos.Mutable probe = new BlockPos.Mutable();
-        for (BlockPos pos : blocksToMine) {
-            int dy = pos.getY() - feet.getY();
-            if (dy < -1 || dy > 2) continue;
-            double dx = pos.getX() + 0.5 - mc.player.getX();
-            double dz = pos.getZ() + 0.5 - mc.player.getZ();
-            if (dx * dx + dz * dz > rSq) continue;
-            int cluster = 0;
-            for (int cx = -2; cx <= 2; cx++) {
-                for (int cy = -2; cy <= 2; cy++) {
-                    for (int cz = -2; cz <= 2; cz++) {
-                        probe.set(pos.getX() + cx, pos.getY() + cy, pos.getZ() + cz);
-                        if (blocksToMineSet.contains(probe)) cluster++;
-                    }
-                }
-            }
-            if (WalkTargetPolicy.viable(cluster)) return true;
-        }
-        return false;
-    }
-
-    /**
-     * The best standable cell next to the ladder at the current climb height,
-     * or null. Prefers the side with the most candidates around it, so the
-     * dismount steps toward the mass it is about to mine.
-     */
-    private BlockPos standableExit(BlockPos feet) {
-        BlockPos cell = new BlockPos(ascentColumn.x(), feet.getY(), ascentColumn.z());
-        BlockPos best = null;
-        int bestNear = -1;
-        for (Direction dir : Direction.Type.HORIZONTAL) {
-            BlockPos n = cell.offset(dir);
-            if (!MovementHelper.isSafeToStandAt(mc.world, n)) continue;
-            int near = 0;
-            for (BlockPos pos : blocksToMine) {
-                if (Math.abs(pos.getY() - n.getY()) <= 2
-                    && Math.abs(pos.getX() - n.getX()) <= 4
-                    && Math.abs(pos.getZ() - n.getZ()) <= 4) near++;
-            }
-            if (near > bestNear) {
-                bestNear = near;
-                best = n;
-            }
-        }
-        return best;
-    }
-
-    /** Yaw that faces the ladder's supporting wall (a climbing player's view). */
-    private float climbYaw(BlockPos feet) {
-        BlockPos cell = new BlockPos(ascentColumn.x(), feet.getY(), ascentColumn.z());
-        BlockState s = mc.world.getBlockState(cell);
-        if (s.contains(LadderBlock.FACING)) {
-            return dirYaw(s.get(LadderBlock.FACING).getOpposite());
-        }
-        // Vines etc.: face any solid horizontal neighbour (the wall).
-        for (Direction dir : Direction.Type.HORIZONTAL) {
-            BlockPos n = cell.offset(dir);
-            if (mc.world.getBlockState(n).isSolidBlock(mc.world, n)) return dirYaw(dir);
-        }
-        return mc.player.getYaw();
-    }
-
-    /** Player yaw looking along a horizontal direction (same formula as moveToward). */
-    private static float dirYaw(Direction dir) {
-        return (float) Math.toDegrees(Math.atan2(dir.getOffsetZ(), dir.getOffsetX())) - 90f;
-    }
-
-    /** Successful dismount: commit to this layer for the cooldown, back to IDLE. */
-    private void finishAscent() {
-        releaseAllKeys();
-        ascentCooldown = ASCENT_COOLDOWN_TICKS;
-        resetAscent();
-        setState(MinerState.IDLE);
-    }
-
-    /** Abort the ascent; excludeColumn=false when the failure wasn't the ladder's fault. */
-    private void abortAscent(boolean excludeColumn) {
-        if (excludeColumn && ascentBase != null) ladderExclusions.exclude(ascentBase.asLong());
-        ladderResearchCooldown = ASCENT_RESEARCH_COOLDOWN;
-        resetAscent();
-        releaseAllKeys();
-        if (state != MinerState.IDLE) setState(MinerState.IDLE);
-    }
-
-    // =========================================================================
     // State: RETURNING
     // =========================================================================
 
@@ -3628,43 +3221,38 @@ public class SuperMiner extends Module {
         double rangeSq = range.get() * range.get();
         double miningDistSq = miningDistance.get() * miningDistance.get();
 
-        // A ladder-ascent approach must not be parked by the "still mining
-        // here" gate below: the reachable crumbs around a starved bottom are
-        // exactly what the ascent is leaving behind.
-        if (ascentColumn == null) {
-            // Count reachable blocks within mining distance
-            int blocksWithinMiningDist = 0;
-            for (BlockPos block : blocksToMine) {
-                Vec3d blockCenter = Vec3d.ofCenter(block);
-                double distSq = eyePos.squaredDistanceTo(blockCenter);
-                if (distSq <= miningDistSq && distSq <= rangeSq && reachableFromEye(block)) {
-                    blocksWithinMiningDist++;
-                }
+        // Count reachable blocks within mining distance
+        int blocksWithinMiningDist = 0;
+        for (BlockPos block : blocksToMine) {
+            Vec3d blockCenter = Vec3d.ofCenter(block);
+            double distSq = eyePos.squaredDistanceTo(blockCenter);
+            if (distSq <= miningDistSq && distSq <= rangeSq && reachableFromEye(block)) {
+                blocksWithinMiningDist++;
             }
+        }
 
-            // If we have reachable blocks, check minBlocksToMove threshold
-            if (blocksWithinMiningDist > 0) {
-                if (initialBlocksInRange == 0) initialBlocksInRange = blocksWithinMiningDist;
+        // If we have reachable blocks, check minBlocksToMove threshold
+        if (blocksWithinMiningDist > 0) {
+            if (initialBlocksInRange == 0) initialBlocksInRange = blocksWithinMiningDist;
 
-                double remainingPercent = (blocksWithinMiningDist * 100.0) / Math.max(initialBlocksInRange, 1);
-                if (remainingPercent > (100.0 - minBlocksToMove.get())) {
-                    // Still mining - stop moving
-                    if (pathExecutor != null && pathExecutor.isActive()) {
-                        pathExecutor.stop();
-                        pathExecutor.releaseAllKeys();
-                    } else {
-                        // The direct-reposition fast-path drives movement via
-                        // moveToward with the executor stopped, so its forward/sprint
-                        // keys are not the executor's to release — clear them here, or
-                        // the player keeps walking while we mean to hold and mine.
-                        releaseAllKeys();
-                    }
-                    return;
+            double remainingPercent = (blocksWithinMiningDist * 100.0) / Math.max(initialBlocksInRange, 1);
+            if (remainingPercent > (100.0 - minBlocksToMove.get())) {
+                // Still mining - stop moving
+                if (pathExecutor != null && pathExecutor.isActive()) {
+                    pathExecutor.stop();
+                    pathExecutor.releaseAllKeys();
+                } else {
+                    // The direct-reposition fast-path drives movement via
+                    // moveToward with the executor stopped, so its forward/sprint
+                    // keys are not the executor's to release — clear them here, or
+                    // the player keeps walking while we mean to hold and mine.
+                    releaseAllKeys();
                 }
-                initialBlocksInRange = 0;
-            } else {
-                initialBlocksInRange = 0;
+                return;
             }
+            initialBlocksInRange = 0;
+        } else {
+            initialBlocksInRange = 0;
         }
 
         // Trivial reposition on simple terrain: walk straight there this tick,

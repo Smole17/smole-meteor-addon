@@ -1,5 +1,8 @@
 # SuperMiner — Sweep ladder ascent (climb out of a mined-out bottom)
 
+> **SUPERSEDED (2026-07-09):** the ladder-ascent feature was removed. See
+> `docs/superpowers/specs/2026-07-09-superminer-descent-depth-cap-design.md`.
+
 **Date:** 2026-07-08
 **Status:** approved (design)
 
