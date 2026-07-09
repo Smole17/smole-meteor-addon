@@ -46,6 +46,7 @@ import ru.smole.addon.feature.superminer.BreakAction;
 import ru.smole.addon.feature.superminer.BreakCadenceController;
 import ru.smole.addon.feature.superminer.BreakTier;
 import ru.smole.addon.feature.superminer.BreakTiming;
+import ru.smole.addon.feature.superminer.DescentDepthPolicy;
 import ru.smole.addon.feature.superminer.DigDownPolicy;
 import ru.smole.addon.feature.superminer.DirectRepositionPolicy;
 import ru.smole.addon.feature.superminer.LayerDescentPolicy;
@@ -537,6 +538,15 @@ public class SuperMiner extends Module {
         .build()
     );
 
+    private final Setting<Integer> maxDescentDepth = sgPathfinder.add(new IntSetting.Builder()
+        .name("max-descent-depth")
+        .description("How many layers below the TOP of the mine the bot may dig before descent is blocked. It then strip-mines the top band and lets the mine's reset teleport it back up, instead of boring to the bottom and stalling at ~1 BPS. If the band runs out of blocks in range it descends anyway (no lock-up). 0 disables the cap (legacy descent). Sweep mode, no fixed area.")
+        .defaultValue(5)
+        .min(0).max(64).sliderRange(0, 32)
+        .visible(() -> mineMode.get() == MineMode.Sweep && !useArea.get())
+        .build()
+    );
+
     private final Setting<Boolean> useSneak = sgPathfinder.add(new BoolSetting.Builder()
         .name("use-sneak")
         .description("Hold sneak while mining (releases when jumping).")
@@ -824,6 +834,13 @@ public class SuperMiner extends Module {
     private boolean stuckOverrideTick = false;
     private boolean stuckOverrideValid = false;
 
+    // Free-Sweep descent depth cap (see DescentDepthPolicy /
+    // docs/superpowers/specs/2026-07-09-superminer-descent-depth-cap-design.md):
+    // the top of the current mine = the highest feet-Y seen this cycle. A mine
+    // reset teleports the player to the top, which raises feet-Y, so max() re-
+    // anchors this to the mine top automatically (free-Sweep has no reset event).
+    private int cycleTopY = Integer.MIN_VALUE;
+
     // Target
     private BlockPos targetBlock = null;
     private BlockPos nextTarget = null;
@@ -1058,6 +1075,7 @@ public class SuperMiner extends Module {
         stuckWatchTicks = 0;
         descendNowValid = false;
         stuckOverrideValid = false;
+        cycleTopY = mc.player != null ? mc.player.getBlockPos().getY() : Integer.MIN_VALUE;
         standSpotTarget = null;
         standSpotCache = null;
         walkTargetCached = null;
@@ -1330,6 +1348,9 @@ public class SuperMiner extends Module {
         descendNowValid = false;
         stuckOverrideValid = false;
 
+        int feetYNow = mc.player.getBlockPos().getY();
+        if (cycleTopY == Integer.MIN_VALUE || feetYNow > cycleTopY) cycleTopY = feetYNow;
+
         // Periodic block scan (throttle the empty-area rescan off every-tick)
         scanTicks++;
         if (scanTicks >= SCAN_INTERVAL || (blocksToMine.isEmpty() && scanTicks >= EMPTY_SCAN_INTERVAL)) {
@@ -1437,11 +1458,14 @@ public class SuperMiner extends Module {
         int fwdPct = diagWinMiningTicks > 0 ? diagWinFwdTicks * 100 / diagWinMiningTicks : 0;
         int frontPct = diagWinMiningTicks > 0 ? diagWinFrontDrillTicks * 100 / diagWinMiningTicks : 0;
         ChatUtils.info("[SM diag %.1fs] %.1f BPS (down %d / flat %d) | eases/blk %.1f snap %d/%d | "
-                + "stall %d | state M%d W%d I%d flips %d | fwd %d%% front %d%% reseed %d | cand~%.1f | stuck %d/%d",
+                + "stall %d | state M%d W%d I%d flips %d | fwd %d%% front %d%% reseed %d depth %d/%d | cand~%.1f | stuck %d/%d",
             elapsed / 1000.0, bps, diagWinBrokeDown, diagWinBrokeFlat, easesPerBlock,
             diagWinSnaps, diagWinTransitions,
             diagWinStallTicks, diagWinMiningTicks, diagWinWalkingTicks, diagWinIdleTicks,
-            diagWinStateFlips, fwdPct, frontPct, diagWinReseeds, avgCand, diagWinStuckExcluded, stuckBlocks.size());
+            diagWinStateFlips, fwdPct, frontPct, diagWinReseeds,
+            (cycleTopY == Integer.MIN_VALUE || mc.player == null) ? 0 : cycleTopY - mc.player.getBlockPos().getY(),
+            maxDescentDepth.get(),
+            avgCand, diagWinStuckExcluded, stuckBlocks.size());
 
         diagWinStartMs = now;
         diagWinBrokeDown = diagWinBrokeFlat = 0;
@@ -1646,6 +1670,16 @@ public class SuperMiner extends Module {
         return descendNowTick;
     }
 
+    /** Any still-mineable in-list block above the cap Y — the escape-valve input
+     *  for the descent depth cap. blocksToMine is the current scan set; early-out
+     *  on the first qualifying block. */
+    private boolean bandHasMass(int capY) {
+        for (BlockPos pos : blocksToMine) {
+            if (pos.getY() > capY) return true;
+        }
+        return false;
+    }
+
     private boolean computeDescendNow() {
         if (mineMode.get() != MineMode.Sweep) return false;
         if (mc.player == null || mc.world == null || blocksToMine.isEmpty()) return false;
@@ -1653,6 +1687,19 @@ public class SuperMiner extends Module {
         Vec3d eyePos = mc.player.getEyePos();
         BlockPos playerPos = mc.player.getBlockPos();
         double rangeSq = range.get() * range.get();
+
+        // Depth cap (free-Sweep top-band strip-mining): refuse to dig below the
+        // allowed band while it still has workable mass above the cap. The
+        // existing top-down selectors then mine the walls/upper mass instead of
+        // the floor, so no extra mining code is needed. Escape valve: an empty
+        // band lets descent proceed rather than lock up. See DescentDepthPolicy.
+        if (!useArea.get() && maxDescentDepth.get() > 0) {
+            int capY = cycleTopY - maxDescentDepth.get();
+            if (DescentDepthPolicy.capped(playerPos.getY(), cycleTopY, maxDescentDepth.get(),
+                    bandHasMass(capY))) {
+                return false;
+            }
+        }
 
         // Thin upper layer? Only reachable at/above-feet blocks count (occluded /
         // behind-a-wall blocks are not "this layer"). Early-out past the threshold
