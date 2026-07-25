@@ -1,5 +1,6 @@
 package ru.smole.addon.feature;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -8,8 +9,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
+import java.util.concurrent.ThreadLocalRandom;
 
 import meteordevelopment.meteorclient.events.game.GameJoinedEvent;
+import meteordevelopment.meteorclient.events.game.GameLeftEvent;
+import meteordevelopment.meteorclient.events.game.ReceiveMessageEvent;
 import meteordevelopment.meteorclient.events.packets.PacketEvent;
 import meteordevelopment.meteorclient.events.render.Render3DEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
@@ -23,8 +27,8 @@ import meteordevelopment.meteorclient.settings.EnumSetting;
 import meteordevelopment.meteorclient.settings.IntSetting;
 import meteordevelopment.meteorclient.settings.Setting;
 import meteordevelopment.meteorclient.settings.SettingGroup;
-import meteordevelopment.meteorclient.settings.StringSetting;
 import meteordevelopment.meteorclient.systems.modules.Module;
+import meteordevelopment.meteorclient.utils.network.MeteorExecutor;
 import meteordevelopment.meteorclient.utils.player.ChatUtils;
 import meteordevelopment.meteorclient.utils.render.color.SettingColor;
 import meteordevelopment.orbit.EventHandler;
@@ -43,6 +47,7 @@ import net.minecraft.util.shape.VoxelShape;
 import net.minecraft.world.BlockView;
 import net.minecraft.world.RaycastContext;
 import ru.smole.addon.SmoleAddon;
+import ru.smole.addon.event.network.DisconnectEvent;
 import ru.smole.addon.feature.superminer.AimReferencePolicy;
 import ru.smole.addon.feature.superminer.AimSafety;
 import ru.smole.addon.feature.superminer.BlockEval;
@@ -72,6 +77,18 @@ import ru.smole.addon.feature.superminer.WalkTargetPolicy;
 import ru.smole.addon.feature.superminer.failsafe.FailsafeReaction;
 import ru.smole.addon.feature.superminer.failsafe.FailsafeType;
 import ru.smole.addon.feature.superminer.failsafe.SuperMinerFailsafe;
+import ru.smole.addon.feature.superminer.webhook.ChatWatch;
+import ru.smole.addon.feature.superminer.webhook.DiscordTransport;
+import ru.smole.addon.feature.superminer.webhook.GameScreenshotSource;
+import ru.smole.addon.feature.superminer.webhook.HealthWatch;
+import ru.smole.addon.feature.superminer.webhook.NotifyEvent;
+import ru.smole.addon.feature.superminer.webhook.NotifyKind;
+import ru.smole.addon.feature.superminer.webhook.ScreenshotSource;
+import ru.smole.addon.feature.superminer.webhook.SessionStats;
+import ru.smole.addon.feature.superminer.webhook.Severity;
+import ru.smole.addon.feature.superminer.webhook.WebhookDispatcher;
+import ru.smole.addon.feature.superminer.webhook.WebhookNotifier;
+import ru.smole.addon.feature.superminer.webhook.WebhookSettings;
 import ru.smole.addon.mixin.IKeyBindingAccessor;
 import ru.smole.addon.pathfinder.AStarPathfinder;
 import ru.smole.addon.pathfinder.BlockStateAccessor;
@@ -232,6 +249,7 @@ public class SuperMiner extends Module {
     private final SettingGroup sgPathfinder = settings.createGroup("Pathfinder");
     private final SettingGroup sgFilter = settings.createGroup("Block Filter");
     private final SettingGroup sgFailsafe = settings.createGroup("Failsafe");
+    private final SettingGroup sgWebhook = settings.createGroup("Webhook");
     private final SettingGroup sgRender = settings.createGroup("Render");
 
     // --- General ---
@@ -836,22 +854,6 @@ public class SuperMiner extends Module {
         .build()
     );
 
-    private final Setting<String> webhookUrl = sgFailsafe.add(new StringSetting.Builder()
-        .name("webhook-url")
-        .description("Discord webhook URL to post failsafe trips to. Empty = off. NOTE: this sends the trip reason, the reaction and your coordinates to Discord over the network.")
-        .defaultValue("")
-        .visible(failsafe::get)
-        .build()
-    );
-
-    private final Setting<String> webhookMention = sgFailsafe.add(new StringSetting.Builder()
-        .name("webhook-mention")
-        .description("Posted as the message text before the report, e.g. @everyone or <@your-id>. Empty = no ping.")
-        .defaultValue("")
-        .visible(() -> failsafe.get() && !webhookUrl.get().isBlank())
-        .build()
-    );
-
     // --- Render ---
 
     private final Setting<Boolean> render = sgRender.add(new BoolSetting.Builder()
@@ -1080,6 +1082,33 @@ public class SuperMiner extends Module {
     // volatile: written on the client thread in onActivate, read on the netty
     // thread by the packet handler.
     private volatile SuperMinerFailsafe failsafeLayer;
+
+    // --- Webhook ---
+    //
+    // The module publishes facts; every judgement about what to do with them lives
+    // in the webhook package. See WebhookDispatcher for why the rate limits are
+    // per-kind and not one shared window.
+
+    private final WebhookSettings webhookSettings = new WebhookSettings(sgWebhook);
+
+    /** How many chat lines to keep. Larger than the maximum context setting so
+     *  raising that setting mid-session still has history to draw on. */
+    private static final int CHAT_RING = 64;
+    /** Frames stop arriving entirely when the window is minimised; give up after
+     *  this and send the text. */
+    private static final long SHOT_DEADLINE_MS = 2_000L;
+    /** Re-arm band for the low-health report, in HP. */
+    private static final double LOW_HEALTH_HYSTERESIS = 2.0;
+
+    private final ChatWatch chatWatch = new ChatWatch(CHAT_RING);
+    private final SessionStats sessionStats = new SessionStats();
+    private final HealthWatch healthWatch = new HealthWatch();
+    private final DiscordTransport webhookHttp = new DiscordTransport();
+
+    private GameScreenshotSource screenshotSource;
+    private WebhookNotifier notifier;
+    private long lastStatusMs;
+
     private boolean cameraOwned = false;      // did the last frame actually apply our rotation?
     private final java.util.Random rotRandom = new java.util.Random();
     private boolean driveRotation = false;   // may the frame handler move the head?
@@ -1310,10 +1339,29 @@ public class SuperMiner extends Module {
             slew.reset();
             lastRotFrameMs = Long.MIN_VALUE;
         }
+
+        long webhookActivateNow = nowMs();
+        sessionStats.start(webhookActivateNow);
+        healthWatch.reset();
+        chatWatch.clear();
+        lastStatusMs = webhookActivateNow;
+        notifier().reset();
+        if (webhookSettings.sessionEnabled()) {
+            notify(NotifyEvent.of(NotifyKind.SESSION_START,
+                "SuperMiner started", "Mining has begun.").withoutScreenshot());
+        }
     }
 
     @Override
     public void onDeactivate() {
+        if (webhookSettings.sessionEnabled()) {
+            long webhookDeactivateNow = nowMs();
+            notify(NotifyEvent.of(NotifyKind.SESSION_END, "SuperMiner stopped",
+                    "The session has ended.")
+                .withoutScreenshot()
+                .withFields(sessionFields(webhookDeactivateNow)));
+        }
+
         exitState(state);
         blocksToMine.clear();
         blocksToMineSet.clear();
@@ -1483,7 +1531,17 @@ public class SuperMiner extends Module {
         // frame keeps pinning it to the last target from the previous mining tick.
         driveRotation = false;
 
+        // Driven before the player-null guard below: on disconnect mc.player goes
+        // null, and if this were gated on it the capture state machine would never
+        // be ticked again and a queued notification would never time out — the
+        // exact silent failure this feature exists to prevent.
+        long webhookNow = nowMs();
+        if (screenshotSource != null) screenshotSource.tick(webhookNow);
+
         if (mc.player == null || mc.world == null) return;
+
+        sessionStats.recordPosition(mc.player.getX(), mc.player.getY(), mc.player.getZ());
+        pollWebhookSources(webhookNow);
 
         // Observation mode: watch the player mine by hand, control nothing.
         if (debugObserveManual.get()) { observeManualMining(); return; }
@@ -1496,10 +1554,20 @@ public class SuperMiner extends Module {
         long failsafeNow = nowMs();
         FailsafeType tripped = failsafeLayer == null ? null
             : failsafeLayer.tick(failsafeConfig(), failsafeNow);
-        if (tripped != null && failsafe.get() && failsafeReaction.get() == FailsafeReaction.Disable) {
-            standDown();
-            toggle();
-            return;
+        if (tripped != null) {
+            boolean disabling = failsafe.get() && failsafeReaction.get() == FailsafeReaction.Disable;
+            notify(NotifyEvent.of(NotifyKind.FAILSAFE,
+                    "Failsafe: " + tripped.label(),
+                    "Reaction: " + failsafeReaction.get())
+                // A failsafe that ends the session outranks one that pauses it: the
+                // first needs someone at the keyboard, the second recovers alone.
+                .withSeverity(disabling ? Severity.CRITICAL : Severity.WARN)
+                .withFields(sessionFields(failsafeNow)));
+            if (disabling) {
+                standDown();
+                toggle();
+                return;
+            }
         }
         if (failsafeLayer != null && failsafeLayer.holdsControl(failsafeNow)) {
             standDown();
@@ -1571,6 +1639,7 @@ public class SuperMiner extends Module {
             BlockPos w = BlockPos.fromLong(bpsWatchId);
             if (mc.world.getBlockState(w).isAir()) {
                 brokeThisTick = true;
+                sessionStats.recordBreak(nowMs());
                 mineStallTicks = 0;
                 noBreakMiningTicks = 0;
                 sweepReaimNearest = false; // a real break means the stall is over
@@ -4978,6 +5047,95 @@ public class SuperMiner extends Module {
         );
     }
 
+    /** Built on first use because it needs {@code mc}, which is not available at
+     *  field-initialisation time. */
+    private WebhookNotifier notifier() {
+        if (notifier == null) {
+            screenshotSource = new GameScreenshotSource(mc, SHOT_DEADLINE_MS);
+            notifier = new WebhookNotifier(
+                new WebhookDispatcher(),
+                screenshotSource,
+                // Off the game thread: an HTTP round trip on the client thread would
+                // stall the tick, and a stalled tick is its own tell.
+                (url, contentType, body, nowMs) -> MeteorExecutor.execute(
+                    () -> webhookHttp.post(url, contentType, body, nowMs)),
+                new WebhookNotifier.Context() {
+                    @Override
+                    public List<String> chatContext(int lines) {
+                        return chatWatch.lastLines(lines);
+                    }
+
+                    @Override
+                    public String footer() {
+                        String server = mc.getCurrentServerEntry() != null
+                            ? mc.getCurrentServerEntry().address : "singleplayer";
+                        String who = mc.player != null ? mc.player.getGameProfile().name() : "?";
+                        return server + " — " + who;
+                    }
+
+                    @Override
+                    public String isoTimestamp(long nowMs) {
+                        return Instant.ofEpochMilli(nowMs).toString();
+                    }
+                },
+                MeteorExecutor::execute,
+                () -> "smole" + Long.toHexString(ThreadLocalRandom.current().nextLong()));
+        }
+        return notifier;
+    }
+
+    /** Publish a fact. Everything about whether and how it is delivered is decided
+     *  inside the webhook package. */
+    private void notify(NotifyEvent event) {
+        if (webhookSettings.url().isBlank()) return;
+        notifier().post(event, webhookSettings.config(), webhookSettings.imageQuality(), nowMs());
+    }
+
+    private List<NotifyEvent.Field> sessionFields(long nowMs) {
+        long uptime = sessionStats.uptimeMs(nowMs);
+        return List.of(
+            new NotifyEvent.Field("Uptime",
+                String.format(java.util.Locale.ROOT, "%d min", uptime / 60_000L), true),
+            new NotifyEvent.Field("Blocks", Integer.toString(sessionStats.blocksBroken()), true),
+            new NotifyEvent.Field("BPS",
+                String.format(java.util.Locale.ROOT, "%.1f", sessionStats.bps(nowMs)), true),
+            new NotifyEvent.Field("Position",
+                String.format(java.util.Locale.ROOT, "%.0f %.0f %.0f",
+                    sessionStats.lastX(), sessionStats.lastY(), sessionStats.lastZ()), true));
+    }
+
+    /** The webhook sources that are polled rather than pushed. */
+    private void pollWebhookSources(long nowMs) {
+        if (webhookSettings.url().isBlank()) return;
+
+        switch (healthWatch.poll(mc.player.getHealth(),
+                webhookSettings.lowHealth(), LOW_HEALTH_HYSTERESIS)) {
+            case DEATH -> notify(NotifyEvent.of(NotifyKind.DEATH, "You died",
+                String.format(java.util.Locale.ROOT, "at %.0f %.0f %.0f",
+                    sessionStats.lastX(), sessionStats.lastY(), sessionStats.lastZ())));
+            case LOW_HEALTH -> notify(NotifyEvent.of(NotifyKind.LOW_HEALTH, "Low health",
+                String.format(java.util.Locale.ROOT, "%.1f HP left", mc.player.getHealth())));
+            case NONE -> { }
+        }
+
+        if (webhookSettings.stuckEnabled()
+            && sessionStats.stuckNow(nowMs, webhookSettings.stuckMinutes() * 60_000L)) {
+            notify(NotifyEvent.of(NotifyKind.STUCK, "Not mining",
+                    "No block has broken in " + webhookSettings.stuckMinutes() + " min.")
+                .withFields(sessionFields(nowMs)));
+        }
+
+        if (webhookSettings.statusEnabled()
+            && nowMs - lastStatusMs >= webhookSettings.statusIntervalMinutes() * 60_000L) {
+            lastStatusMs = nowMs;
+            notify(NotifyEvent.of(NotifyKind.STATUS, "SuperMiner status",
+                    String.format(java.util.Locale.ROOT, "%.1f HP · %.0f food",
+                        mc.player.getHealth(),
+                        (float) mc.player.getHungerManager().getFoodLevel()))
+                .withFields(sessionFields(nowMs)));
+        }
+    }
+
     /** Netty thread. The layer only translates and queues here — reading the world
      *  or the player off the client thread is a data race. */
     @EventHandler
@@ -4991,6 +5149,49 @@ public class SuperMiner extends Module {
     @EventHandler
     private void onGameJoined(GameJoinedEvent event) {
         if (failsafeLayer != null) failsafeLayer.onWorldChange(failsafeConfig(), nowMs());
+    }
+
+    /** Client thread. Every line is remembered; only some are worth reporting. */
+    @EventHandler
+    private void onReceiveMessage(ReceiveMessageEvent event) {
+        String line = event.getMessage().getString();
+        chatWatch.record(line);
+
+        if (!webhookSettings.chatEnabled() || webhookSettings.url().isBlank()) return;
+        if (mc.player == null) return;
+
+        String self = mc.player.getGameProfile().name();
+        if (ChatWatch.isAboutMe(line, self, webhookSettings.chatKeywords())) {
+            notify(NotifyEvent.of(NotifyKind.CHAT_MENTION, "Mentioned in chat", line));
+        }
+    }
+
+    /** Main client thread, not netty: {@code ClientConnection} only stores the
+     *  disconnect reason and closes the channel when {@code channelInactive} fires
+     *  on netty, but {@code handleDisconnection()} — which actually invokes
+     *  {@code onDisconnected} and triggers this event — runs from
+     *  {@code ClientConnection.tick()}, driven by {@code MinecraftClient.tick()}.
+     *  Still must not block here: the actual HTTP send is handed to
+     *  {@link MeteorExecutor} inside {@link #notifier()} precisely so this path
+     *  never stalls the client, and {@link WebhookNotifier#post} is synchronised
+     *  and safe to call from any thread regardless. No screenshot: by the time
+     *  this fires the world is gone, and the reason string already carries what
+     *  the operator needs — requesting a frame here would only risk a capture
+     *  that can never complete. */
+    @EventHandler
+    private void onDisconnect(DisconnectEvent event) {
+        notify(NotifyEvent.of(NotifyKind.DISCONNECT, "Disconnected",
+                event.getReason() == null || event.getReason().isBlank()
+                    ? "No reason given." : event.getReason())
+            .withoutScreenshot()
+            .withFields(sessionFields(nowMs())));
+    }
+
+    /** The world went away. Nothing to capture any more, so release the camera state
+     *  the same way a deactivate would. */
+    @EventHandler
+    private void onGameLeft(GameLeftEvent event) {
+        chatWatch.clear();
     }
 
     private void releaseAllKeys() {
