@@ -43,6 +43,13 @@ class ChatWatchTest {
     }
 
     @Test
+    void asking_for_a_negative_count_returns_none() {
+        ChatWatch w = new ChatWatch(10);
+        w.record("a");
+        assertEquals(List.of(), w.lastLines(-1));
+    }
+
+    @Test
     void blank_and_null_lines_are_not_recorded() {
         ChatWatch w = new ChatWatch(10);
         w.record(null);
@@ -80,6 +87,19 @@ class ChatWatchTest {
     @Test
     void someone_else_saying_my_name_still_counts() {
         assertTrue(ChatWatch.isAboutMe("<Admin> Steve, stop", "Steve", List.of()));
+    }
+
+    @Test
+    void our_tag_appearing_mid_line_in_someone_elses_message_still_counts() {
+        // Only a *leading* speaker tag marks a line as our own outgoing message.
+        // The same tag text later in someone else's line is still about us.
+        assertTrue(ChatWatch.isAboutMe(
+            "<Admin> tell <Steve> to stop mining here", "Steve", List.of()));
+    }
+
+    @Test
+    void leading_whitespace_before_our_own_tag_is_still_our_own_message() {
+        assertFalse(ChatWatch.isAboutMe("   <Steve> anyone here?", "Steve", List.of()));
     }
 
     @Test

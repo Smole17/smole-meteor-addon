@@ -54,7 +54,12 @@ public final class ChatWatch {
 
     /**
      * @param selfName our player name; blank disables name matching entirely rather
-     *                 than matching every line
+     *                 than matching every line. A line is treated as our own outgoing
+     *                 message — and so not a mention of us — only when the vanilla
+     *                 speaker tag {@code <selfName>} appears at the very start of the
+     *                 line (leading whitespace aside); the same tag appearing later in
+     *                 the line, e.g. inside someone else's message about us, still
+     *                 counts as a mention.
      * @param keywords extra triggers; blank entries are ignored for the same reason
      */
     public static boolean isAboutMe(String line, String selfName, List<String> keywords) {
@@ -63,8 +68,10 @@ public final class ChatWatch {
 
         if (selfName != null && !selfName.isBlank()) {
             String self = selfName.toLowerCase(Locale.ROOT);
-            // The vanilla speaker tag: this line is ours, not about us.
-            if (!haystack.contains("<" + self + ">") && haystack.contains(self)) return true;
+            // The vanilla speaker tag only counts as "ours" when it leads the line;
+            // the same text later in the line is someone else talking about us.
+            boolean ownMessage = haystack.stripLeading().startsWith("<" + self + ">");
+            if (!ownMessage && haystack.contains(self)) return true;
         }
 
         if (keywords != null) {
