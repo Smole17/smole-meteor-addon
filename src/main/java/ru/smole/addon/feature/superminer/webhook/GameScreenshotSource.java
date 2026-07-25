@@ -93,6 +93,11 @@ public final class GameScreenshotSource implements ScreenshotSource {
     private boolean gameArrived;
     private Frame inventoryFrame;
     private boolean inventoryArrived;
+    /** Bumped whenever a request starts ({@link #pollQueue}) or ends ({@link #finish}).
+     *  A capture lambda captures the value at issue time and, on firing, must compare
+     *  it against the live value before touching the frame fields — see the capture
+     *  methods below for why. */
+    private long generation;
 
     public GameScreenshotSource(MinecraftClient mc, long deadlineMs) {
         this.mc = mc;
@@ -150,6 +155,7 @@ public final class GameScreenshotSource implements ScreenshotSource {
     private void pollQueue(long nowMs) {
         QueuedRequest req = queue.poll();
         if (req == null) return;
+        generation++; // a new request owns the frame fields from here on
         callback = req.callback();
         wantInventory = req.withInventory();
         startedMs = nowMs;
@@ -162,10 +168,17 @@ public final class GameScreenshotSource implements ScreenshotSource {
     }
 
     private void requestGame() {
+        long gen = generation;
         ScreenshotRecorder.takeScreenshot(mc.getFramebuffer(), image -> {
             // Runs later, once the GPU fence signals, but still on the client
-            // thread. Copy now: the native buffer behind this image dies with
-            // the callback.
+            // thread — possibly many ticks later, e.g. while the window is
+            // minimised and no frame ever renders to drain the fenced task. By
+            // the time it fires, the deadline may already have finished this
+            // request and a new one may already own the frame fields. A late
+            // callback from an abandoned capture must be DROPPED, not applied,
+            // or it silently clobbers (or satisfies) a request that isn't its
+            // own — hence the generation check before touching anything.
+            if (gen != generation) return;
             try {
                 gameFrame = new Frame(image.copyPixelsArgb(), image.getWidth(), image.getHeight());
             } catch (Throwable t) {
@@ -198,7 +211,19 @@ public final class GameScreenshotSource implements ScreenshotSource {
     }
 
     private void requestInventory() {
+        // Recheck rather than trust the state from afterGame(): the operator has had
+        // the whole settle window to close or replace the screen we opened, and this
+        // image leaves the machine, so an unintended screen must never be captured.
+        if (!inventoryOpenedByUs || !(mc.currentScreen instanceof InventoryScreen)) {
+            closeInventory();
+            finish(gameFrame, null);
+            return;
+        }
+        long gen = generation;
         ScreenshotRecorder.takeScreenshot(mc.getFramebuffer(), image -> {
+            // See requestGame() for why a generation mismatch must be dropped, not
+            // applied.
+            if (gen != generation) return;
             try {
                 inventoryFrame = new Frame(image.copyPixelsArgb(), image.getWidth(), image.getHeight());
             } catch (Throwable t) {
@@ -224,6 +249,7 @@ public final class GameScreenshotSource implements ScreenshotSource {
     }
 
     private void finish(Frame game, Frame inventory) {
+        generation++; // disown the frame fields: any capture still in flight is now stale
         BiConsumer<Frame, Frame> cb = callback;
         callback = null;
         stage = Stage.IDLE;
