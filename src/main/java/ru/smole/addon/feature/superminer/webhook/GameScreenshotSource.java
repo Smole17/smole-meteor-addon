@@ -99,10 +99,22 @@ public final class GameScreenshotSource implements ScreenshotSource {
         this.deadlineMs = deadlineMs;
     }
 
-    /** Enqueue only. Touches no other state — safe to call from any thread. */
+    /** Enqueue only — except for the one path below that must still complete a
+     *  callback rather than merely drop it. Safe to call from any thread. */
     @Override
     public void request(boolean withInventory, BiConsumer<Frame, Frame> callback) {
-        if (queue.size() >= MAX_QUEUED) queue.poll();
+        if (queue.size() >= MAX_QUEUED) {
+            // Unlike SuperMinerFailsafe's packet queue, this queue holds callbacks,
+            // not just data: a dropped packet loses only data, but a dropped callback
+            // strands a promise — the evicted caller would never learn its capture
+            // finished, so its notification would queue forever and never release
+            // its slot. Completing it with (null, null) here keeps the "invoked
+            // exactly once on every path" contract and sends that caller's message
+            // text-only, which is the intended degradation. Do not simplify this
+            // back to a bare poll().
+            QueuedRequest evicted = queue.poll();
+            if (evicted != null) evicted.callback().accept(null, null);
+        }
         queue.add(new QueuedRequest(withInventory, callback));
     }
 
