@@ -1345,7 +1345,13 @@ public class SuperMiner extends Module {
         healthWatch.reset();
         chatWatch.clear();
         lastStatusMs = webhookActivateNow;
-        notifier().reset();
+        // Reset only what already exists: notifier() is the lazy builder, so calling
+        // it unconditionally here would construct a WebhookNotifier (and a
+        // GameScreenshotSource) on every activation, including the overwhelmingly
+        // common case of a user who has never set a webhook URL. A notifier built
+        // later, on first notify(), starts with clean per-kind rate limits anyway,
+        // so there is nothing to lose by skipping the reset when none exists yet.
+        if (notifier != null) notifier.reset();
         if (webhookSettings.sessionEnabled()) {
             notify(NotifyEvent.of(NotifyKind.SESSION_START,
                 "SuperMiner started", "Mining has begun.").withoutScreenshot());
