@@ -30,9 +30,16 @@ import ru.smole.addon.SmoleAddon;
  * one step per {@link #tick}, taking as many ticks as the async capture and the
  * inventory settle time require.
  *
- * <p><b>Pixels are copied inside the capture callback.</b> {@link NativeImage} wraps a
- * native buffer that is freed when the callback returns, so {@code copyPixelsArgb()}
- * happens immediately and everything downstream works on a plain {@code int[]}.
+ * <p><b>The capture callback owns the image and must close it.</b> {@link NativeImage}
+ * wraps a buffer allocated with {@code MemoryUtil.nmemAlloc}; {@code close()} is the
+ * only path to {@code nmemFree}, and there is no {@code Cleaner} and no finalizer
+ * behind it. {@link ScreenshotRecorder#takeScreenshot} closes only its {@code
+ * MappedView} and its {@code GpuBuffer} — ownership of the image transfers to the
+ * consumer, exactly as vanilla's own consumer treats it. So every path through both
+ * callbacks below closes the image, and does the pixel copy first: at 1080p a missed
+ * close leaks ~8 MB of off-heap memory per capture, invisible in the JVM heap and
+ * visible only as RSS growth over precisely the long unattended sessions this feature
+ * exists to serve. Everything downstream works on the copied {@code int[]}.
  * {@code copyPixelsArgb()} is used rather than the deprecated, RGBA-only
  * {@code makePixelArray()}; it returns the same ARGB layout {@link JpegEncoder#encode}
  * expects.
@@ -45,14 +52,16 @@ import ru.smole.addon.SmoleAddon;
  * whenever another screen is already open, so we never reach into a container the
  * operator opened.
  *
- * <p><b>Requests cross threads through a bounded queue.</b> {@link #request} can be
- * called off the client thread — the notifier may be reacting to a netty-thread event
- * such as a disconnect — so it does nothing but hand the request to a queue and
- * return, the same pattern {@code SuperMinerFailsafe.onPacket} uses in this codebase
- * for the same reason. Everything else — {@link #tick}, the capture callbacks, the
- * frame fields — runs only on the client thread: the fenced capture callback fires
- * from inside the main render loop, not from a separate GPU thread, so none of those
- * fields need synchronisation of their own. Only the request queue crosses threads.
+ * <p><b>Requests are decoupled from the state machine by a bounded queue.</b> Every
+ * caller today is on the client thread — including the disconnect path, which reaches
+ * us from {@code ClientConnection.tick()} via {@code MinecraftClient.tick()}, not from
+ * netty — so the concurrent queue is belt-and-braces rather than load-bearing. It is
+ * kept because it also does the job it is named for: {@link #request} never touches
+ * the state machine, it hands the request over and returns, so a capture already in
+ * flight is never disturbed by one arriving behind it. {@link #tick}, {@link #cancel},
+ * the capture callbacks and the frame fields all run on the client thread — the fenced
+ * capture callback fires from inside the main render loop, not from a separate GPU
+ * thread — so none of those fields need synchronisation of their own.
  *
  * <p>A deadline still applies across the whole sequence, because rendering can simply
  * stop — a minimised window on macOS produces no frames at all. When it expires the
@@ -78,8 +87,10 @@ public final class GameScreenshotSource implements ScreenshotSource {
     private final MinecraftClient mc;
     private final long deadlineMs;
 
-    /** Crosses threads: {@link #request} may run on netty. Everything below this
-     *  field is touched only from {@link #tick}, on the client thread. */
+    /** Decouples {@link #request} from the state machine; concurrent because it is
+     *  cheap insurance, not because a caller off the client thread is known. Everything
+     *  below this field is touched only from {@link #tick} and {@link #cancel}, on the
+     *  client thread. */
     private final Queue<QueuedRequest> queue = new ConcurrentLinkedQueue<>();
 
     private Stage stage = Stage.IDLE;
@@ -98,16 +109,27 @@ public final class GameScreenshotSource implements ScreenshotSource {
      *  it against the live value before touching the frame fields — see the capture
      *  methods below for why. */
     private long generation;
+    /** Set while {@link #cancel} is unwinding. Completing a stranded callback re-enters
+     *  this object through {@link #request} — see {@link #cancel} — and anything
+     *  accepted during that window would be stranded all over again. */
+    private boolean draining;
 
     public GameScreenshotSource(MinecraftClient mc, long deadlineMs) {
         this.mc = mc;
         this.deadlineMs = deadlineMs;
     }
 
-    /** Enqueue only — except for the one path below that must still complete a
-     *  callback rather than merely drop it. Safe to call from any thread. */
+    /** Enqueue only — except for the two paths below that must still complete a
+     *  callback rather than merely drop it. */
     @Override
     public void request(boolean withInventory, BiConsumer<Frame, Frame> callback) {
+        if (draining) {
+            // cancel() is mid-drain and nothing will ever tick this queue again on
+            // this activation, so accepting the request would strand it. Complete it
+            // now, text-only, which is the same degradation cancel() itself applies.
+            callback.accept(null, null);
+            return;
+        }
         if (queue.size() >= MAX_QUEUED) {
             // Unlike SuperMinerFailsafe's packet queue, this queue holds callbacks,
             // not just data: a dropped packet loses only data, but a dropped callback
@@ -178,13 +200,19 @@ public final class GameScreenshotSource implements ScreenshotSource {
             // callback from an abandoned capture must be DROPPED, not applied,
             // or it silently clobbers (or satisfies) a request that isn't its
             // own — hence the generation check before touching anything.
-            if (gen != generation) return;
-            try {
-                gameFrame = new Frame(image.copyPixelsArgb(), image.getWidth(), image.getHeight());
-            } catch (Throwable t) {
-                SmoleAddon.LOG.debug("SuperMiner webhook: game frame copy failed", t);
-            } finally {
-                gameArrived = true;
+            //
+            // try-with-resources spans the generation check deliberately: the image is
+            // ours to free on EVERY path, and a stale callback leaks just as much as a
+            // live one. See the class javadoc for why nothing else frees it.
+            try (NativeImage img = image) {
+                if (gen != generation) return;
+                try {
+                    gameFrame = new Frame(img.copyPixelsArgb(), img.getWidth(), img.getHeight());
+                } catch (Throwable t) {
+                    SmoleAddon.LOG.debug("SuperMiner webhook: game frame copy failed", t);
+                } finally {
+                    gameArrived = true;
+                }
             }
         });
         stage = Stage.GAME_PENDING;
@@ -222,14 +250,16 @@ public final class GameScreenshotSource implements ScreenshotSource {
         long gen = generation;
         ScreenshotRecorder.takeScreenshot(mc.getFramebuffer(), image -> {
             // See requestGame() for why a generation mismatch must be dropped, not
-            // applied.
-            if (gen != generation) return;
-            try {
-                inventoryFrame = new Frame(image.copyPixelsArgb(), image.getWidth(), image.getHeight());
-            } catch (Throwable t) {
-                SmoleAddon.LOG.debug("SuperMiner webhook: inventory frame copy failed", t);
-            } finally {
-                inventoryArrived = true;
+            // applied, and why the image is closed on every path including that one.
+            try (NativeImage img = image) {
+                if (gen != generation) return;
+                try {
+                    inventoryFrame = new Frame(img.copyPixelsArgb(), img.getWidth(), img.getHeight());
+                } catch (Throwable t) {
+                    SmoleAddon.LOG.debug("SuperMiner webhook: inventory frame copy failed", t);
+                } finally {
+                    inventoryArrived = true;
+                }
             }
         });
         stage = Stage.INVENTORY_PENDING;
@@ -239,6 +269,67 @@ public final class GameScreenshotSource implements ScreenshotSource {
         if (!inventoryArrived) return;
         closeInventory();
         finish(gameFrame, inventoryFrame);
+    }
+
+    /**
+     * Client thread only. Nothing will tick this object again, so settle every promise
+     * now rather than let it die with the state machine.
+     *
+     * <p>The bug this exists for: {@link WebhookNotifier#post} only <em>enqueues</em> an
+     * event that wants a picture — the send happens in the capture callback. The only
+     * thing that drives that callback is {@link #tick}, and the only thing that drives
+     * {@link #tick} is the module's tick handler. So a module that deactivates with a
+     * capture outstanding — the {@code Disable} failsafe reaction toggles itself off one
+     * statement after publishing a CRITICAL alert, and Meteor deactivates every module
+     * on {@code GameLeftEvent} — silently loses that alert, reason, mention and all.
+     * Deterministically, not as a race.
+     *
+     * <p>So every outstanding callback is invoked with {@code (null, null)}: each
+     * stranded event degrades to a text-only send, which is the same degradation a
+     * failed or timed-out capture already gets, instead of vanishing.
+     *
+     * <p><b>This method re-enters itself.</b> Completing a callback runs notifier code
+     * that may immediately {@link #request} the next queued event; {@link #draining}
+     * makes that request complete on the spot instead of being accepted into a queue
+     * nobody will drain. Recursion depth is bounded by the notifier's queue limit.
+     *
+     * <p>On return: no callback is outstanding, every callback was invoked exactly once,
+     * and the object is IDLE and reusable — a later activation may {@link #request}
+     * normally.
+     */
+    @Override
+    public void cancel() {
+        if (draining) return; // already unwinding; the loop below will reach the rest
+        draining = true;
+        try {
+            // Give back the screen we opened before completing anything: the callbacks
+            // below run notifier code, and leaving our own inventory GUI up on a module
+            // that just stopped is a tell all by itself.
+            closeInventory();
+            // Bumps the generation, so any capture still in flight with the GPU lands
+            // on a stale generation and is dropped (and closed) rather than applied.
+            // Guarded, like the loop below: finish() has already reset every field by
+            // the time it invokes the callback, so a callback that throws leaves this
+            // object consistent — but it must not take the rest of the drain down with
+            // it, or the promises behind it are stranded after all.
+            completeQuietly(() -> finish(null, null));
+
+            QueuedRequest req;
+            while ((req = queue.poll()) != null) {
+                QueuedRequest r = req;
+                completeQuietly(() -> r.callback().accept(null, null));
+            }
+        } finally {
+            draining = false;
+        }
+    }
+
+    private static void completeQuietly(Runnable completion) {
+        try {
+            completion.run();
+        } catch (Throwable t) {
+            SmoleAddon.LOG.debug("SuperMiner webhook: cancelled capture callback threw", t);
+        }
     }
 
     private void closeInventory() {

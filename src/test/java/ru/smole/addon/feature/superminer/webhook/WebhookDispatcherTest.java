@@ -57,6 +57,23 @@ class WebhookDispatcherTest {
     }
 
     @Test
+    void one_rate_limited_kind_does_not_consume_another_kinds_window() {
+        // The test above uses STATUS and DISCONNECT, and both have minIntervalMs == 0,
+        // so both short-circuit before the per-kind map is ever consulted — collapsing
+        // the EnumMap to a single shared long leaves it green. This one does not: both
+        // kinds carry a real 60s window, so both go through the map, and 1s apart a
+        // shared window would suppress the second. This is the class's entire reason
+        // for existing; if this test goes, so does the guarantee.
+        WebhookDispatcher d = new WebhookDispatcher();
+        assertTrue(d.decide(event(NotifyKind.FAILSAFE), all(), 0L).send());
+        assertTrue(d.decide(event(NotifyKind.LOW_HEALTH), all(), 1000L).send(),
+            "LOW_HEALTH has its own window; FAILSAFE 1s earlier must not close it");
+        // And each window is still enforced within its own kind.
+        assertFalse(d.decide(event(NotifyKind.FAILSAFE), all(), 2000L).send());
+        assertFalse(d.decide(event(NotifyKind.LOW_HEALTH), all(), 2000L).send());
+    }
+
+    @Test
     void a_flapping_detector_cannot_flood_its_own_channel() {
         WebhookDispatcher d = new WebhookDispatcher();
         int sent = 0;

@@ -1103,7 +1103,13 @@ public class SuperMiner extends Module {
     private final ChatWatch chatWatch = new ChatWatch(CHAT_RING);
     private final SessionStats sessionStats = new SessionStats();
     private final HealthWatch healthWatch = new HealthWatch();
-    private final DiscordTransport webhookHttp = new DiscordTransport();
+
+    /** Built lazily alongside the notifier, never at field-init: its constructor builds
+     *  a JDK {@code HttpClient}, which spins up a selector thread and its own executor.
+     *  Paying that at addon startup for every user — including the overwhelming
+     *  majority who never set a webhook URL — is exactly the cost {@link #notifier} and
+     *  {@link #screenshotSource} are lazy to avoid. */
+    private DiscordTransport webhookHttp;
 
     private GameScreenshotSource screenshotSource;
     private WebhookNotifier notifier;
@@ -1360,6 +1366,18 @@ public class SuperMiner extends Module {
 
     @Override
     public void onDeactivate() {
+        // FIRST, before SESSION_END. A notification that wanted a screenshot is only
+        // enqueued by post(); nothing sends it until the capture callback fires, and the
+        // only thing that drives that capture is onTick — an @EventHandler, which stops
+        // the instant this module is unsubscribed. Every such alert would die here,
+        // deterministically: the Disable failsafe reaction publishes a CRITICAL alert
+        // and toggles off one statement later, and Meteor deactivates every active
+        // module on GameLeftEvent, so a kick right after a chat-mention loses that too.
+        // cancel() completes each stranded request with no frame, so they go out as
+        // text — ahead of the session-end marker, which is the order an operator
+        // reading the channel expects. Null until the first notify() builds it.
+        if (screenshotSource != null) screenshotSource.cancel();
+
         if (webhookSettings.sessionEnabled()) {
             long webhookDeactivateNow = nowMs();
             notify(NotifyEvent.of(NotifyKind.SESSION_END, "SuperMiner stopped",
@@ -1571,6 +1589,12 @@ public class SuperMiner extends Module {
                 .withFields(sessionFields(failsafeNow)));
             if (disabling) {
                 standDown();
+                // toggle() runs onDeactivate() synchronously, which unsubscribes this
+                // handler — and with it the only thing driving the screenshot state
+                // machine. The alert above wants a frame, so it is still only queued at
+                // this point; onDeactivate() cancels the capture first thing, which
+                // flushes it as text. Without that it would be lost outright, and this
+                // is the one alert that most needs to arrive.
                 toggle();
                 return;
             }
@@ -5058,6 +5082,7 @@ public class SuperMiner extends Module {
     private WebhookNotifier notifier() {
         if (notifier == null) {
             screenshotSource = new GameScreenshotSource(mc, SHOT_DEADLINE_MS);
+            webhookHttp = new DiscordTransport();
             notifier = new WebhookNotifier(
                 new WebhookDispatcher(),
                 screenshotSource,
@@ -5081,7 +5106,16 @@ public class SuperMiner extends Module {
 
                     @Override
                     public String isoTimestamp(long nowMs) {
-                        return Instant.ofEpochMilli(nowMs).toString();
+                        // Deliberately ignores nowMs. SuperMiner.nowMs() is
+                        // System.nanoTime()/1e6 — monotonic, with an origin that is
+                        // arbitrary and NOT the epoch — so Instant.ofEpochMilli(nowMs)
+                        // stamps every embed with a 1970 date. Everything else on that
+                        // clock (rate-limit windows, the 429 backoff) only ever takes
+                        // differences, which is exactly why they are correct and this
+                        // is not. This is the one place that needs an absolute
+                        // wall-clock; do not "consistency-fix" it back to nowMs.
+                        // Sub-second drift to the actual send time does not matter.
+                        return Instant.now().toString();
                     }
                 },
                 MeteorExecutor::execute,
@@ -5124,7 +5158,14 @@ public class SuperMiner extends Module {
             case NONE -> { }
         }
 
-        if (webhookSettings.stuckEnabled()
+        // "Not mining" is only news when we were supposed to be mining. While the
+        // failsafe layer holds control we are standing down on purpose — a long pause
+        // easily outlasts the stuck threshold — and reporting that as stuck is a false
+        // alarm about the module doing exactly what it was told. Same notion of
+        // "holding" the tick loop uses to decide whether to stand down.
+        boolean standingDown = failsafeLayer != null && failsafeLayer.holdsControl(nowMs);
+
+        if (webhookSettings.stuckEnabled() && !standingDown
             && sessionStats.stuckNow(nowMs, webhookSettings.stuckMinutes() * 60_000L)) {
             notify(NotifyEvent.of(NotifyKind.STUCK, "Not mining",
                     "No block has broken in " + webhookSettings.stuckMinutes() + " min.")

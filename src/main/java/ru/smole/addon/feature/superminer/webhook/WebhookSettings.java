@@ -23,13 +23,13 @@ import meteordevelopment.meteorclient.settings.StringSetting;
  */
 public final class WebhookSettings {
 
-    /** Downscale width and JPEG quality. Medium is chosen so a frame lands in the low
-     *  hundreds of kilobytes — readable on a phone, quick on a connection that is
-     *  already carrying a game. */
     /** Discord's attachment cap is 8 MB on an unboosted server; stop well short of it
      *  so the JSON part and the multipart framing cannot push a borderline frame over. */
     private static final int MAX_IMAGE_BYTES = 7_500_000;
 
+    /** Downscale width and JPEG quality. Medium is the default so a frame lands in the
+     *  low hundreds of kilobytes — readable on a phone, quick on a connection that is
+     *  already carrying a game. */
     public enum Quality {
         Low(854, 0.70f),
         Medium(1280, 0.85f),

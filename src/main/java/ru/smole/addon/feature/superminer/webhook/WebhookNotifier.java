@@ -43,7 +43,18 @@ public final class WebhookNotifier {
         void post(String url, String contentType, byte[] body, long nowMs);
     }
 
-    /** The ambient facts a message is decorated with. */
+    /**
+     * The ambient facts a message is decorated with.
+     *
+     * <p><b>Every method here is called on the game thread, from {@link #post}</b>, and
+     * the answers are carried on the {@code Pending} record. Implementations read live
+     * client state — the server entry, the player's profile, the chat ring — and
+     * reading any of that from the send worker is a data race against the client thread
+     * that writes it. It bit on the message that can least afford it: {@code DISCONNECT}
+     * fires exactly as the client nulls {@code player} and {@code currentServerEntry},
+     * so the footer either lost the server and account it exists to report, or NPEd on
+     * the worker and was swallowed whole by {@link #dispatch}'s catch.
+     */
     public interface Context {
         List<String> chatContext(int lines);
         String footer();
@@ -66,8 +77,12 @@ public final class WebhookNotifier {
     private final Deque<Pending> queue = new ArrayDeque<>();
     private boolean capturing;
 
+    /** The event plus every ambient fact, resolved on the game thread in {@link #post}
+     *  so that {@link #send} — which runs on a worker — only ever formats strings it was
+     *  handed. See {@link Context}. */
     private record Pending(NotifyEvent event, WebhookDispatcher.Decision decision,
-                           WebhookDispatcher.Config cfg, ImageQuality quality, long nowMs) {}
+                           WebhookDispatcher.Config cfg, ImageQuality quality, long nowMs,
+                           List<String> chat, String footer, String isoTimestamp) {}
 
     public WebhookNotifier(WebhookDispatcher dispatcher, ScreenshotSource screenshots,
                            Transport transport, Context context, Executor executor,
@@ -80,13 +95,30 @@ public final class WebhookNotifier {
         this.boundaries = boundaries;
     }
 
-    /** Safe from any thread — the disconnect path arrives on netty. */
+    /**
+     * Publish a fact. Called on the game thread by every caller today — including the
+     * disconnect path, which reaches the module from {@code ClientConnection.tick()} via
+     * {@code MinecraftClient.tick()}, not from netty. It stays {@code synchronized}
+     * anyway: the lock is uncontended and free, and it is what makes the queue and the
+     * {@code capturing} flag safe against the capture callback, which is the one thing
+     * that genuinely re-enters this object.
+     *
+     * <p>The ambient context is resolved <em>here</em>, on the caller's thread, and
+     * carried on the {@link Pending}. {@link #send} runs on a worker and must not read
+     * client state — see {@link Context}.
+     */
     public synchronized void post(NotifyEvent event, WebhookDispatcher.Config cfg,
                                   ImageQuality quality, long nowMs) {
         WebhookDispatcher.Decision decision = dispatcher.decide(event, cfg, nowMs);
         if (!decision.send()) return;
 
-        Pending pending = new Pending(event, decision, cfg, quality, nowMs);
+        List<String> chat = decision.withChatContext()
+            ? context.chatContext(cfg.chatContextLines())
+            : List.of();
+        if (chat == null) chat = List.of();
+
+        Pending pending = new Pending(event, decision, cfg, quality, nowMs,
+            chat, context.footer(), context.isoTimestamp(nowMs));
         if (!decision.withScreenshot()) {
             dispatch(pending, null, null);
             return;
@@ -165,13 +197,11 @@ public final class WebhookNotifier {
             addImage(parts, names, inventory, "inventory.jpg", pending.quality());
         }
 
-        List<String> chat = pending.decision().withChatContext()
-            ? context.chatContext(pending.cfg().chatContextLines())
-            : List.of();
-
+        // Worker thread: every ambient value below was already resolved on the game
+        // thread in post(). Do not reach back into `context` from here.
         String json = WebhookPayload.discord(BOT_NAME, pending.decision().mention(),
-            pending.event(), chat, context.footer(), names,
-            context.isoTimestamp(pending.nowMs()));
+            pending.event(), pending.chat(), pending.footer(), names,
+            pending.isoTimestamp());
 
         String boundary = boundaries.get();
         byte[] body = MultipartBody.build(boundary, json, parts);
@@ -187,11 +217,13 @@ public final class WebhookNotifier {
                 quality.targetWidth(), quality.quality());
 
             if (jpeg.length > quality.maxBytes()) {
-                // One retry: half the width, floored at 320 — for a targetWidth
-                // already below 640 the floor wins and the retry is no narrower
-                // (sometimes wider) than the first attempt, but it is always at
-                // quality 0.5. Beyond that the text is what the operator actually
-                // needs; the picture is a bonus.
+                // One retry: half the width, floored at 320, and always at quality
+                // 0.5. The floor only ever binds below 640 — between 320 and 640 the
+                // retry is narrower than the first attempt but not by half, and only
+                // under 320 would it come out wider. Every real preset (854 / 1280 /
+                // 1920) is well clear of that, so the retry is a true halving. Beyond
+                // it the text is what the operator actually needs; the picture is a
+                // bonus.
                 jpeg = JpegEncoder.encode(frame.argb(), frame.width(), frame.height(),
                     Math.max(320, quality.targetWidth() / 2), 0.5f);
                 if (jpeg.length > quality.maxBytes()) {
