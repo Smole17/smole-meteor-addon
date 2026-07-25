@@ -55,10 +55,10 @@ rather than assumed:
   `bodyForm` and `bodyJson` only. Multipart therefore needs a thin transport of our own
   over the JDK's `java.net.http.HttpClient`. **No new Gradle dependency.**
 - **Events.** `ReceiveMessageEvent` and `GameLeftEvent` exist in
-  `meteordevelopment.meteorclient.events.game`. Kick reason is not carried by either, so it
-  comes from a new injection into the existing `mixin/network/ClientPlayNetworkHandlerMixin`
-  — which already follows the addon convention of posting a custom event to the bus rather
-  than holding state.
+  `meteordevelopment.meteorclient.events.game`. Kick reason is carried by neither, so it
+  comes from a new mixin on `ClientCommonNetworkHandler.onDisconnected(DisconnectionInfo)`,
+  following the addon convention that a mixin posts a custom event to the bus rather than
+  holding state.
 - **Break counting.** SuperMiner already detects a real block break at `SuperMiner.java:1588`
   (the `bpsWatchId` watch). A session-wide counter hangs off that same point; no new
   detection logic.
@@ -98,9 +98,17 @@ knows nothing about Discord, JPEG or HTTP.
 
 12 new files in the `webhook` package, 2 rewritten (`WebhookPayload`, `WebhookNotifier`),
 plus one new event class `ru.smole.addon.event.network.DisconnectEvent` following the
-existing `event/chat/`, `event/inventory/` convention. No addition to `smole-addon.json` is
-needed: the disconnect hook is a new injection into the already-registered
-`ClientPlayNetworkHandlerMixin`, not a new mixin.
+existing `event/chat/`, `event/inventory/` convention, and one new mixin.
+
+The disconnect hook needs its own mixin: `onDisconnected(DisconnectionInfo)` is declared on
+`ClientCommonNetworkHandler`, not on `ClientPlayNetworkHandler`, so it cannot be injected
+through the already-registered `ClientPlayNetworkHandlerMixin` (Mixin cannot inject into a
+method a target class inherits without overriding). A new
+`mixin/network/ClientCommonNetworkHandlerMixin` is therefore added **and registered in
+`smole-addon.json`**, per the repo rule that every new mixin must be listed there. Targeting
+`onDisconnected` rather than `onDisconnect(DisconnectS2CPacket)` is deliberate: the former
+also covers connection loss and timeouts, which is exactly the case an unattended client
+needs reported.
 
 `SuperMiner.java` is already 5105 lines; keeping the settings in their own class is a
 deliberate constraint on that growth.
@@ -198,7 +206,7 @@ string is not worth the code; this is documented instead.
 |---|---|
 | `FAILSAFE` | `failsafeLayer.tick()` returned a type. `CRITICAL` if the reaction is `Disable`, else `WARN` |
 | `CHAT_MENTION` | `@EventHandler` on `ReceiveMessageEvent` → line recorded in `ChatWatch`; published when `isAboutMe(...)` |
-| `DISCONNECT` | New `DisconnectEvent` posted by `ClientPlayNetworkHandlerMixin` from `onDisconnect`, carrying the reason |
+| `DISCONNECT` | New `DisconnectEvent` posted by `ClientCommonNetworkHandlerMixin` from `onDisconnected(DisconnectionInfo)`, carrying `reason().getString()` |
 | `DEATH` / `LOW_HEALTH` | Polled in the module tick through `HealthWatch` |
 | `STUCK` | `SessionStats.lastBreakMs`: module active, no failsafe pause, no break for longer than `stuck-minutes`. Fires **once** and re-arms only after the next real block break, so a genuinely wedged bot does not send one message per tick |
 | `SESSION_START` / `SESSION_END` | `onActivate` / `onDeactivate`. END carries uptime, blocks, average BPS and the stop reason |
