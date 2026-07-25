@@ -39,11 +39,13 @@ class WebhookNotifierTest {
         BiConsumer<Frame, Frame> pending;
         int requests;
         boolean lastWantedInventory;
+        boolean throwOnRequest;
 
         @Override
         public void request(boolean withInventory, BiConsumer<Frame, Frame> callback) {
             requests++;
             lastWantedInventory = withInventory;
+            if (throwOnRequest) throw new RuntimeException("capture backend unavailable");
             pending = callback;
         }
 
@@ -116,6 +118,32 @@ class WebhookNotifierTest {
         assertEquals(1, transport.bodies.size());
         assertTrue(transport.bodies.get(0).contains("\"title\":\"Died\""));
         assertFalse(transport.bodies.get(0).contains("attachment://"));
+    }
+
+    @Test
+    void a_request_that_throws_still_sends_the_text_and_does_not_wedge_the_queue() {
+        // request() promises to call back exactly once; a synchronous throw breaks
+        // that promise before the callback ever exists. The pending event must still
+        // go out, and — the part that actually matters — the next post must not find
+        // the queue permanently stuck behind it.
+        FakeShots shots = new FakeShots();
+        FakeTransport transport = new FakeTransport();
+        WebhookNotifier n = notifier(shots, transport);
+
+        shots.throwOnRequest = true;
+        n.post(NotifyEvent.of(NotifyKind.DEATH, "Died", "d"), cfg(true, false), Q, 0L);
+
+        assertEquals(1, transport.bodies.size());
+        assertTrue(transport.bodies.get(0).contains("\"title\":\"Died\""));
+        assertFalse(transport.bodies.get(0).contains("attachment://"));
+
+        shots.throwOnRequest = false;
+        n.post(NotifyEvent.of(NotifyKind.STATUS, "Status", "d"), cfg(true, false), Q, 1L);
+        assertEquals(2, shots.requests, "the next post's capture must still be requested");
+        shots.deliver(frame(8, 8), null);
+
+        assertEquals(2, transport.bodies.size());
+        assertTrue(transport.bodies.get(1).contains("\"title\":\"Status\""));
     }
 
     @Test

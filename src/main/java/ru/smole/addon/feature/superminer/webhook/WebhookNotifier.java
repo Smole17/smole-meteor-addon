@@ -120,15 +120,27 @@ public final class WebhookNotifier {
         Pending next = queue.pollFirst();
         if (next == null) return;
         capturing = true;
-        screenshots.request(next.decision().withInventory(), (game, inventory) -> {
-            synchronized (WebhookNotifier.this) {
-                capturing = false;
-            }
-            dispatch(next, game, inventory);
-            synchronized (WebhookNotifier.this) {
-                startNextCapture();
-            }
-        });
+        try {
+            screenshots.request(next.decision().withInventory(), (game, inventory) -> {
+                synchronized (WebhookNotifier.this) {
+                    capturing = false;
+                }
+                dispatch(next, game, inventory);
+                synchronized (WebhookNotifier.this) {
+                    startNextCapture();
+                }
+            });
+        } catch (Throwable t) {
+            // request() promises to invoke its callback exactly once; a synchronous
+            // throw breaks that promise before the callback was ever handed out, so
+            // capturing must be cleared here or the queue wedges shut forever — the
+            // one failure mode this feature exists to prevent. Must not escape: the
+            // caller may be the game thread.
+            capturing = false;
+            LOG.debug("SuperMiner webhook: screenshot request failed, sending text only", t);
+            dispatch(next, null, null);
+            startNextCapture();
+        }
     }
 
     private void dispatch(Pending pending, ScreenshotSource.Frame game,
@@ -175,8 +187,11 @@ public final class WebhookNotifier {
                 quality.targetWidth(), quality.quality());
 
             if (jpeg.length > quality.maxBytes()) {
-                // One retry, half the width and visibly worse. Beyond that the text
-                // is what the operator actually needs; the picture is a bonus.
+                // One retry: half the width, floored at 320 — for a targetWidth
+                // already below 640 the floor wins and the retry is no narrower
+                // (sometimes wider) than the first attempt, but it is always at
+                // quality 0.5. Beyond that the text is what the operator actually
+                // needs; the picture is a bonus.
                 jpeg = JpegEncoder.encode(frame.argb(), frame.width(), frame.height(),
                     Math.max(320, quality.targetWidth() / 2), 0.5f);
                 if (jpeg.length > quality.maxBytes()) {
