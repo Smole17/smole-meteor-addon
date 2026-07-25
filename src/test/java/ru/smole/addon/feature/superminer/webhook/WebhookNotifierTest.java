@@ -1,0 +1,236 @@
+package ru.smole.addon.feature.superminer.webhook;
+
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.EnumSet;
+import java.util.List;
+import java.util.function.BiConsumer;
+
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * The seam. What is worth testing here is the ordering: that a message still goes out
+ * when the picture does not, and that a routine message cannot push an alarm out of
+ * the queue.
+ */
+class WebhookNotifierTest {
+
+    private static final String URL = "https://discord.com/api/webhooks/1/abc";
+    private static final WebhookNotifier.ImageQuality Q =
+        new WebhookNotifier.ImageQuality(64, 0.8f, 7_500_000);
+
+    /** Records what was posted, as text so assertions read plainly. */
+    private static final class FakeTransport implements WebhookNotifier.Transport {
+        final List<String> bodies = new ArrayList<>();
+
+        @Override
+        public void post(String url, String contentType, byte[] body, long nowMs) {
+            bodies.add(new String(body, StandardCharsets.UTF_8));
+        }
+    }
+
+    /** Hands out the capture callback so the test decides when — and whether — a
+     *  frame arrives. */
+    private static final class FakeShots implements ScreenshotSource {
+        BiConsumer<Frame, Frame> pending;
+        int requests;
+        boolean lastWantedInventory;
+
+        @Override
+        public void request(boolean withInventory, BiConsumer<Frame, Frame> callback) {
+            requests++;
+            lastWantedInventory = withInventory;
+            pending = callback;
+        }
+
+        void deliver(Frame game, Frame inventory) {
+            BiConsumer<Frame, Frame> cb = pending;
+            pending = null;
+            cb.accept(game, inventory);
+        }
+    }
+
+    private static final class FixedContext implements WebhookNotifier.Context {
+        @Override public List<String> chatContext(int lines) { return List.of("<Admin> stop"); }
+        @Override public String footer() { return "server — Steve"; }
+        @Override public String isoTimestamp(long nowMs) { return "2026-07-25T12:00:00.000Z"; }
+    }
+
+    private static ScreenshotSource.Frame frame(int w, int h) {
+        return new ScreenshotSource.Frame(new int[w * h], w, h);
+    }
+
+    private static WebhookDispatcher.Config cfg(boolean shots, boolean inventory) {
+        return new WebhookDispatcher.Config(URL, "<@1>", Severity.WARN,
+            EnumSet.allOf(NotifyKind.class), shots, shots, inventory, 10);
+    }
+
+    private static WebhookNotifier notifier(FakeShots shots, FakeTransport transport) {
+        return new WebhookNotifier(new WebhookDispatcher(), shots, transport,
+            new FixedContext(), Runnable::run, () -> "BOUND");
+    }
+
+    // === the plain path ====================================================
+
+    @Test
+    void a_text_only_event_goes_straight_out_without_asking_for_a_frame() {
+        FakeShots shots = new FakeShots();
+        FakeTransport transport = new FakeTransport();
+        notifier(shots, transport).post(
+            NotifyEvent.of(NotifyKind.SESSION_START, "Started", "d"), cfg(true, false), Q, 0L);
+
+        assertEquals(0, shots.requests, "session markers carry no frame");
+        assertEquals(1, transport.bodies.size());
+        assertTrue(transport.bodies.get(0).contains("\"title\":\"Started\""));
+    }
+
+    @Test
+    void a_dropped_event_posts_nothing() {
+        FakeShots shots = new FakeShots();
+        FakeTransport transport = new FakeTransport();
+        WebhookDispatcher.Config off = new WebhookDispatcher.Config(
+            "", "", Severity.WARN, EnumSet.allOf(NotifyKind.class), true, true, false, 10);
+        notifier(shots, transport).post(NotifyEvent.of(NotifyKind.DEATH, "d", "d"), off, Q, 0L);
+        assertTrue(transport.bodies.isEmpty());
+    }
+
+    // === the delivery invariant ============================================
+
+    @Test
+    void a_capture_that_fails_still_sends_the_text() {
+        // The whole point of the feature is not going quiet when something happens.
+        FakeShots shots = new FakeShots();
+        FakeTransport transport = new FakeTransport();
+        notifier(shots, transport).post(
+            NotifyEvent.of(NotifyKind.DEATH, "Died", "d"), cfg(true, false), Q, 0L);
+
+        assertEquals(1, shots.requests);
+        assertTrue(transport.bodies.isEmpty(), "nothing sent until the capture resolves");
+
+        shots.deliver(null, null);
+
+        assertEquals(1, transport.bodies.size());
+        assertTrue(transport.bodies.get(0).contains("\"title\":\"Died\""));
+        assertFalse(transport.bodies.get(0).contains("attachment://"));
+    }
+
+    @Test
+    void a_successful_capture_is_attached_and_referenced_by_the_embed() {
+        FakeShots shots = new FakeShots();
+        FakeTransport transport = new FakeTransport();
+        notifier(shots, transport).post(
+            NotifyEvent.of(NotifyKind.STATUS, "Status", "d"), cfg(true, false), Q, 0L);
+        shots.deliver(frame(32, 16), null);
+
+        String body = transport.bodies.get(0);
+        assertTrue(body.contains("attachment://game.jpg"), body);
+        assertTrue(body.contains("filename=\"game.jpg\""), body);
+        assertTrue(body.contains("multipart") || body.contains("--BOUND"), body);
+    }
+
+    @Test
+    void both_frames_are_attached_when_the_inventory_was_asked_for() {
+        FakeShots shots = new FakeShots();
+        FakeTransport transport = new FakeTransport();
+        notifier(shots, transport).post(
+            NotifyEvent.of(NotifyKind.STATUS, "Status", "d"), cfg(true, true), Q, 0L);
+        assertTrue(shots.lastWantedInventory);
+        shots.deliver(frame(32, 16), frame(32, 16));
+
+        String body = transport.bodies.get(0);
+        assertTrue(body.contains("filename=\"game.jpg\""), body);
+        assertTrue(body.contains("filename=\"inventory.jpg\""), body);
+    }
+
+    @Test
+    void an_image_that_will_not_fit_is_abandoned_and_the_text_still_goes_out() {
+        // Discord rejects an oversized attachment outright, taking the message with
+        // it. Better a description with no picture than no message at all.
+        FakeShots shots = new FakeShots();
+        FakeTransport transport = new FakeTransport();
+        WebhookNotifier.ImageQuality tiny = new WebhookNotifier.ImageQuality(64, 0.8f, 10);
+        new WebhookNotifier(new WebhookDispatcher(), shots, transport,
+            new FixedContext(), Runnable::run, () -> "BOUND")
+            .post(NotifyEvent.of(NotifyKind.STATUS, "Status", "d"), cfg(true, false), tiny, 0L);
+        shots.deliver(frame(256, 256), null);
+
+        String body = transport.bodies.get(0);
+        assertTrue(body.contains("\"title\":\"Status\""), body);
+        assertFalse(body.contains("attachment://"), body);
+        assertFalse(body.contains("game.jpg"), body);
+    }
+
+    @Test
+    void a_missing_inventory_frame_does_not_stop_the_game_frame() {
+        FakeShots shots = new FakeShots();
+        FakeTransport transport = new FakeTransport();
+        notifier(shots, transport).post(
+            NotifyEvent.of(NotifyKind.STATUS, "Status", "d"), cfg(true, true), Q, 0L);
+        shots.deliver(frame(32, 16), null);
+
+        String body = transport.bodies.get(0);
+        assertTrue(body.contains("filename=\"game.jpg\""), body);
+        assertFalse(body.contains("inventory.jpg"), body);
+    }
+
+    // === the queue =========================================================
+
+    @Test
+    void a_second_event_waits_for_the_first_capture_rather_than_racing_it() {
+        FakeShots shots = new FakeShots();
+        FakeTransport transport = new FakeTransport();
+        WebhookNotifier n = notifier(shots, transport);
+
+        n.post(NotifyEvent.of(NotifyKind.STATUS, "first", "d"), cfg(true, false), Q, 0L);
+        n.post(NotifyEvent.of(NotifyKind.STUCK, "second", "d"), cfg(true, false), Q, 1L);
+        assertEquals(1, shots.requests, "captures are serialised");
+
+        shots.deliver(frame(8, 8), null);
+        assertEquals(2, shots.requests, "the queued one starts once the first resolves");
+        shots.deliver(frame(8, 8), null);
+
+        assertEquals(2, transport.bodies.size());
+        assertTrue(transport.bodies.get(0).contains("first"));
+        assertTrue(transport.bodies.get(1).contains("second"));
+    }
+
+    @Test
+    void routine_traffic_is_evicted_before_an_alarm_when_the_queue_overflows() {
+        FakeShots shots = new FakeShots();
+        FakeTransport transport = new FakeTransport();
+        WebhookNotifier n = notifier(shots, transport);
+
+        // One in flight, then five more queued into a buffer of four.
+        n.post(NotifyEvent.of(NotifyKind.STATUS, "inflight", "d"), cfg(true, false), Q, 0L);
+        n.post(NotifyEvent.of(NotifyKind.STATUS, "s1", "d").withSeverity(Severity.INFO), cfg(true, false), Q, 1L);
+        n.post(NotifyEvent.of(NotifyKind.LOW_HEALTH, "w1", "d"), cfg(true, false), Q, 2L);
+        n.post(NotifyEvent.of(NotifyKind.STUCK, "w2", "d"), cfg(true, false), Q, 3L);
+        n.post(NotifyEvent.of(NotifyKind.CHAT_MENTION, "w3", "d"), cfg(true, false), Q, 4L);
+        n.post(NotifyEvent.of(NotifyKind.DISCONNECT, "critical", "d"), cfg(true, false), Q, 5L);
+
+        for (int i = 0; i < 6 && shots.pending != null; i++) shots.deliver(frame(4, 4), null);
+
+        String all = String.join("\n", transport.bodies);
+        assertTrue(all.contains("\"title\":\"critical\""), "the alarm must survive: " + all);
+        assertFalse(all.contains("\"title\":\"s1\""),
+            "the lowest-severity queued entry is the one dropped: " + all);
+        assertTrue(all.contains("\"title\":\"w3\""), "WARN entries outrank INFO and stay: " + all);
+    }
+
+    @Test
+    void reset_clears_the_queue_and_the_rate_limits() {
+        FakeShots shots = new FakeShots();
+        FakeTransport transport = new FakeTransport();
+        WebhookNotifier n = notifier(shots, transport);
+
+        n.post(NotifyEvent.of(NotifyKind.FAILSAFE, "a", "d"), cfg(false, false), Q, 0L);
+        assertEquals(1, transport.bodies.size());
+        n.reset();
+        n.post(NotifyEvent.of(NotifyKind.FAILSAFE, "b", "d"), cfg(false, false), Q, 1L);
+        assertEquals(2, transport.bodies.size(), "the 60s FAILSAFE window was cleared");
+    }
+}
