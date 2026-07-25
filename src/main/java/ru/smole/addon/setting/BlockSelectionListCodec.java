@@ -9,10 +9,7 @@ import net.minecraft.block.Block;
 import net.minecraft.nbt.NbtCompound;
 import net.minecraft.nbt.NbtElement;
 import net.minecraft.nbt.NbtList;
-import net.minecraft.nbt.NbtString;
 import net.minecraft.network.packet.c2s.play.PlayerActionC2SPacket;
-import net.minecraft.registry.Registries;
-import net.minecraft.util.Identifier;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
 import ru.smole.addon.feature.supernuker.BlockSelection;
@@ -43,8 +40,8 @@ final class BlockSelectionListCodec {
             entry.putString("direction", sel.getDirection().name());
             entry.putString("listMode", sel.getListMode().name());
 
-            entry.put("whitelist", encodeBlocks(sel.getWhitelist()));
-            entry.put("blacklist", encodeBlocks(sel.getBlacklist()));
+            entry.put("whitelist", NbtCodecs.encodeBlocks(sel.getWhitelist()));
+            entry.put("blacklist", NbtCodecs.encodeBlocks(sel.getBlacklist()));
             entry.putBoolean("includeAir", sel.isIncludeAir());
 
             list.add(entry);
@@ -59,7 +56,7 @@ final class BlockSelectionListCodec {
         for (NbtElement element : list) {
             if (!(element instanceof NbtCompound entry)) continue;
 
-            UUID id = parseUuid(entry.getString("id").orElse(""));
+            UUID id = NbtCodecs.parseUuid(entry.getString("id").orElse(""));
             BlockPos first = new BlockPos(
                     entry.getInt("firstX").orElse(0),
                     entry.getInt("firstY").orElse(0),
@@ -82,8 +79,8 @@ final class BlockSelectionListCodec {
             Nuker.ListMode listMode = parseEnum(Nuker.ListMode.class,
                     entry.getString("listMode").orElse(""), Nuker.ListMode.Blacklist);
 
-            List<Block> whitelist = decodeBlocks(entry.getListOrEmpty("whitelist"));
-            List<Block> blacklist = decodeBlocks(entry.getListOrEmpty("blacklist"));
+            List<Block> whitelist = NbtCodecs.decodeBlocks(entry.getListOrEmpty("whitelist"));
+            List<Block> blacklist = NbtCodecs.decodeBlocks(entry.getListOrEmpty("blacklist"));
             boolean includeAir = entry.getBoolean("includeAir").orElse(false);
 
             rows.add(BlockSelection.builder()
@@ -103,35 +100,6 @@ final class BlockSelectionListCodec {
                     .build());
         }
         return rows;
-    }
-
-    private static NbtList encodeBlocks(List<Block> blocks) {
-        NbtList list = new NbtList();
-        for (Block block : blocks) {
-            list.add(NbtString.of(Registries.BLOCK.getId(block).toString()));
-        }
-        return list;
-    }
-
-    private static List<Block> decodeBlocks(NbtList list) {
-        List<Block> result = new ArrayList<>();
-        for (NbtElement element : list) {
-            String id = element.asString().orElse("");
-            if (id.isEmpty()) continue;
-            Identifier ident = Identifier.tryParse(id);
-            if (ident == null) continue;
-            Block block = Registries.BLOCK.get(ident);
-            if (block != null) result.add(block);
-        }
-        return result;
-    }
-
-    private static UUID parseUuid(String s) {
-        try {
-            return UUID.fromString(s);
-        } catch (IllegalArgumentException e) {
-            return UUID.randomUUID();
-        }
     }
 
     private static <E extends Enum<E>> E parseEnum(Class<E> cls, String name, E fallback) {

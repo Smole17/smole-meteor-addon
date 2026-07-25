@@ -51,6 +51,7 @@ import ru.smole.addon.event.network.DisconnectEvent;
 import ru.smole.addon.feature.superminer.AimReferencePolicy;
 import ru.smole.addon.feature.superminer.AimSafety;
 import ru.smole.addon.feature.superminer.BlockEval;
+import ru.smole.addon.feature.superminer.BlockPriority;
 import ru.smole.addon.feature.superminer.BreakAction;
 import ru.smole.addon.feature.superminer.BreakCadenceController;
 import ru.smole.addon.feature.superminer.BreakTier;
@@ -99,6 +100,7 @@ import ru.smole.addon.pathfinder.PathfindingService;
 import ru.smole.addon.pathfinder.PathReuse;
 import ru.smole.addon.pathfinder.WalkMath;
 import ru.smole.addon.pathfinder.WorldPathAccess;
+import ru.smole.addon.setting.BlockPriorityListSetting;
 
 public class SuperMiner extends Module {
 
@@ -710,6 +712,21 @@ public class SuperMiner extends Module {
         .name("whitelist")
         .description("Only these blocks will be mined.")
         .visible(() -> listMode.get() == ListMode.Whitelist)
+        .build()
+    );
+
+    private final Setting<List<BlockPriority>> blockPriorities = sgFilter.add(new BlockPriorityListSetting.Builder()
+        .name("block-priorities")
+        .description("Break these blocks first when several are within reach. Higher number = higher priority; a block in no row is 0 (ordinary). This is an ORDER, not a filter — 0 still gets mined, and what may be mined at all is still list-mode's job. It never sends the miner walking to a distant priority block, and it never unlocks digging below your feet.")
+        .build()
+    );
+
+    private final Setting<Integer> priorityStrength = sgFilter.add(new IntSetting.Builder()
+        .name("priority-strength")
+        .description("How much the priority number is worth, in percent. 100 = priority decides between anything within reach; ~60 = a strong preference that still yields to a much cheaper neighbour; 0 = off. Influence is capped at a 90 degree head turn regardless, so a priority block BEHIND you can never win. If the head starts jumping between scattered ore instead of making one smooth pass, lower this — that is the intended knob.")
+        .defaultValue(100)
+        .min(0).max(100).sliderRange(0, 100)
+        .visible(() -> !blockPriorities.get().isEmpty())
         .build()
     );
 
