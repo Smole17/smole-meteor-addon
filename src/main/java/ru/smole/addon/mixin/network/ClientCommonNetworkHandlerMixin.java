@@ -17,8 +17,13 @@ import ru.smole.addon.event.network.DisconnectEvent;
  * without overriding, and Mixin cannot inject into an inherited method. Injecting here
  * also covers timeouts and lost connections, not just server-sent kicks.
  *
- * <p>Netty thread. Posts and returns; whoever listens is responsible for not touching
- * the world from here.
+ * <p>Runs on the main client thread, not the netty thread: {@code ClientConnection}
+ * only stores the {@code DisconnectionInfo} and closes the channel when
+ * {@code channelInactive} fires on netty; {@code handleDisconnection()} — which
+ * actually invokes {@code onDisconnected} — is called from {@code ClientConnection.tick()},
+ * which is driven by {@code MinecraftClient.tick()}. A subscriber must not block here:
+ * any network call (e.g. a webhook request) has to be dispatched to a worker thread
+ * instead of run synchronously, or it will freeze the client.
  */
 @Mixin(ClientCommonNetworkHandler.class)
 public abstract class ClientCommonNetworkHandlerMixin {
