@@ -17,6 +17,10 @@ import net.minecraft.network.packet.s2c.play.PlayerPositionLookS2CPacket;
 import net.minecraft.network.packet.s2c.play.PlayerRotationS2CPacket;
 import net.minecraft.network.packet.s2c.play.PositionFlag;
 
+import ru.smole.addon.feature.superminer.webhook.NotifyEvent;
+import ru.smole.addon.feature.superminer.webhook.NotifyKind;
+import ru.smole.addon.feature.superminer.webhook.WebhookPayload;
+
 /**
  * The Minecraft-facing half of the failsafe layer: it translates packets and world
  * state into the pure detectors' vocabulary and applies whatever they decide. Every
@@ -323,8 +327,9 @@ public final class SuperMinerFailsafe {
         chat.accept("SuperMiner failsafe: " + type.label() + " (" + cfg.reaction() + ") at " + where);
         if (cfg.webhookUrl() != null && !cfg.webhookUrl().isBlank()) {
             webhook.send(WebhookPayload.discord("SuperMiner", cfg.webhookMention(),
-                "Failsafe: " + type.label(),
-                "Reaction: " + cfg.reaction() + "\nPosition: " + where), nowMs);
+                NotifyEvent.of(NotifyKind.FAILSAFE, "Failsafe: " + type.label(),
+                    "Reaction: " + cfg.reaction() + "\nPosition: " + where),
+                java.util.List.of(), null, java.util.List.of(), null), nowMs);
         }
     }
 
