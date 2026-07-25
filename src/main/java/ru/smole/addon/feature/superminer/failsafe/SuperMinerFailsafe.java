@@ -17,10 +17,6 @@ import net.minecraft.network.packet.s2c.play.PlayerPositionLookS2CPacket;
 import net.minecraft.network.packet.s2c.play.PlayerRotationS2CPacket;
 import net.minecraft.network.packet.s2c.play.PositionFlag;
 
-import ru.smole.addon.feature.superminer.webhook.NotifyEvent;
-import ru.smole.addon.feature.superminer.webhook.NotifyKind;
-import ru.smole.addon.feature.superminer.webhook.WebhookPayload;
-
 /**
  * The Minecraft-facing half of the failsafe layer: it translates packets and world
  * state into the pure detectors' vocabulary and applies whatever they decide. Every
@@ -71,9 +67,7 @@ public final class SuperMinerFailsafe {
         long confirmMs,
         long reactDelayMs,
         long reactDelayRandomMs,
-        long pauseMs,
-        String webhookUrl,
-        String webhookMention
+        long pauseMs
     ) {}
 
     /** A server-imposed move or look, flattened out of the two packet types that
@@ -109,7 +103,6 @@ public final class SuperMinerFailsafe {
     private final RotationHistory rotationHistory = new RotationHistory();
     private final TeleportProbe teleportProbe = new TeleportProbe();
     private final ProximityProbe proximityProbe = new ProximityProbe();
-    private final WebhookNotifier webhook;
     private final Consumer<String> chat;
     private final Queue<ServerMove> inbox = new ConcurrentLinkedQueue<>();
 
@@ -126,17 +119,12 @@ public final class SuperMinerFailsafe {
     private double prevX, prevY, prevZ;
 
     /**
-     * @param chat      user-visible reporting (a chat line)
-     * @param httpPost  the webhook transport; injected so the decision to send is
-     *                  testable and the network call is a one-liner at the call site
+     * @param chat user-visible reporting (a chat line)
      */
-    public SuperMinerFailsafe(MinecraftClient mc, Random random,
-                              Consumer<String> chat, Consumer<String> httpPost,
-                              long webhookMinIntervalMs) {
+    public SuperMinerFailsafe(MinecraftClient mc, Random random, Consumer<String> chat) {
         this.mc = mc;
         this.arbiter = new FailsafeArbiter(random);
         this.chat = chat;
-        this.webhook = new WebhookNotifier(webhookMinIntervalMs, httpPost);
     }
 
     // =========================================================================
@@ -325,12 +313,6 @@ public final class SuperMinerFailsafe {
 
         String where = String.format(java.util.Locale.ROOT, "%.0f %.0f %.0f", x, y, z);
         chat.accept("SuperMiner failsafe: " + type.label() + " (" + cfg.reaction() + ") at " + where);
-        if (cfg.webhookUrl() != null && !cfg.webhookUrl().isBlank()) {
-            webhook.send(WebhookPayload.discord("SuperMiner", cfg.webhookMention(),
-                NotifyEvent.of(NotifyKind.FAILSAFE, "Failsafe: " + type.label(),
-                    "Reaction: " + cfg.reaction() + "\nPosition: " + where),
-                java.util.List.of(), null, java.util.List.of(), null), nowMs);
-        }
     }
 
     private void snapshot(float yaw, float pitch, double x, double y, double z, long nowMs) {
@@ -381,7 +363,6 @@ public final class SuperMinerFailsafe {
         rotationHistory.reset();
         teleportProbe.reset();
         proximityProbe.reset();
-        webhook.reset();
         committed = null;
         resumeAtMs = NEVER;
         cameraFreeUntilMs = NEVER;

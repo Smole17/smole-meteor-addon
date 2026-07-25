@@ -25,8 +25,6 @@ import meteordevelopment.meteorclient.settings.Setting;
 import meteordevelopment.meteorclient.settings.SettingGroup;
 import meteordevelopment.meteorclient.settings.StringSetting;
 import meteordevelopment.meteorclient.systems.modules.Module;
-import meteordevelopment.meteorclient.utils.network.Http;
-import meteordevelopment.meteorclient.utils.network.MeteorExecutor;
 import meteordevelopment.meteorclient.utils.player.ChatUtils;
 import meteordevelopment.meteorclient.utils.render.color.SettingColor;
 import meteordevelopment.orbit.EventHandler;
@@ -1106,10 +1104,6 @@ public class SuperMiner extends Module {
     // deliberately ignores max-turn-speed.
     private static final float SLEW_SPEED_HEADROOM = 1.5f;
     private static final float SLEW_MIN_CEILING = 600f;      // deg/s
-    /** One webhook per minute at most: a flapping detector would otherwise turn one
-     *  problem into a few hundred requests, and the answer to that is a 429 followed
-     *  by silence — exactly when the message that matters is trying to get out. */
-    private static final long WEBHOOK_MIN_INTERVAL_MS = 60_000L;
     private static final float MINE_TURN_MULTIPLIER = 2.0f;  // sweep between blocks faster than a plain walk turn
 
     // Sweep mining
@@ -1272,19 +1266,7 @@ public class SuperMiner extends Module {
         driveRotation = false;
         cameraOwned = false;
         if (failsafeLayer == null) {
-            // The webhook transport is injected rather than called inline so the
-            // rate-limiting decision stays unit-tested and the network call stays a
-            // one-liner. Off the game thread: an HTTP round trip on the client
-            // thread would stall the tick, and a stalled tick is its own tell.
-            failsafeLayer = new SuperMinerFailsafe(mc, new Random(),
-                msg -> ChatUtils.warning(msg),
-                body -> {
-                    String url = webhookUrl.get();
-                    if (url == null || url.isBlank()) return;
-                    MeteorExecutor.execute(() ->
-                        Http.post(url).bodyJson(body).ignoreExceptions().send());
-                },
-                WEBHOOK_MIN_INTERVAL_MS);
+            failsafeLayer = new SuperMinerFailsafe(mc, new Random(), ChatUtils::warning);
         }
         failsafeLayer.reset();
         emptyCandidateTicks = 0;
@@ -4992,9 +4974,7 @@ public class SuperMiner extends Module {
             failsafeConfirmMs.get(),
             failsafeReactDelay.get(),
             failsafeReactDelayRandom.get(),
-            failsafePauseSeconds.get() * 1000L,
-            webhookUrl.get(),
-            webhookMention.get()
+            failsafePauseSeconds.get() * 1000L
         );
     }
 
