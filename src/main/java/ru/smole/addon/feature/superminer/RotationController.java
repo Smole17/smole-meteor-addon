@@ -103,11 +103,15 @@ public final class RotationController {
 
             float stepMag = Math.min(curSpeed * dtSec, remaining);
             float k = stepMag / remaining; // 1.0 on the frame that lands
-            curYaw = SweepAimController.wrapDegrees(curYaw + remYaw * k);
+            // remYaw is already the wrapped short way round, so ADDING it keeps
+            // the yaw continuous. Wrapping the sum instead would emit a ~360
+            // degree raw jump across the seam — see SweepAimController#continuousYaw.
+            curYaw = curYaw + remYaw * k;
             curPitch = curPitch + remPitch * k;
         } else {
-            // REST: hold on the live target, tracking it exactly if it drifts.
-            curYaw = toYaw;
+            // REST: hold on the live target, tracking it exactly if it drifts —
+            // at the continuous angle facing it, not the target's wrapped value.
+            curYaw = SweepAimController.continuousYaw(curYaw, toYaw);
             curPitch = toPitch;
         }
         return new Aim(curYaw, curPitch);

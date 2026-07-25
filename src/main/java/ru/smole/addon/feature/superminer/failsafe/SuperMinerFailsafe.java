@@ -1,0 +1,385 @@
+package ru.smole.addon.feature.superminer.failsafe;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Queue;
+import java.util.Random;
+import java.util.Set;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.function.Consumer;
+
+import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.network.AbstractClientPlayerEntity;
+import net.minecraft.client.network.ClientPlayerEntity;
+import net.minecraft.entity.EntityPosition;
+import net.minecraft.network.packet.Packet;
+import net.minecraft.network.packet.s2c.play.PlayerPositionLookS2CPacket;
+import net.minecraft.network.packet.s2c.play.PlayerRotationS2CPacket;
+import net.minecraft.network.packet.s2c.play.PositionFlag;
+
+/**
+ * The Minecraft-facing half of the failsafe layer: it translates packets and world
+ * state into the pure detectors' vocabulary and applies whatever they decide. Every
+ * judgement lives in {@link FailsafeArbiter}, {@link RotationProbe},
+ * {@link TeleportProbe} and {@link ProximityProbe}, which are unit-tested; this class
+ * is deliberately only plumbing.
+ *
+ * <h2>Why packets are queued instead of handled where they arrive</h2>
+ * Meteor fires {@code PacketEvent.Receive} on the netty thread. Reading the world or
+ * the player there is a data race, so {@link #onPacket} does nothing but translate
+ * the packet into a {@link ServerMove} and queue it; {@link #tick} drains the queue
+ * on the client thread.
+ *
+ * <h2>Why "before" is the PREVIOUS tick's state</h2>
+ * By the time we drain the queue the packet has already been applied to the player on
+ * the client thread — so the live rotation IS the forced one and comparing the two
+ * would always read zero. The comparison base has to be the state from before the
+ * packet landed, which this class snapshots at the end of every tick.
+ *
+ * <h2>Why the camera is handed back on a forced rotation</h2>
+ * Two reasons, and they are the same fix. Dragging the head back to our aim within
+ * ~40 ms is superhuman and is precisely how a staff check is meant to be answered
+ * wrongly; it also makes Grim's {@code BadPacketsB} ("the server rotated you and you
+ * never echoed it") fire. And it destroys our own evidence: the probe asks "is the
+ * head still displaced a moment later", to which a tracker that fights back always
+ * answers no. So a suspicious server rotation releases the camera for the length of
+ * the confirmation window whether or not the failsafe layer is even enabled.
+ */
+public final class SuperMinerFailsafe {
+
+    /** Everything the layer needs from the module's settings, resolved per tick. */
+    public record Config(
+        boolean enabled,
+        FailsafeReaction reaction,
+        boolean rotationCheck,
+        boolean teleportCheck,
+        boolean proximityCheck,
+        boolean worldChangeCheck,
+        /** Independent of {@link #enabled}: never fight a server-imposed look. */
+        boolean respectServerRotation,
+        float rotationThresholdDeg,
+        /** How far back a rotation counts as one we recently held — see
+         *  {@link RotationHistory}. 0 disables echo suppression. */
+        long rotationEchoWindowMs,
+        double teleportThresholdBlocks,
+        double proximityRadius,
+        long proximityHoldMs,
+        long confirmMs,
+        long reactDelayMs,
+        long reactDelayRandomMs,
+        long pauseMs,
+        String webhookUrl,
+        String webhookMention
+    ) {}
+
+    /** A server-imposed move or look, flattened out of the two packet types that
+     *  carry one. Relative components are resolved against our own last-known state
+     *  when the queue is drained — an ordinary relative correction must not read as
+     *  a teleport. */
+    private record ServerMove(
+        boolean hasPos, double x, double y, double z,
+        boolean relX, boolean relY, boolean relZ,
+        boolean hasRot, float yaw, float pitch,
+        boolean relYaw, boolean relPitch
+    ) {}
+
+    private static final long NEVER = Long.MIN_VALUE;
+    /** Cap on the queue, so a disconnect storm cannot grow it without bound while
+     *  no client tick is running to drain it. */
+    private static final int MAX_QUEUED = 64;
+    /** A position-and-look packet that moves the player at least this far is a
+     *  RELOCATION — a warp, a spawn, a mine reset — and the rotation it carries is
+     *  part of arriving somewhere, not somebody turning your head. Deliberately
+     *  small: staff probes rotate a player where they stand. */
+    private static final double RELOCATION_BLOCKS = 1.0;
+    /** Camera grace for a server look we decided was NOT an intervention — an echo of
+     *  our own rotation, or the look that came with a relocation. Long enough that the
+     *  next few movement packets carry the server's angle back to it (which is all
+     *  {@code BadPacketsB} asks), short enough not to cost half a second of mining on
+     *  every mine reset. An intervention gets the full confirmation window instead. */
+    private static final long ECHO_CAMERA_GRACE_MS = 150L;
+
+    private final MinecraftClient mc;
+    private final FailsafeArbiter arbiter;
+    private final RotationProbe rotationProbe = new RotationProbe();
+    private final RotationHistory rotationHistory = new RotationHistory();
+    private final TeleportProbe teleportProbe = new TeleportProbe();
+    private final ProximityProbe proximityProbe = new ProximityProbe();
+    private final WebhookNotifier webhook;
+    private final Consumer<String> chat;
+    private final Queue<ServerMove> inbox = new ConcurrentLinkedQueue<>();
+
+    private FailsafeType committed;
+    private long resumeAtMs = NEVER;
+    private long cameraFreeUntilMs = NEVER;
+    /** The reaction in force as of the last tick, so {@link #holdsControl} — which
+     *  the caller asks without passing the config — knows whether standing still is
+     *  even wanted. */
+    private FailsafeReaction lastReaction = FailsafeReaction.Pause;
+
+    private boolean primed;
+    private float prevYaw, prevPitch;
+    private double prevX, prevY, prevZ;
+
+    /**
+     * @param chat      user-visible reporting (a chat line)
+     * @param httpPost  the webhook transport; injected so the decision to send is
+     *                  testable and the network call is a one-liner at the call site
+     */
+    public SuperMinerFailsafe(MinecraftClient mc, Random random,
+                              Consumer<String> chat, Consumer<String> httpPost,
+                              long webhookMinIntervalMs) {
+        this.mc = mc;
+        this.arbiter = new FailsafeArbiter(random);
+        this.chat = chat;
+        this.webhook = new WebhookNotifier(webhookMinIntervalMs, httpPost);
+    }
+
+    // =========================================================================
+    // Netty thread
+    // =========================================================================
+
+    /** Translate and queue. Touches nothing but the packet. */
+    public void onPacket(Packet<?> packet) {
+        ServerMove move = translate(packet);
+        if (move == null) return;
+        if (inbox.size() >= MAX_QUEUED) inbox.poll();
+        inbox.add(move);
+    }
+
+    private static ServerMove translate(Packet<?> packet) {
+        if (packet instanceof PlayerPositionLookS2CPacket p) {
+            EntityPosition c = p.change();
+            Set<PositionFlag> rel = p.relatives();
+            return new ServerMove(
+                true, c.position().x, c.position().y, c.position().z,
+                rel.contains(PositionFlag.X), rel.contains(PositionFlag.Y), rel.contains(PositionFlag.Z),
+                true, c.yaw(), c.pitch(),
+                rel.contains(PositionFlag.Y_ROT), rel.contains(PositionFlag.X_ROT));
+        }
+        if (packet instanceof PlayerRotationS2CPacket p) {
+            return new ServerMove(
+                false, 0, 0, 0, false, false, false,
+                true, p.yaw(), p.pitch(), p.relativeYaw(), p.relativePitch());
+        }
+        return null;
+    }
+
+    // =========================================================================
+    // Client thread
+    // =========================================================================
+
+    /** The world went away under us — a warp, a dimension change, a server move. */
+    public void onWorldChange(Config cfg, long nowMs) {
+        if (!cfg.enabled() || !cfg.worldChangeCheck()) return;
+        arbiter.suspect(FailsafeType.WORLD_CHANGE, nowMs, cfg.reactDelayMs(), cfg.reactDelayRandomMs());
+    }
+
+    /**
+     * One client tick. Call before the module decides anything.
+     *
+     * @return the failsafe that committed on this tick, or null
+     */
+    public FailsafeType tick(Config cfg, long nowMs) {
+        lastReaction = cfg.reaction();
+
+        ClientPlayerEntity player = mc.player;
+        if (player == null) {
+            // No player means no comparison base. Forget the snapshot too: keeping
+            // a pre-disconnect position would make the first tick after rejoining
+            // look like a teleport across half the world.
+            inbox.clear();
+            rotationHistory.reset();
+            primed = false;
+            return null;
+        }
+
+        float curYaw = player.getYaw();
+        float curPitch = player.getPitch();
+        double curX = player.getX(), curY = player.getY(), curZ = player.getZ();
+
+        if (!primed) {                       // nothing to compare against yet
+            snapshot(curYaw, curPitch, curX, curY, curZ, nowMs);
+            inbox.clear();
+            return null;
+        }
+
+        drainInbox(cfg, nowMs);
+        resolveVerdicts(cfg, nowMs, curYaw, curPitch, curX, curY, curZ);
+        checkProximity(cfg, nowMs, player);
+
+        FailsafeType commit = cfg.enabled() ? arbiter.poll(nowMs) : null;
+        if (commit != null) commit(cfg, nowMs, commit, curX, curY, curZ);
+
+        snapshot(curYaw, curPitch, curX, curY, curZ, nowMs);
+        return commit;
+    }
+
+    private void drainInbox(Config cfg, long nowMs) {
+        ServerMove m;
+        while ((m = inbox.poll()) != null) {
+            double ax = 0, ay = 0, az = 0, moved = 0;
+            if (m.hasPos()) {
+                ax = m.relX() ? prevX + m.x() : m.x();
+                ay = m.relY() ? prevY + m.y() : m.y();
+                az = m.relZ() ? prevZ + m.z() : m.z();
+                moved = TeleportProbe.distance(ax, ay, az, prevX, prevY, prevZ);
+            }
+
+            if (m.hasRot()) {
+                float absYaw = m.relYaw() ? prevYaw + m.yaw() : m.yaw();
+                float absPitch = m.relPitch() ? prevPitch + m.pitch() : m.pitch();
+                boolean suspicious = RotationProbe.suspicious(absYaw, absPitch,
+                    prevYaw, prevPitch, cfg.rotationThresholdDeg());
+
+                // Two independent questions, and conflating them is what made this
+                // check fire on things nobody did:
+                //
+                //   1. Did the server move my head at all? -> hand the camera back.
+                //   2. Did somebody CHOOSE where it went?  -> arm the failsafe.
+                //
+                // The first is just "differs from where my head is", which is what
+                // `suspicious` answers. The second is much narrower, and fails for
+                // two reasons that have nothing to do with staff:
+                boolean intervention = suspicious
+                    // A relocation. Every position-and-look packet carries a rotation,
+                    // so a warp, a spawn or a mine reset lifting the player back to
+                    // the top would read as "someone turned my head" every cycle. A
+                    // staff check turns you where you STAND.
+                    && moved < RELOCATION_BLOCKS
+                    // An echo. The server's copy of our rotation is always at least a
+                    // round trip stale, and a setback or a resync hands that stale
+                    // copy straight back. At 450-750 deg/s a single tick of lag is
+                    // already three times the default threshold, so without this the
+                    // check trips on every setback the server ever sends.
+                    && !rotationHistory.held(absYaw, absPitch, nowMs,
+                           cfg.rotationEchoWindowMs(), cfg.rotationThresholdDeg());
+
+                if (suspicious && cfg.respectServerRotation()) {
+                    long grace = intervention ? cfg.confirmMs() : ECHO_CAMERA_GRACE_MS;
+                    cameraFreeUntilMs = Math.max(cameraFreeUntilMs, nowMs + grace);
+                }
+
+                if (intervention) {
+                    rotationProbe.onServerRotation(absYaw, absPitch, prevYaw, prevPitch, nowMs,
+                        cfg.rotationThresholdDeg(), cfg.confirmMs());
+                }
+            }
+
+            if (m.hasPos() && cfg.enabled() && cfg.teleportCheck()) {
+                teleportProbe.onServerPosition(ax, ay, az, prevX, prevY, prevZ, nowMs,
+                    cfg.teleportThresholdBlocks(), cfg.confirmMs());
+            }
+        }
+    }
+
+    private void resolveVerdicts(Config cfg, long nowMs, float curYaw, float curPitch,
+                                 double curX, double curY, double curZ) {
+        RotationProbe.Verdict rot = rotationProbe.poll(nowMs, curYaw, curPitch, cfg.rotationThresholdDeg());
+        if (cfg.enabled() && cfg.rotationCheck()) {
+            switch (rot) {
+                case PERSISTED -> arbiter.suspect(FailsafeType.FORCED_ROTATION, nowMs,
+                    cfg.reactDelayMs(), cfg.reactDelayRandomMs());
+                // The head came back on its own: a resync, or the deliberate bait of
+                // rotating a player and rotating them straight back. Reacting to that
+                // is the confession, so withdraw and stay quiet.
+                case REVERTED -> arbiter.withdraw(FailsafeType.FORCED_ROTATION);
+                default -> { }
+            }
+        }
+
+        TeleportProbe.Verdict tp = teleportProbe.poll(nowMs, curX, curY, curZ, cfg.teleportThresholdBlocks());
+        if (cfg.enabled() && cfg.teleportCheck()) {
+            switch (tp) {
+                case PERSISTED -> arbiter.suspect(FailsafeType.TELEPORT, nowMs,
+                    cfg.reactDelayMs(), cfg.reactDelayRandomMs());
+                case REVERTED -> arbiter.withdraw(FailsafeType.TELEPORT);
+                default -> { }
+            }
+        }
+    }
+
+    private void checkProximity(Config cfg, long nowMs, ClientPlayerEntity self) {
+        if (!cfg.enabled() || !cfg.proximityCheck() || mc.world == null) {
+            return;
+        }
+        double radiusSq = cfg.proximityRadius() * cfg.proximityRadius();
+        List<Integer> nearby = new ArrayList<>();
+        for (AbstractClientPlayerEntity other : mc.world.getPlayers()) {
+            if (other == self) continue;
+            if (other.squaredDistanceTo(self) <= radiusSq) nearby.add(other.getId());
+        }
+        if (proximityProbe.tick(nearby, nowMs, cfg.proximityHoldMs())) {
+            arbiter.suspect(FailsafeType.PLAYER_NEARBY, nowMs, cfg.reactDelayMs(), cfg.reactDelayRandomMs());
+        }
+    }
+
+    private void commit(Config cfg, long nowMs, FailsafeType type,
+                        double x, double y, double z) {
+        committed = type;
+        if (cfg.reaction() == FailsafeReaction.Pause) resumeAtMs = nowMs + cfg.pauseMs();
+
+        String where = String.format(java.util.Locale.ROOT, "%.0f %.0f %.0f", x, y, z);
+        chat.accept("SuperMiner failsafe: " + type.label() + " (" + cfg.reaction() + ") at " + where);
+        if (cfg.webhookUrl() != null && !cfg.webhookUrl().isBlank()) {
+            webhook.send(WebhookPayload.discord("SuperMiner", cfg.webhookMention(),
+                "Failsafe: " + type.label(),
+                "Reaction: " + cfg.reaction() + "\nPosition: " + where), nowMs);
+        }
+    }
+
+    private void snapshot(float yaw, float pitch, double x, double y, double z, long nowMs) {
+        prevYaw = yaw;
+        prevPitch = pitch;
+        prevX = x;
+        prevY = y;
+        prevZ = z;
+        primed = true;
+
+        // Sampled once per tick because that is the rate vanilla sends movement
+        // packets, so these are the values the server has actually seen. Skipped
+        // while a confirmation window is open: inside it the head is wherever the
+        // server put it, and letting a forced angle into the history would make the
+        // next packet carrying that same angle look like an echo of our own.
+        if (!rotationProbe.armed()) rotationHistory.record(yaw, pitch, nowMs);
+    }
+
+    // =========================================================================
+    // Queries
+    // =========================================================================
+
+    /**
+     * True while the module must keep its hands off — no camera, no keys. Covers
+     * three states: the grace after a server-imposed look, the freeze while a
+     * suspicion is being weighed (the reference macros stop moving the instant
+     * anything is suspected), and a Pause reaction being served.
+     */
+    public boolean holdsControl(long nowMs) {
+        // The camera grace applies whatever the reaction is: it belongs to
+        // respect-server-rotation, not to the failsafe, and not fighting a forced
+        // look is worth doing even when nothing is going to react to it.
+        if (nowMs < cameraFreeUntilMs) return true;
+        // AlertOnly means exactly that — report and carry on mining.
+        if (lastReaction == FailsafeReaction.AlertOnly) return false;
+        return nowMs < resumeAtMs || arbiter.pending(nowMs);
+    }
+
+    /** The last committed failsafe, for diagnostics. */
+    public FailsafeType committed() {
+        return committed;
+    }
+
+    public void reset() {
+        inbox.clear();
+        arbiter.reset();
+        rotationProbe.reset();
+        rotationHistory.reset();
+        teleportProbe.reset();
+        proximityProbe.reset();
+        webhook.reset();
+        committed = null;
+        resumeAtMs = NEVER;
+        cameraFreeUntilMs = NEVER;
+        primed = false;
+    }
+}

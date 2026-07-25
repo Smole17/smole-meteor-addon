@@ -6,3 +6,5 @@ run
 *.iml
 *.ipr
 *.iws
+# Runtime logs from ./gradlew runClient
+logs/

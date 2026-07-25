@@ -9,6 +9,8 @@ import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 
+import meteordevelopment.meteorclient.events.game.GameJoinedEvent;
+import meteordevelopment.meteorclient.events.packets.PacketEvent;
 import meteordevelopment.meteorclient.events.render.Render3DEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.renderer.ShapeMode;
@@ -21,7 +23,10 @@ import meteordevelopment.meteorclient.settings.EnumSetting;
 import meteordevelopment.meteorclient.settings.IntSetting;
 import meteordevelopment.meteorclient.settings.Setting;
 import meteordevelopment.meteorclient.settings.SettingGroup;
+import meteordevelopment.meteorclient.settings.StringSetting;
 import meteordevelopment.meteorclient.systems.modules.Module;
+import meteordevelopment.meteorclient.utils.network.Http;
+import meteordevelopment.meteorclient.utils.network.MeteorExecutor;
 import meteordevelopment.meteorclient.utils.player.ChatUtils;
 import meteordevelopment.meteorclient.utils.render.color.SettingColor;
 import meteordevelopment.orbit.EventHandler;
@@ -41,6 +46,7 @@ import net.minecraft.world.BlockView;
 import net.minecraft.world.RaycastContext;
 import ru.smole.addon.SmoleAddon;
 import ru.smole.addon.feature.superminer.AimReferencePolicy;
+import ru.smole.addon.feature.superminer.AimSafety;
 import ru.smole.addon.feature.superminer.BlockEval;
 import ru.smole.addon.feature.superminer.BreakAction;
 import ru.smole.addon.feature.superminer.BreakCadenceController;
@@ -59,11 +65,15 @@ import ru.smole.addon.feature.superminer.FaceScatter;
 import ru.smole.addon.feature.superminer.FrontDrillPolicy;
 import ru.smole.addon.feature.superminer.RotationController;
 import ru.smole.addon.feature.superminer.RotationJitter;
+import ru.smole.addon.feature.superminer.RotationSlew;
 import ru.smole.addon.feature.superminer.RotationSnapPolicy;
 import ru.smole.addon.feature.superminer.SweepAimController;
 import ru.smole.addon.feature.superminer.WalkStarvationPolicy;
 import ru.smole.addon.feature.superminer.WalkTargetExclusions;
 import ru.smole.addon.feature.superminer.WalkTargetPolicy;
+import ru.smole.addon.feature.superminer.failsafe.FailsafeReaction;
+import ru.smole.addon.feature.superminer.failsafe.FailsafeType;
+import ru.smole.addon.feature.superminer.failsafe.SuperMinerFailsafe;
 import ru.smole.addon.mixin.IKeyBindingAccessor;
 import ru.smole.addon.pathfinder.AStarPathfinder;
 import ru.smole.addon.pathfinder.BlockStateAccessor;
@@ -223,6 +233,7 @@ public class SuperMiner extends Module {
     private final SettingGroup sgRotation = settings.createGroup("Rotation");
     private final SettingGroup sgPathfinder = settings.createGroup("Pathfinder");
     private final SettingGroup sgFilter = settings.createGroup("Block Filter");
+    private final SettingGroup sgFailsafe = settings.createGroup("Failsafe");
     private final SettingGroup sgRender = settings.createGroup("Render");
 
     // --- General ---
@@ -453,6 +464,14 @@ public class SuperMiner extends Module {
         .build()
     );
 
+    private final Setting<Integer> headSmoothing = sgRotation.add(new IntSetting.Builder()
+        .name("head-smoothing")
+        .description("Milliseconds of smoothing on the FINAL applied head rotation, whatever produced it. Every driver hands the frame a position, so a hand-off (mining -> walking), a retarget, a sweep endpoint reversal or the wobble switching on moves the head in a single frame — a teleport or an instant change of direction, neither of which a hand on a mouse can do. This tracks the commanded aim instead of being assigned it, so the head's velocity is always continuous. Costs no throughput: a constant-speed sweep is tracked with zero lag, only the starts/stops/reversals get rounded off. Higher = softer and heavier; 0 = off (old instant behaviour).")
+        .defaultValue(40)
+        .min(0).max(200).sliderRange(0, 120)
+        .build()
+    );
+
     private final Setting<Double> curveAmount = sgRotation.add(new DoubleSetting.Builder()
         .name("curve-amount")
         .description("How much the head arcs into the block (Bezier bow); 0 = straight line.")
@@ -476,6 +495,13 @@ public class SuperMiner extends Module {
         .defaultValue(30.0)
         .min(0).max(90).sliderRange(0, 60)
         .visible(rotate::get)
+        .build()
+    );
+
+    private final Setting<Boolean> pauseOnScreen = sgRotation.add(new BoolSetting.Builder()
+        .name("pause-on-screen")
+        .description("Stop mining and let go of the camera while any screen is open (inventory, chest, shop, pause menu). Vanilla physically cannot turn the head with a screen open — the mouse is ungrabbed and no rotation is fed in — so look packets during that window are a contradiction the server can log directly. Leave this on.")
+        .defaultValue(true)
         .build()
     );
 
@@ -668,6 +694,163 @@ public class SuperMiner extends Module {
         .name("whitelist")
         .description("Only these blocks will be mined.")
         .visible(() -> listMode.get() == ListMode.Whitelist)
+        .build()
+    );
+
+    // --- Failsafe ---
+    //
+    // Detect, confirm, then react — in that order and never faster. A detector only
+    // ever raises a suspicion; a single randomised window decides what to do about
+    // it. See the failsafe package for why each of those three stages exists.
+
+    private final Setting<Boolean> respectServerRotation = sgFailsafe.add(new BoolSetting.Builder()
+        .name("respect-server-rotation")
+        .description("When the server turns your head, let go of the camera instead of dragging it back. Independent of the failsafe below, and worth leaving on regardless: snapping back to the previous aim within ~40ms is not something a hand on a mouse does, and Grim's BadPacketsB flags a forced rotation the client never echoed. It is also what makes the rotation check below mean anything — a head that fights back always looks like it was never moved.")
+        .defaultValue(true)
+        .build()
+    );
+
+    private final Setting<Boolean> failsafe = sgFailsafe.add(new BoolSetting.Builder()
+        .name("failsafe")
+        .description("React when something happens that a grinding player would react to: the server turns your head, teleports you, or someone stands over you. Off means the module mines straight through all of it, which is what human review actually notices.")
+        .defaultValue(true)
+        .build()
+    );
+
+    private final Setting<FailsafeReaction> failsafeReaction = sgFailsafe.add(new EnumSetting.Builder<FailsafeReaction>()
+        .name("failsafe-reaction")
+        .description("Pause: drop everything for the hold below, then carry on by itself. Disable: switch the module off. AlertOnly: report and keep mining — use it to tune the thresholds against a live server before trusting the reaction.")
+        .defaultValue(FailsafeReaction.Pause)
+        .visible(failsafe::get)
+        .build()
+    );
+
+    private final Setting<Boolean> failsafeRotationCheck = sgFailsafe.add(new BoolSetting.Builder()
+        .name("failsafe-rotation")
+        .description("Trip when a server-forced rotation is still in effect after the confirmation window. The classic staff probe.")
+        .defaultValue(true)
+        .visible(failsafe::get)
+        .build()
+    );
+
+    private final Setting<Boolean> failsafeTeleportCheck = sgFailsafe.add(new BoolSetting.Builder()
+        .name("failsafe-teleport")
+        .description("Trip when the server moves you and you are still displaced afterwards. OFF by default because a mine that RESETS teleports you every cycle, and that is not an intervention — turn this on only if your mine does not, or raise the distance past whatever the reset moves you.")
+        .defaultValue(false)
+        .visible(failsafe::get)
+        .build()
+    );
+
+    private final Setting<Boolean> failsafeProximityCheck = sgFailsafe.add(new BoolSetting.Builder()
+        .name("failsafe-player-nearby")
+        .description("Trip when another player has stood close for the hold time. OFF by default: on a shared public mine somebody is always nearby, and pausing every few minutes is a pattern of its own.")
+        .defaultValue(false)
+        .visible(failsafe::get)
+        .build()
+    );
+
+    private final Setting<Boolean> failsafeWorldChangeCheck = sgFailsafe.add(new BoolSetting.Builder()
+        .name("failsafe-world-change")
+        .description("Trip when the world goes away under you — a warp, a dimension change, a server move.")
+        .defaultValue(true)
+        .visible(failsafe::get)
+        .build()
+    );
+
+    private final Setting<Double> failsafeRotationThreshold = sgFailsafe.add(new DoubleSetting.Builder()
+        .name("failsafe-rotation-degrees")
+        .description("How far the server has to turn your head before it counts. Measured the short way round, so the +-180 seam and an accumulated yaw are not false positives.")
+        .defaultValue(10.0)
+        .min(1).max(90).sliderRange(1, 90)
+        .visible(() -> failsafe.get() || respectServerRotation.get())
+        .build()
+    );
+
+    private final Setting<Integer> failsafeRotationEchoWindow = sgFailsafe.add(new IntSetting.Builder()
+        .name("failsafe-rotation-echo-window")
+        .description("How far back a look angle still counts as one of YOUR OWN, in milliseconds. The server's copy of your rotation is always at least a round trip stale, and a setback or a resync sends that stale copy straight back to you — at sweep speeds one tick of lag is already three times the threshold above, so without this the check trips on every setback the server ever sends. A rotation you held inside this window is an echo; one you never held is somebody's choice. Raise it if the check still fires on a laggy server; lower it if you want a staff rotation INTO the arc you were just sweeping to count. 0 = off (every server look counts).")
+        .defaultValue(1000)
+        .min(0).max(3000).sliderRange(0, 3000)
+        .visible(() -> failsafe.get() && failsafeRotationCheck.get())
+        .build()
+    );
+
+    private final Setting<Double> failsafeTeleportDistance = sgFailsafe.add(new DoubleSetting.Builder()
+        .name("failsafe-teleport-blocks")
+        .description("How far the server has to move you before it counts. Relative corrections are resolved first, so ordinary resyncs never register.")
+        .defaultValue(10.0)
+        .min(1).max(64).sliderRange(1, 64)
+        .visible(() -> failsafe.get() && failsafeTeleportCheck.get())
+        .build()
+    );
+
+    private final Setting<Double> failsafeProximityRadius = sgFailsafe.add(new DoubleSetting.Builder()
+        .name("failsafe-player-radius")
+        .description("How close another player has to be to start the dwell clock.")
+        .defaultValue(4.0)
+        .min(1).max(16).sliderRange(1, 16)
+        .visible(() -> failsafe.get() && failsafeProximityCheck.get())
+        .build()
+    );
+
+    private final Setting<Integer> failsafeProximityHold = sgFailsafe.add(new IntSetting.Builder()
+        .name("failsafe-player-hold")
+        .description("Milliseconds another player must stay inside the radius. Someone walking past should never trip it; someone still there seconds later is watching.")
+        .defaultValue(6000)
+        .min(500).max(60000).sliderRange(500, 30000)
+        .visible(() -> failsafe.get() && failsafeProximityCheck.get())
+        .build()
+    );
+
+    private final Setting<Integer> failsafeConfirmMs = sgFailsafe.add(new IntSetting.Builder()
+        .name("failsafe-confirm")
+        .description("Milliseconds to wait before deciding whether an anomaly was real. If the head or the position came back on its own it was a resync — or the deliberate bait of moving you and moving you straight back, where reacting is the confession. Also the window the camera is handed back for.")
+        .defaultValue(500)
+        .min(100).max(3000).sliderRange(100, 2000)
+        .visible(() -> failsafe.get() || respectServerRotation.get())
+        .build()
+    );
+
+    private final Setting<Integer> failsafeReactDelay = sgFailsafe.add(new IntSetting.Builder()
+        .name("failsafe-react-delay")
+        .description("Milliseconds between confirming and acting, plus the random extra below. Reacting to a staff check within one tick tells them more than mining through it would. Movement is already frozen during this wait.")
+        .defaultValue(2000)
+        .min(0).max(15000).sliderRange(0, 10000)
+        .visible(failsafe::get)
+        .build()
+    );
+
+    private final Setting<Integer> failsafeReactDelayRandom = sgFailsafe.add(new IntSetting.Builder()
+        .name("failsafe-react-delay-random")
+        .description("Uniform random milliseconds added to the delay above, so the reaction latency never repeats. A constant latency is measurable, and a measurable constant is a signature.")
+        .defaultValue(1500)
+        .min(0).max(10000).sliderRange(0, 5000)
+        .visible(failsafe::get)
+        .build()
+    );
+
+    private final Setting<Integer> failsafePauseSeconds = sgFailsafe.add(new IntSetting.Builder()
+        .name("failsafe-pause")
+        .description("Seconds to stay stopped after a Pause reaction before resuming on your own.")
+        .defaultValue(30)
+        .min(1).max(600).sliderRange(1, 300)
+        .visible(() -> failsafe.get() && failsafeReaction.get() == FailsafeReaction.Pause)
+        .build()
+    );
+
+    private final Setting<String> webhookUrl = sgFailsafe.add(new StringSetting.Builder()
+        .name("webhook-url")
+        .description("Discord webhook URL to post failsafe trips to. Empty = off. NOTE: this sends the trip reason, the reaction and your coordinates to Discord over the network.")
+        .defaultValue("")
+        .visible(failsafe::get)
+        .build()
+    );
+
+    private final Setting<String> webhookMention = sgFailsafe.add(new StringSetting.Builder()
+        .name("webhook-mention")
+        .description("Posted as the message text before the report, e.g. @everyone or <@your-id>. Empty = no ping.")
+        .defaultValue("")
+        .visible(() -> failsafe.get() && !webhookUrl.get().isBlank())
         .build()
     );
 
@@ -888,6 +1071,18 @@ public class SuperMiner extends Module {
     // player, so aiming is smooth at the frame rate, not quantized to 20 Hz.
     private RotationController rot;          // walking/returning FOLLOW turn
     private EaseRotation miningRot;          // mining eased block-to-block transition
+    // Output choke point: every driver's position command passes through this
+    // before it reaches the player, so no hand-off, retarget or wobble edge can
+    // move the head discontinuously. See RotationSlew.
+    private final RotationSlew slew = new RotationSlew();
+    private long lastRotFrameMs = Long.MIN_VALUE; // per-frame dt for the slew
+    // Reactive layer: watches for the things a grinding player would react to and
+    // decides what to do about them. All of its judgement lives in the failsafe
+    // package (pure + unit-tested); this field is the only handle the module keeps.
+    // volatile: written on the client thread in onActivate, read on the netty
+    // thread by the packet handler.
+    private volatile SuperMinerFailsafe failsafeLayer;
+    private boolean cameraOwned = false;      // did the last frame actually apply our rotation?
     private final java.util.Random rotRandom = new java.util.Random();
     private boolean driveRotation = false;   // may the frame handler move the head?
     private boolean crosshairOnTarget = true;// gates the break until the ease arrives
@@ -905,6 +1100,16 @@ public class SuperMiner extends Module {
     private double aimRefX, aimRefZ;
     private float clampMaxPitch = 90f;       // per-target endpoint pitch clamp (dig-down exempt)
     private static final float WALK_TURN_MULTIPLIER = 1.5f;  // face the path a bit faster than mining
+    // Head-smoother speed ceiling = max(fastest driver, floor) * headroom. The
+    // headroom is what lets it CATCH UP after a teleporting command without ever
+    // throttling a legitimate turn; the floor covers the snap hop, which
+    // deliberately ignores max-turn-speed.
+    private static final float SLEW_SPEED_HEADROOM = 1.5f;
+    private static final float SLEW_MIN_CEILING = 600f;      // deg/s
+    /** One webhook per minute at most: a flapping detector would otherwise turn one
+     *  problem into a few hundred requests, and the answer to that is a 429 followed
+     *  by silence — exactly when the message that matters is trying to get out. */
+    private static final long WEBHOOK_MIN_INTERVAL_MS = 60_000L;
     private static final float MINE_TURN_MULTIPLIER = 2.0f;  // sweep between blocks faster than a plain walk turn
 
     // Sweep mining
@@ -1065,6 +1270,23 @@ public class SuperMiner extends Module {
         rot = new RotationController();
         miningRot = new EaseRotation();
         driveRotation = false;
+        cameraOwned = false;
+        if (failsafeLayer == null) {
+            // The webhook transport is injected rather than called inline so the
+            // rate-limiting decision stays unit-tested and the network call stays a
+            // one-liner. Off the game thread: an HTTP round trip on the client
+            // thread would stall the tick, and a stalled tick is its own tell.
+            failsafeLayer = new SuperMinerFailsafe(mc, new Random(),
+                msg -> ChatUtils.warning(msg),
+                body -> {
+                    String url = webhookUrl.get();
+                    if (url == null || url.isBlank()) return;
+                    MeteorExecutor.execute(() ->
+                        Http.post(url).bodyJson(body).ignoreExceptions().send());
+                },
+                WEBHOOK_MIN_INTERVAL_MS);
+        }
+        failsafeLayer.reset();
         emptyCandidateTicks = 0;
         prevSweepTargetId = SweepAimController.NO_TARGET;
         aimRefValid = false;
@@ -1103,6 +1325,8 @@ public class SuperMiner extends Module {
             lastMiningYaw = serverYaw;
             lastMiningPitch = serverPitch;
             rot.sync(serverYaw, serverPitch);
+            slew.reset();
+            lastRotFrameMs = Long.MIN_VALUE;
         }
     }
 
@@ -1114,10 +1338,20 @@ public class SuperMiner extends Module {
         targetBlock = null;
         nextTarget = null;
 
-        if (restoreRotation.get() && rotate.get() && mc.player != null) {
-            mc.player.setYaw(lastMiningYaw);
-            mc.player.setPitch(lastMiningPitch);
+        // Restore only while the head is still where WE last put it. Once it is not
+        // — we stopped driving (idle, rotate off, a screen opened) and the player
+        // took the mouse back — assigning the saved angle emits the whole difference
+        // in a single packet, outside the slew and outside every bound it enforces.
+        // The permitted case is by construction a sub-RESTORE_MAX_DEG write, and the
+        // yaw goes on as a wrapped DELTA so even that cannot cross the seam.
+        if (restoreRotation.get() && rotate.get() && mc.player != null && cameraOwned
+                && AimSafety.restorable(mc.player.getYaw(), mc.player.getPitch(),
+                                        lastMiningYaw, lastMiningPitch, AimSafety.RESTORE_MAX_DEG)) {
+            mc.player.setYaw(SweepAimController.continuousYaw(mc.player.getYaw(), lastMiningYaw));
+            mc.player.setPitch(AimSafety.sanitizePitch(lastMiningPitch, mc.player.getPitch()));
         }
+        cameraOwned = false;
+        if (failsafeLayer != null) failsafeLayer.reset();
 
         if (pathfinder != null) pathfinder.stop();
         // Cancel any in-flight off-thread search and stop accepting its result:
@@ -1186,6 +1420,31 @@ public class SuperMiner extends Module {
         }
     }
 
+    /**
+     * Park the walk turn on the look we are leaving MINING with.
+     *
+     * <p>{@code driveRotation} is still true on the tick we hand over, and the
+     * walk driver only gets a real heading once the route is live —
+     * {@link #turnTowardWalk} runs behind an {@code isActive()} gate, and the
+     * route search is off-thread, so the first frames of a walk have none. Those
+     * frames still sampled the FOLLOW controller, which sits in REST and tracks
+     * its target EXACTLY: it yanked the head onto {@code rotTarget}, i.e. the
+     * mining aim left over from the last mining tick, in a single frame. Mid-glide
+     * that is the whole remaining turn applied at once — the visible "head jerks"
+     * when a short walking excursion interrupts a sweep (typically as the descent
+     * depth cap flips the aim from straight down to forward).
+     *
+     * <p>So: re-anchor the controller on the live look and point its target at
+     * that same look. REST then holds still until a real walk heading arrives,
+     * and {@code followFrom} eases into it from where the head actually is.
+     */
+    private void parkWalkTurn() {
+        if (mc.player == null || rot == null) return;
+        rot.sync(mc.player.getYaw(), mc.player.getPitch());
+        rotTargetYaw = mc.player.getYaw();
+        rotTargetPitch = mc.player.getPitch();
+    }
+
     private void enterState(MinerState s) {
         switch (s) {
             case MINING -> {
@@ -1216,12 +1475,14 @@ public class SuperMiner extends Module {
                 initialBlocksInRange = 0;
                 walkingStuckTicks = 0;
                 progressDest = null;
+                parkWalkTurn();
             }
             case RETURNING -> {
                 pathFailures = 0;
                 returnTarget = null;
                 walkingStuckTicks = 0;
                 progressDest = null;
+                parkWalkTurn();
             }
             default -> {}
         }
@@ -1244,6 +1505,33 @@ public class SuperMiner extends Module {
 
         // Observation mode: watch the player mine by hand, control nothing.
         if (debugObserveManual.get()) { observeManualMining(); return; }
+
+        // The reactive layer runs BEFORE any decision, and before the screen gate
+        // below: it has to keep its "where were we a tick ago" snapshot fresh even
+        // while we are standing down, or the first tick after a GUI closes compares
+        // against minutes-old state. A staff member can also rotate you while you
+        // have a menu open, which is exactly when it must still be watching.
+        long failsafeNow = nowMs();
+        FailsafeType tripped = failsafeLayer == null ? null
+            : failsafeLayer.tick(failsafeConfig(), failsafeNow);
+        if (tripped != null && failsafe.get() && failsafeReaction.get() == FailsafeReaction.Disable) {
+            standDown();
+            toggle();
+            return;
+        }
+        if (failsafeLayer != null && failsafeLayer.holdsControl(failsafeNow)) {
+            standDown();
+            return;
+        }
+
+        // A screen is open. Vanilla cannot turn the head or hold a key here — the
+        // mouse is ungrabbed and no input is fed in — so anything we emit during
+        // this window is a state the client provably cannot produce. Stand down
+        // entirely; driveRotation is already false, so the frame handler lets go too.
+        if (pauseOnScreen.get() && mc.currentScreen != null) {
+            standDown();
+            return;
+        }
 
         if (mc.player.getAbilities().creativeMode) return;
         if (onlyPickaxe.get() && !isHoldingPickaxe()) return;
@@ -2568,7 +2856,17 @@ public class SuperMiner extends Module {
      *  Runs every rendered frame so aiming is smooth regardless of the tick
      *  rate; the tick only decides the target and schedules the motion. */
     private void applyRotationFrame() {
-        if (mc.player == null || !driveRotation) return;
+        if (mc.player == null || !driveRotation) {
+            // Not driving: drop the carried velocity and the command history so
+            // resuming eases from a standstill instead of flinging the head with
+            // a stale frame gap. Also give up ownership of the camera — anything
+            // that happens to it from here is the player's, and the deactivate
+            // restore must not claim it back.
+            slew.reset();
+            lastRotFrameMs = Long.MIN_VALUE;
+            cameraOwned = false;
+            return;
+        }
 
         long now = nowMs();
         float yaw, pitch;
@@ -2582,18 +2880,11 @@ public class SuperMiner extends Module {
                 : Math.max(0f, (now - lastSweepFrameMs) / 1000f);
             lastSweepFrameMs = now;
             float tPitch = MathHelper.clamp(rotTargetPitch, minPitch.get().floatValue(), clampMaxPitch);
-            float remYaw = SweepAimController.wrapDegrees(rotTargetYaw - serverYaw);
-            float remPitch = tPitch - serverPitch;
-            float remaining = (float) Math.hypot(remYaw, remPitch);
             float step = (float) (sweepSpeed.get() * dtSec);
-            if (remaining <= 1e-4f || step >= remaining) {
-                yaw = rotTargetYaw;
-                pitch = tPitch;
-            } else {
-                float k = step / remaining;
-                yaw = SweepAimController.wrapDegrees(serverYaw + remYaw * k);
-                pitch = serverPitch + remPitch * k;
-            }
+            SweepAimController.Aim g =
+                SweepAimController.glide(serverYaw, serverPitch, rotTargetYaw, tPitch, step);
+            yaw = g.yaw();
+            pitch = g.pitch();
         } else if (state == MinerState.MINING) {
             // Mining uses the eased block-to-block transition. While a transition
             // is in flight, sample it; once it arrives (or before the first one
@@ -2608,7 +2899,12 @@ public class SuperMiner extends Module {
             }
         } else {
             // Walking/returning: the bounded-rate FOLLOW turn toward the path.
-            if (rot == null) return;
+            if (rot == null) {
+                slew.reset();
+                lastRotFrameMs = Long.MIN_VALUE;
+                cameraOwned = false;
+                return;
+            }
             RotationController.Aim a = rot.sample(now, rotTargetYaw, rotTargetPitch);
             yaw = a.yaw();
             pitch = a.pitch();
@@ -2641,14 +2937,62 @@ public class SuperMiner extends Module {
             appliedPitch = MathHelper.clamp(appliedPitch, minPitch.get().floatValue(), clampMaxPitch);
         }
 
+        // Single choke point. Everything above produced a POSITION for this
+        // frame; assigning it directly is what makes the head jerk, because a
+        // driver hand-off or a REST tracker landing on its target moves that
+        // position by degrees in one frame (a teleport), and a constant-speed
+        // glide starts/stops/reverses with an instant change of velocity. The
+        // slew TRACKS the command instead, so the head's velocity is continuous
+        // whatever happened upstream. It also subsumes the old no-wrap fix: the
+        // result is built as liveHead + step, so the raw yaw delta on the wire is
+        // bounded by the speed ceiling (Grim's AimModulo360), and a rotation
+        // applied underneath us is eased away rather than snapped back.
+        float dtRot = lastRotFrameMs == Long.MIN_VALUE ? 0f
+            : Math.max(0f, (now - lastRotFrameMs) / 1000f);
+        lastRotFrameMs = now;
+        RotationSlew.Aim out = slew.advance(mc.player.getYaw(), mc.player.getPitch(),
+            appliedYaw, appliedPitch, dtRot, headSmoothing.get() / 1000f, headSpeedCeiling());
+        appliedYaw = out.yaw();
+        appliedPitch = AimSafety.sanitizePitch(out.pitch(), serverPitch);
+
+        // The last guard before the wire. A non-finite angle survives a clamp —
+        // MathHelper.clamp is min(max(v,lo),hi) and both propagate NaN — and would go
+        // straight out in the movement packet, where Grim's BadPacketsD is waiting;
+        // that check is live by default and its source comment reads "// Ban.".
+        // Dropping one frame of aim costs a frame; emitting the packet costs the
+        // account. Re-prime so the next frame anchors on the live head.
+        if (!AimSafety.isWritable(appliedYaw, appliedPitch)) {
+            slew.reset();
+            lastRotFrameMs = Long.MIN_VALUE;
+            cameraOwned = false;
+            return;
+        }
+
         mc.player.setYaw(appliedYaw);
         mc.player.setPitch(appliedPitch);
+        cameraOwned = true;
+        // serverYaw/serverPitch stay the CLEAN driver position (no wobble, no
+        // slew lag), so the endpoint/reached math and target selection are
+        // unchanged — same contract the wobble has always had.
         serverYaw = yaw;
         serverPitch = pitch;
         // Record the applied mining look so restoreRotation on deactivate snaps
         // back to where the crosshair actually ended.
         lastMiningYaw = appliedYaw;
         lastMiningPitch = appliedPitch;
+    }
+
+    /** Angular speed ceiling for the head smoother: the fastest any driver is
+     *  ever MEANT to turn, plus headroom so correcting a lag never throttles a
+     *  legitimate turn. This is also the speed a teleporting command is served
+     *  at, so the head never moves faster than the module's own fastest sweep. */
+    private float headSpeedCeiling() {
+        float walkCruise = RotationController.cappedCruise(
+            rotationSpeed.get().floatValue() * 20f * WALK_TURN_MULTIPLIER, maxTurnSpeed.get());
+        float fastest = Math.max(walkCruise, sweepSpeed.get().floatValue());
+        // Floor covers the drivers that deliberately ignore max-turn-speed (the
+        // small-turn snap hop), so smoothing never stretches one of those out.
+        return Math.max(fastest, SLEW_MIN_CEILING) * SLEW_SPEED_HEADROOM;
     }
 
     // =========================================================================
@@ -4548,7 +4892,16 @@ public class SuperMiner extends Module {
         if (mc.player == null || mc.world == null) return null;
 
         Vec3d eyePos = mc.player.getEyePos();
-        Vec3d lookVec = getVectorForRotation(serverPitch, serverYaw);
+        // The LIVE head, not the clean driver angle. This method answers "which
+        // block will the next click actually hit", and vanilla answers that from
+        // mc.crosshairTarget — a ray cast from the applied rotation. serverYaw and
+        // serverPitch are deliberately kept free of the wobble, the jitter and the
+        // slew's transient lag (see applyRotationFrame), so a ray built from them
+        // is up to ~3.6 degrees off what the player is really looking at, which is
+        // about a quarter of a block at reach. Every consumer here is a gate on
+        // vanilla's behaviour — the whitelist release, crosshairOnTarget, the break
+        // watch — so they have to be asking about vanilla's ray, not ours.
+        Vec3d lookVec = getVectorForRotation(mc.player.getPitch(), mc.player.getYaw());
         Vec3d endPos = eyePos.add(lookVec.multiply(range.get()));
 
         // OUTLINE, not COLLIDER: this is the break gate — "which block will the
@@ -4610,6 +4963,54 @@ public class SuperMiner extends Module {
         if (mc.options == null) return false;
         return mc.options.forwardKey.isPressed() || mc.options.backKey.isPressed()
             || mc.options.leftKey.isPressed() || mc.options.rightKey.isPressed();
+    }
+
+    /** Let go of everything the server can see: keys, the path executor's keys, and
+     *  — because {@code driveRotation} is left false by the caller — the camera.
+     *  Every gate that means "the module must not be visible on the wire right now"
+     *  goes through here. */
+    private void standDown() {
+        releaseAllKeys();
+        if (pathExecutor != null) pathExecutor.releaseAllKeys();
+    }
+
+    /** Resolve the failsafe settings for this tick. */
+    private SuperMinerFailsafe.Config failsafeConfig() {
+        return new SuperMinerFailsafe.Config(
+            failsafe.get(),
+            failsafeReaction.get(),
+            failsafeRotationCheck.get(),
+            failsafeTeleportCheck.get(),
+            failsafeProximityCheck.get(),
+            failsafeWorldChangeCheck.get(),
+            respectServerRotation.get(),
+            failsafeRotationThreshold.get().floatValue(),
+            failsafeRotationEchoWindow.get().longValue(),
+            failsafeTeleportDistance.get(),
+            failsafeProximityRadius.get(),
+            failsafeProximityHold.get(),
+            failsafeConfirmMs.get(),
+            failsafeReactDelay.get(),
+            failsafeReactDelayRandom.get(),
+            failsafePauseSeconds.get() * 1000L,
+            webhookUrl.get(),
+            webhookMention.get()
+        );
+    }
+
+    /** Netty thread. The layer only translates and queues here — reading the world
+     *  or the player off the client thread is a data race. */
+    @EventHandler
+    private void onPacketReceive(PacketEvent.Receive event) {
+        SuperMinerFailsafe f = failsafeLayer;
+        if (f != null) f.onPacket(event.packet);
+    }
+
+    /** A world arrived while we were mining in another one: a warp, a dimension
+     *  change, a server move. */
+    @EventHandler
+    private void onGameJoined(GameJoinedEvent event) {
+        if (failsafeLayer != null) failsafeLayer.onWorldChange(failsafeConfig(), nowMs());
     }
 
     private void releaseAllKeys() {

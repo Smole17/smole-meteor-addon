@@ -37,6 +37,9 @@ public final class SweepAimController {
     public record TargetDecision(long targetId, float yaw, float pitch,
                                  boolean retargeted, boolean onTarget) {}
 
+    /** An absolute look angle. Yaw is continuous (never reduced mod 360). */
+    public record Aim(float yaw, float pitch) {}
+
     public static final long NO_TARGET = Long.MIN_VALUE;
 
     /** Below this angular distance the crosshair rests on the aim point:
@@ -204,6 +207,44 @@ public final class SweepAimController {
         if (wrapped >= 180f) wrapped -= 360f;
         if (wrapped < -180f) wrapped += 360f;
         return wrapped;
+    }
+
+    /**
+     * The absolute yaw that faces {@code target} from {@code current}, reached
+     * the short way around the seam and <em>never</em> reduced mod 360.
+     *
+     * <p>Vanilla lets the player's yaw accumulate without bound — it is the raw
+     * value that goes out in the movement packet, so a head two turns in sits at
+     * 725, not 5. Assigning a wrapped absolute (everything derived from atan2 is
+     * wrapped) therefore emits a ~360 degree jump when the head crosses the seam
+     * and a ~720 degree one when a driver takes over an accumulated head, even
+     * though the crosshair does not visibly move. Anticheats key on exactly that:
+     * Grim's AimModulo360 flags a >320 degree raw delta following a calm frame on
+     * a client whose |yaw| < 360.
+     *
+     * <p>So: only ever ADD a wrapped DELTA onto the live angle. This helper is
+     * that rule for the case where a driver holds an absolute target; drivers
+     * that already carry a wrapped remainder just add it directly.
+     */
+    public static float continuousYaw(float current, float target) {
+        return current + wrapDegrees(target - current);
+    }
+
+    /** One frame of the constant-speed sweep glide: advance from
+     *  {@code (curYaw,curPitch)} toward {@code (targetYaw,targetPitch)} by at most
+     *  {@code stepDeg} along the straight line between them, landing exactly when
+     *  the step covers what remains. The returned yaw is continuous — see
+     *  {@link #continuousYaw}. */
+    public static Aim glide(float curYaw, float curPitch, float targetYaw, float targetPitch,
+                            float stepDeg) {
+        float remYaw = wrapDegrees(targetYaw - curYaw);
+        float remPitch = targetPitch - curPitch;
+        float remaining = (float) Math.hypot(remYaw, remPitch);
+        if (remaining <= 1e-4f || stepDeg >= remaining) {
+            return new Aim(curYaw + remYaw, targetPitch);
+        }
+        float k = stepDeg / remaining;
+        return new Aim(curYaw + remYaw * k, curPitch + remPitch * k);
     }
 
     public static float angularDistance(float yaw1, float pitch1, float yaw2, float pitch2) {
