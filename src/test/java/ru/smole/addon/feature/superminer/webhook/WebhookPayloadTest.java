@@ -78,6 +78,34 @@ class WebhookPayloadTest {
         assertFalse(build(plain(), null, List.of(), List.of()).contains("\"name\":\"Chat\""));
     }
 
+    // === chat field cap =====================================================
+
+    @Test
+    void a_chat_line_at_exactly_the_field_cap_is_kept_in_full() {
+        String line = "x".repeat(1000);
+        String json = build(plain(), null, List.of(line), List.of());
+        assertTrue(json.contains("\"value\":\"```\\n" + line + "\\n```\""), json);
+    }
+
+    @Test
+    void a_chat_line_one_over_the_field_cap_is_dropped_entirely() {
+        String line = "x".repeat(1001);
+        String json = build(plain(), null, List.of(line), List.of());
+        assertTrue(json.contains("\"value\":\"```\\n\\n```\""), json);
+    }
+
+    @Test
+    void when_several_lines_overflow_the_oldest_is_dropped_and_survivors_stay_oldest_first() {
+        String l1 = "A".repeat(300); // oldest — should not fit
+        String l2 = "B".repeat(300);
+        String l3 = "C".repeat(300);
+        String l4 = "D".repeat(300); // newest — must survive
+        String json = build(plain(), null, List.of(l1, l2, l3, l4), List.of());
+        assertFalse(json.contains(l1), json);
+        assertTrue(json.contains(
+            "\"value\":\"```\\n" + l2 + "\\n" + l3 + "\\n" + l4 + "\\n```\""), json);
+    }
+
     @Test
     void the_first_attachment_is_embedded_and_the_rest_are_listed() {
         String json = build(plain(), null, List.of(), List.of("game.jpg", "inventory.jpg"));

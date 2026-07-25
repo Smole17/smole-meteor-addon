@@ -110,7 +110,11 @@ public final class WebhookPayload {
         StringBuilder sb = new StringBuilder(CHAT_FIELD_LIMIT);
         for (int i = lines.size() - 1; i >= 0; i--) {
             String line = nullToEmpty(lines.get(i));
-            if (sb.length() + line.length() + 1 > CHAT_FIELD_LIMIT) break;
+            // A separator is only ever written between two lines, so the very first
+            // (newest) line into an empty builder costs nothing extra — charging it
+            // for one anyway would drop a line that fits exactly at the cap.
+            int sepLen = sb.length() == 0 ? 0 : 1;
+            if (sb.length() + line.length() + sepLen > CHAT_FIELD_LIMIT) break;
             sb.insert(0, sb.length() == 0 ? line : line + "\n");
         }
         return sb.toString();
