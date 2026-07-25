@@ -9,6 +9,7 @@
     "hud.BossBarHudAccessor",
     "hud.InGameHudMixin",
     "render.EntityRendererMixin",
+    "network.ClientCommonNetworkHandlerMixin",
     "network.ClientPlayNetworkHandlerMixin",
     "network.ClientPlayerInteractionManagerMixin",
     "meteor.DefaultSettingsWidgetFactoryMixin"
