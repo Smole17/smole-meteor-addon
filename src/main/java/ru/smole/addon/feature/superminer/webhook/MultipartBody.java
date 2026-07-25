@@ -32,18 +32,15 @@ public final class MultipartBody {
     public static byte[] build(String boundary, String payloadJson, List<Part> parts) {
         ByteArrayOutputStream out = new ByteArrayOutputStream(1 << 16);
 
-        // Include payload_json as a multipart field only when there are no files
-        if (parts == null || parts.isEmpty()) {
-            writeAscii(out, "--" + boundary);
-            write(out, CRLF);
-            writeAscii(out, "Content-Disposition: form-data; name=\"payload_json\"");
-            write(out, CRLF);
-            writeAscii(out, "Content-Type: application/json");
-            write(out, CRLF);
-            write(out, CRLF);
-            write(out, payloadJson.getBytes(StandardCharsets.UTF_8));
-            write(out, CRLF);
-        }
+        writeAscii(out, "--" + boundary);
+        write(out, CRLF);
+        writeAscii(out, "Content-Disposition: form-data; name=\"payload_json\"");
+        write(out, CRLF);
+        writeAscii(out, "Content-Type: application/json");
+        write(out, CRLF);
+        write(out, CRLF);
+        write(out, payloadJson.getBytes(StandardCharsets.UTF_8));
+        write(out, CRLF);
 
         if (parts != null) {
             for (Part p : parts) {

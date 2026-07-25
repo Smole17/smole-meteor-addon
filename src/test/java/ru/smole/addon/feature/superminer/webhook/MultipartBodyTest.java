@@ -67,12 +67,23 @@ class MultipartBodyTest {
             new MultipartBody.Part("files[1]", "inventory.jpg", "image/jpeg", new byte[]{2})));
         String s = asString(body);
         assertTrue(s.indexOf("game.jpg") < s.indexOf("inventory.jpg"), s);
-        assertEquals(3, countOccurrences(s, "--B\r\n") + countOccurrences(s, "--B--\r\n"));
+        assertEquals(4, countOccurrences(s, "--B\r\n") + countOccurrences(s, "--B--\r\n"));
     }
 
     @Test
     void the_content_type_header_carries_the_boundary() {
         assertEquals("multipart/form-data; boundary=XYZ", MultipartBody.contentType("XYZ"));
+    }
+
+    @Test
+    void payload_json_is_present_even_when_files_are_attached() {
+        String jsonContent = "{\"title\":\"Alert\",\"description\":\"Test\"}";
+        byte[] body = MultipartBody.build("B", jsonContent, List.of(
+            new MultipartBody.Part("files[0]", "game.jpg", "image/jpeg", new byte[]{1})));
+        String s = asString(body);
+        assertTrue(s.contains("Content-Disposition: form-data; name=\"payload_json\""), s);
+        assertTrue(s.contains("Content-Type: application/json"), s);
+        assertTrue(s.contains(jsonContent), s);
     }
 
     private static int indexOfLast(byte[] haystack, byte[] needle) {
