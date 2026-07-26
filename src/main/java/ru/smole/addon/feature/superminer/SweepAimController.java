@@ -22,11 +22,17 @@ public final class SweepAimController {
      * point. costBias (degrees) raises the selection score of slow or far
      * blocks so quick nearby ones win; breakTicks is the expected number of
      * ticks the current tool needs to break the block and extends the
-     * anti-stuck budget accordingly.
+     * anti-stuck budget accordingly; priority is the user-configured mining
+     * priority level (0 = ordinary), read by {@link SweepPriorityFocus}.
      */
-    public record Candidate(long id, float yaw, float pitch, float costBias, int breakTicks) {
+    public record Candidate(long id, float yaw, float pitch, float costBias, int breakTicks,
+                            int priority) {
         public Candidate(long id, float yaw, float pitch) {
-            this(id, yaw, pitch, 0f, 1);
+            this(id, yaw, pitch, 0f, 1, 0);
+        }
+
+        public Candidate(long id, float yaw, float pitch, float costBias, int breakTicks) {
+            this(id, yaw, pitch, costBias, breakTicks, 0);
         }
     }
 

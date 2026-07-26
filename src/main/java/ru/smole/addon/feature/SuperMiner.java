@@ -10,6 +10,7 @@ import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.Predicate;
 
 import meteordevelopment.meteorclient.events.game.GameJoinedEvent;
 import meteordevelopment.meteorclient.events.game.GameLeftEvent;
@@ -51,6 +52,8 @@ import ru.smole.addon.event.network.DisconnectEvent;
 import ru.smole.addon.feature.superminer.AimReferencePolicy;
 import ru.smole.addon.feature.superminer.AimSafety;
 import ru.smole.addon.feature.superminer.BlockEval;
+import ru.smole.addon.feature.superminer.BlockPriority;
+import ru.smole.addon.feature.superminer.BlockPriorityPolicy;
 import ru.smole.addon.feature.superminer.BreakAction;
 import ru.smole.addon.feature.superminer.BreakCadenceController;
 import ru.smole.addon.feature.superminer.BreakTier;
@@ -71,6 +74,7 @@ import ru.smole.addon.feature.superminer.RotationJitter;
 import ru.smole.addon.feature.superminer.RotationSlew;
 import ru.smole.addon.feature.superminer.RotationSnapPolicy;
 import ru.smole.addon.feature.superminer.SweepAimController;
+import ru.smole.addon.feature.superminer.SweepPriorityFocus;
 import ru.smole.addon.feature.superminer.WalkStarvationPolicy;
 import ru.smole.addon.feature.superminer.WalkTargetExclusions;
 import ru.smole.addon.feature.superminer.WalkTargetPolicy;
@@ -99,6 +103,7 @@ import ru.smole.addon.pathfinder.PathfindingService;
 import ru.smole.addon.pathfinder.PathReuse;
 import ru.smole.addon.pathfinder.WalkMath;
 import ru.smole.addon.pathfinder.WorldPathAccess;
+import ru.smole.addon.setting.BlockPriorityListSetting;
 
 public class SuperMiner extends Module {
 
@@ -713,6 +718,21 @@ public class SuperMiner extends Module {
         .build()
     );
 
+    private final Setting<List<BlockPriority>> blockPriorities = sgFilter.add(new BlockPriorityListSetting.Builder()
+        .name("block-priorities")
+        .description("Break these blocks first when several are within reach. Higher number = higher priority; a block in no row is 0 (ordinary). This is an ORDER, not a filter — 0 still gets mined, and what may be mined at all is still list-mode's job. It never sends the miner walking to a distant priority block, and it never unlocks digging below your feet.")
+        .build()
+    );
+
+    private final Setting<Integer> priorityStrength = sgFilter.add(new IntSetting.Builder()
+        .name("priority-strength")
+        .description("How much the priority number is worth, in percent. 100 = priority decides between anything within reach; ~60 = a strong preference that still yields to a much cheaper neighbour; 0 = off. Influence is capped at a 90 degree head turn regardless, so a priority block BEHIND you can never win. If the head starts jumping between scattered ore instead of making one smooth pass, lower this — that is the intended knob.")
+        .defaultValue(100)
+        .min(0).max(100).sliderRange(0, 100)
+        .visible(() -> !blockPriorities.get().isEmpty())
+        .build()
+    );
+
     // --- Failsafe ---
     //
     // Detect, confirm, then react — in that order and never faster. A detector only
@@ -976,6 +996,14 @@ public class SuperMiner extends Module {
     private final Set<BlockPos> blocksToMineSet = new HashSet<>();
     private int scanTicks = 0;
 
+    // Block -> configured mining priority level, flattened from the
+    // block-priorities setting. Rebuilt at the top of every scanBlocks() rather
+    // than from an onChanged hook: the map depends only on settings, so a
+    // scan-rate rebuild is always fresh and costs nothing at a handful of
+    // entries, and it does not depend on whether Meteor fires onChanged when a
+    // setting is loaded from NBT.
+    private final Map<Block, Integer> priorityMap = new HashMap<>();
+
     // Cross-tick memo of player-eye reachability / aim points: findBestReachableBlock,
     // hasLocalMass, collectAimCandidates and findNextTarget all raycast the same
     // blocks, and these results only change when the eye moves, the mined block
@@ -1144,6 +1172,11 @@ public class SuperMiner extends Module {
     // Sweep mining
     private SweepAimController sweep;
     private int emptyCandidateTicks = 0;
+
+    // Sweep-mode block priority: tier for the endpoint pick, plus the focus latch
+    // that keeps the aim on a slow priority block until it breaks. State and rules
+    // live in SweepPriorityFocus; this file only wires it in.
+    private final SweepPriorityFocus priorityFocus = new SweepPriorityFocus();
 
     // Mining action
     private boolean attackKeyPressed = false;
@@ -1389,6 +1422,8 @@ public class SuperMiner extends Module {
         exitState(state);
         blocksToMine.clear();
         blocksToMineSet.clear();
+        priorityMap.clear();
+        priorityFocus.reset();
         targetBlock = null;
         nextTarget = null;
 
@@ -1448,6 +1483,7 @@ public class SuperMiner extends Module {
                 breakTargetId = BreakCadenceController.NO_TARGET;
                 breakTargetType = null;
                 if (sweep != null) sweep.reset();
+                priorityFocus.reset();
                 if (miningRot != null) miningRot.clear();
                 targetBlock = null;
             }
@@ -2611,6 +2647,12 @@ public class SuperMiner extends Module {
             frontDrillId = Long.MIN_VALUE;
         }
 
+        // Priority focus: a latched priority block keeps the aim until it breaks —
+        // a slow one would otherwise be crossed by the glide and left standing.
+        // Called unconditionally so the cooldown advances even on a front-drill tick.
+        SweepAimController.Candidate priorityHeld = priorityFocus.hold(candidates, aim != null);
+        if (aim == null) aim = priorityHeld;
+
         // Held far endpoint: keep gliding to the current pass endpoint (a far block)
         // until the crosshair essentially reaches it, so the pass is one long stable
         // sweep and does not jitter as blocks break. Skipped when front-drill has
@@ -2658,17 +2700,23 @@ public class SuperMiner extends Module {
                 // BPS loss) and never touches below-feet blocks (no fall risk).
                 float bestAng = -1f;
                 if (passageFirst.get()) {
+                    // Tier first, then the existing farthest-by-angle rule WITHIN that
+                    // tier. With priority off the tier is 0 and every candidate carries
+                    // 0, so this is identical to the previous behaviour.
+                    int tier = sweepTier(candidates, c -> inSweepCone(c) && isBodyLevel(c, feetY));
                     for (SweepAimController.Candidate c : candidates) {
-                        if (Math.abs(SweepAimController.wrapDegrees(c.yaw() - sweepFaceYaw)) > SWEEP_FORWARD_ARC_DEG) continue;
-                        int by = BlockPos.fromLong(c.id()).getY();
-                        if (by != feetY && by != feetY + 1) continue; // body level only
+                        if (!inSweepCone(c)) continue;
+                        if (!isBodyLevel(c, feetY)) continue; // body level only
+                        if (c.priority() != tier) continue;
                         float ang = SweepAimController.angularDistance(serverYaw, serverPitch, c.yaw(), c.pitch());
                         if (ang > bestAng) { bestAng = ang; aim = c; }
                     }
                 }
                 if (aim == null) { // passage off, or body level already clear → full cone
+                    int tier = sweepTier(candidates, this::inSweepCone);
                     for (SweepAimController.Candidate c : candidates) {
-                        if (Math.abs(SweepAimController.wrapDegrees(c.yaw() - sweepFaceYaw)) > SWEEP_FORWARD_ARC_DEG) continue;
+                        if (!inSweepCone(c)) continue;
+                        if (c.priority() != tier) continue;
                         float ang = SweepAimController.angularDistance(serverYaw, serverPitch, c.yaw(), c.pitch());
                         if (ang > bestAng) { bestAng = ang; aim = c; }
                     }
@@ -2680,14 +2728,40 @@ public class SuperMiner extends Module {
                 // block — a single controlled turn, never a swing or a spin. This
                 // is the anti-orbit thin behaviour; the straggler-abandonment gate
                 // (tickMining, before here) walks us off a genuinely cleared face.
+                // Unlike the two cone loops above, this branch sees candidates in EVERY
+                // direction, and the tier is a hard filter rather than a bias — so an
+                // unbounded tier would let a priority block behind the player become the
+                // only admitted candidate and swing the head onto it, which is exactly
+                // the spin this branch exists to avoid. Bound the tier by the same 90
+                // degrees BlockPriorityPolicy caps its bias at, and skip the gate
+                // entirely on a stall re-seed, whose whole job is to snap to the nearest
+                // block and break it at once.
+                boolean tierGate = !sweepReaimNearest && priorityActive();
+                int tier = tierGate ? sweepTier(candidates,
+                    c -> SweepAimController.angularDistance(serverYaw, serverPitch, c.yaw(), c.pitch())
+                        <= BlockPriorityPolicy.MAX_DEG) : 0;
                 float bestAng = Float.MAX_VALUE;
                 for (SweepAimController.Candidate c : candidates) {
+                    if (tierGate && c.priority() != tier) continue;
                     float ang = SweepAimController.angularDistance(serverYaw, serverPitch, c.yaw(), c.pitch());
                     if (ang < bestAng) { bestAng = ang; aim = c; }
+                }
+                if (aim == null && tierGate) {
+                    // Nothing at that tier — e.g. the only block left is a priority block
+                    // outside the turn budget. Never do worse than before the feature:
+                    // fall back to the nearest of everything.
+                    bestAng = Float.MAX_VALUE;
+                    for (SweepAimController.Candidate c : candidates) {
+                        float ang = SweepAimController.angularDistance(serverYaw, serverPitch, c.yaw(), c.pitch());
+                        if (ang < bestAng) { bestAng = ang; aim = c; }
+                    }
                 }
             }
             sweepEndpointId = aim != null ? aim.id() : Long.MIN_VALUE;
             sweepReaimNearest = false; // one-shot consumed
+            // Hold the aim on it if it is a priority block: the tier pick alone would
+            // let the glide cross a slow one and leave it standing.
+            priorityFocus.latch(aim);
         }
         if (aim == null) {                 // nothing to aim at this tick
             driveRotation = false;
@@ -2821,6 +2895,47 @@ public class SuperMiner extends Module {
         return mc.player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(BlockPos.fromLong(c.id())));
     }
 
+    /** Flatten the block-priorities rows into {@link #priorityMap}. A block listed
+     *  in several rows takes the HIGHEST level among them. */
+    private void rebuildPriorityMap() {
+        priorityMap.clear();
+        for (BlockPriority row : blockPriorities.get()) {
+            for (Block block : row.getBlocks()) {
+                priorityMap.merge(block, row.getPriority(), Math::max);
+            }
+        }
+    }
+
+    /** Whether priority may influence target selection at all. When false both
+     *  selectors stay on their original code paths — an unconfigured feature must
+     *  cost nothing in a hot path this module has repeatedly had latency problems
+     *  in. */
+    private boolean priorityActive() {
+        return !priorityMap.isEmpty() && priorityStrength.get() > 0;
+    }
+
+    /** Configured priority level of a block, 0 when it is in no row. */
+    private int priorityOf(BlockState state) {
+        return priorityMap.getOrDefault(state.getBlock(), 0);
+    }
+
+    /** Candidate lies inside the frozen forward sweep cone. */
+    private boolean inSweepCone(SweepAimController.Candidate c) {
+        return Math.abs(SweepAimController.wrapDegrees(c.yaw() - sweepFaceYaw)) <= SWEEP_FORWARD_ARC_DEG;
+    }
+
+    /** Candidate sits in the walkable 1x2 body slot (feet or feet+1). */
+    private static boolean isBodyLevel(SweepAimController.Candidate c, int feetY) {
+        int by = BlockPos.fromLong(c.id()).getY();
+        return by == feetY || by == feetY + 1;
+    }
+
+    /** Tier the Sweep endpoint pick restricts itself to, or 0 when priority is off. */
+    private int sweepTier(List<SweepAimController.Candidate> candidates,
+                          Predicate<SweepAimController.Candidate> filter) {
+        return priorityActive() ? SweepPriorityFocus.tier(candidates, filter) : 0;
+    }
+
     private List<SweepAimController.Candidate> collectAimCandidates() {
         List<SweepAimController.Candidate> candidates = new ArrayList<>();
         if (mc.player == null || mc.world == null) return candidates;
@@ -2842,6 +2957,8 @@ public class SuperMiner extends Module {
         boolean descend = descendNow();
         boolean digDownAllowed = descend || floorMiningAllowed(walkTarget);
         double nearGateSq = nearMassGate() * nearMassGate();
+        boolean priorityOn = priorityActive();
+        int priorityPct = priorityStrength.get();
 
         for (BlockPos pos : blocksToMine) {
             if (isStuckSkipped(pos)) continue; // won't break — skip (unless it's all that's left)
@@ -2879,9 +2996,24 @@ public class SuperMiner extends Module {
             if (pos.getY() < playerPos.getY()) {
                 costBias += (playerPos.getY() - pos.getY()) * 10f;
             }
+            // Priority: lower the selection cost of wanted blocks so they go first
+            // among everything already in reach. Bounded to BlockPriorityPolicy's
+            // 90 degrees, so it can never justify turning to a block behind us.
+            //
+            // A large enough bonus CAN outweigh the below-feet term above, promoting
+            // a priority floor block over the walkable face. That is safe by
+            // construction: pit safety is the digDownAllowed gate a few lines up,
+            // which skips floor blocks outright when mining them could strand an
+            // upper mass. The below-feet term is only a top-down ORDERING preference
+            // among floor blocks that gate has already cleared.
+            int blockPriority = priorityOn ? priorityOf(e.state) : 0;
+            if (priorityOn) {
+                costBias += BlockPriorityPolicy.sweepBias(blockPriority, priorityPct);
+            }
 
             candidates.add(new SweepAimController.Candidate(
-                pos.asLong(), getYaw(aimPoint), getPitch(aimPoint), costBias, breakTicks));
+                pos.asLong(), getYaw(aimPoint), getPitch(aimPoint), costBias, breakTicks,
+                blockPriority));
         }
         return candidates;
     }
@@ -3255,6 +3387,9 @@ public class SuperMiner extends Module {
     private void scanBlocks() {
         blocksToMine.clear();
         blocksToMineSet.clear();
+        // Before the world guard: the map depends only on settings, so it must end
+        // up correct even on a scan that bails out with no player/world.
+        rebuildPriorityMap();
         if (mc.player == null || mc.world == null) return;
 
         Vec3d eyePos = mc.player.getEyePos();
