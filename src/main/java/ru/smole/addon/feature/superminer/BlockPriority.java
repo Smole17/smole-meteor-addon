@@ -14,7 +14,7 @@ import net.minecraft.block.Block;
  *
  * <p>The id is stable row identity across saves, kept for parity with
  * {@code supernuker.BlockSelection} (whose GUI does key its expand state off it).
- * This setting's GUI is a flat two-widget row with nothing to expand, so it
+ * This setting's GUI is a flat three-widget row with nothing to expand, so it
  * addresses rows by list index and does not read the id today.
  */
 @Value

@@ -63,11 +63,29 @@ public final class SweepPriorityFocus {
     }
 
     /**
-     * One tick of the focus hold. Returns the candidate the aim must stay on, or
-     * null when nothing is held and the caller should run its normal endpoint pick.
-     * Call this every tick — it also advances the cooldown.
+     * One tick of the focus hold, for a caller that never lets another mechanism
+     * take the aim ahead of it. Equivalent to {@link #hold(List, boolean)} with
+     * {@code aimTaken} false.
      */
     public SweepAimController.Candidate hold(List<SweepAimController.Candidate> candidates) {
+        return hold(candidates, false);
+    }
+
+    /**
+     * One tick of the focus hold. Returns the candidate the aim must stay on, or
+     * null when nothing is held and the caller should run its normal endpoint pick.
+     * Call this every tick — the cooldown advances on every call regardless of
+     * {@code aimTaken}, but the hold budget ({@link #HOLD_SLACK_TICKS}) only
+     * advances on ticks where the caller can actually use the held aim; spending
+     * it on a tick where another mechanism (e.g. front-drill) already owns the
+     * aim would expire the latch for time it was never actually resting on the
+     * block.
+     *
+     * @param aimTaken true when something else has already claimed the aim this
+     *                 tick, so the returned value (always null) must not be used
+     *                 and the hold budget must not be spent
+     */
+    public SweepAimController.Candidate hold(List<SweepAimController.Candidate> candidates, boolean aimTaken) {
         if (cooldownTicks > 0) cooldownTicks--;
         if (latchedId == NO_TARGET) return null;
 
@@ -76,6 +94,9 @@ public final class SweepPriorityFocus {
             clearLatch();
             return null;
         }
+        // Another mechanism (front-drill) owns the aim this tick, so the budget must
+        // not be spent: it bounds how long we HOLD a block, and we are not holding it.
+        if (aimTaken) return null;
         if (++heldTicks > HOLD_SLACK_TICKS + held.breakTicks()) {
             clearLatch();
             cooldownTicks = COOLDOWN_TICKS;

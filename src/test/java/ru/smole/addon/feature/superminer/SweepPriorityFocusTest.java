@@ -145,4 +145,28 @@ class SweepPriorityFocusTest {
         focus.latch(c(2, 5, 5));
         assertEquals(2L, focus.latchedId(), "reset must not leave a cooldown behind");
     }
+
+    @Test
+    void aimTakenElsewhere_doesNotSpendTheHoldBudget() {
+        SweepPriorityFocus focus = new SweepPriorityFocus();
+        SweepAimController.Candidate ore = c(1, 5, 1);
+        List<SweepAimController.Candidate> candidates = List.of(ore);
+
+        focus.latch(ore);
+        // Far more ticks than the budget, but every one of them is a tick where
+        // something else (front-drill) owned the aim.
+        for (int tick = 0; tick < (SweepPriorityFocus.HOLD_SLACK_TICKS + 1) * 3; tick++) {
+            assertNull(focus.hold(candidates, true));
+        }
+        assertEquals(1L, focus.latchedId(), "latch must survive ticks it never got the aim on");
+        assertSame(ore, focus.hold(candidates, false), "and resume once the aim is free");
+    }
+
+    @Test
+    void singleArgHold_behavesAsAimNotTaken() {
+        SweepPriorityFocus focus = new SweepPriorityFocus();
+        SweepAimController.Candidate ore = c(1, 5, 1);
+        focus.latch(ore);
+        assertSame(ore, focus.hold(List.of(ore)));
+    }
 }

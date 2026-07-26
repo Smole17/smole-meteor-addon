@@ -2650,7 +2650,7 @@ public class SuperMiner extends Module {
         // Priority focus: a latched priority block keeps the aim until it breaks —
         // a slow one would otherwise be crossed by the glide and left standing.
         // Called unconditionally so the cooldown advances even on a front-drill tick.
-        SweepAimController.Candidate priorityHeld = priorityFocus.hold(candidates);
+        SweepAimController.Candidate priorityHeld = priorityFocus.hold(candidates, aim != null);
         if (aim == null) aim = priorityHeld;
 
         // Held far endpoint: keep gliding to the current pass endpoint (a far block)
@@ -2728,12 +2728,33 @@ public class SuperMiner extends Module {
                 // block — a single controlled turn, never a swing or a spin. This
                 // is the anti-orbit thin behaviour; the straggler-abandonment gate
                 // (tickMining, before here) walks us off a genuinely cleared face.
-                int tier = sweepTier(candidates, c -> true);
+                // Unlike the two cone loops above, this branch sees candidates in EVERY
+                // direction, and the tier is a hard filter rather than a bias — so an
+                // unbounded tier would let a priority block behind the player become the
+                // only admitted candidate and swing the head onto it, which is exactly
+                // the spin this branch exists to avoid. Bound the tier by the same 90
+                // degrees BlockPriorityPolicy caps its bias at, and skip the gate
+                // entirely on a stall re-seed, whose whole job is to snap to the nearest
+                // block and break it at once.
+                boolean tierGate = !sweepReaimNearest && priorityActive();
+                int tier = tierGate ? sweepTier(candidates,
+                    c -> SweepAimController.angularDistance(serverYaw, serverPitch, c.yaw(), c.pitch())
+                        <= BlockPriorityPolicy.MAX_DEG) : 0;
                 float bestAng = Float.MAX_VALUE;
                 for (SweepAimController.Candidate c : candidates) {
-                    if (c.priority() != tier) continue;
+                    if (tierGate && c.priority() != tier) continue;
                     float ang = SweepAimController.angularDistance(serverYaw, serverPitch, c.yaw(), c.pitch());
                     if (ang < bestAng) { bestAng = ang; aim = c; }
+                }
+                if (aim == null && tierGate) {
+                    // Nothing at that tier — e.g. the only block left is a priority block
+                    // outside the turn budget. Never do worse than before the feature:
+                    // fall back to the nearest of everything.
+                    bestAng = Float.MAX_VALUE;
+                    for (SweepAimController.Candidate c : candidates) {
+                        float ang = SweepAimController.angularDistance(serverYaw, serverPitch, c.yaw(), c.pitch());
+                        if (ang < bestAng) { bestAng = ang; aim = c; }
+                    }
                 }
             }
             sweepEndpointId = aim != null ? aim.id() : Long.MIN_VALUE;
@@ -2985,13 +3006,14 @@ public class SuperMiner extends Module {
             // which skips floor blocks outright when mining them could strand an
             // upper mass. The below-feet term is only a top-down ORDERING preference
             // among floor blocks that gate has already cleared.
+            int blockPriority = priorityOn ? priorityOf(e.state) : 0;
             if (priorityOn) {
-                costBias += BlockPriorityPolicy.sweepBias(priorityOf(e.state), priorityPct);
+                costBias += BlockPriorityPolicy.sweepBias(blockPriority, priorityPct);
             }
 
             candidates.add(new SweepAimController.Candidate(
                 pos.asLong(), getYaw(aimPoint), getPitch(aimPoint), costBias, breakTicks,
-                priorityOn ? priorityOf(e.state) : 0));
+                blockPriority));
         }
         return candidates;
     }
