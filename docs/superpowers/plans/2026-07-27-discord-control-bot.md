@@ -2262,11 +2262,10 @@ git commit -m "feat(bot): Discord REST client with bot-token auth and 429 backof
 
 ---
 
-### Task 10: `BotTransport`, and `DiscordTransport` goes away
+### Task 10: `BotTransport`
 
 **Files:**
 - Create: `src/main/java/ru/smole/addon/bot/BotTransport.java`
-- Delete: `src/main/java/ru/smole/addon/feature/superminer/notify/DiscordTransport.java`
 
 **Interfaces:**
 - Consumes: `AlertNotifier.Transport` (Task 1), `DiscordRest` (Task 9).
@@ -2303,23 +2302,19 @@ public final class BotTransport implements AlertNotifier.Transport {
 }
 ```
 
-- [ ] **Step 2: Delete the old transport**
+- [ ] **Step 2: Verify it compiles**
 
 ```bash
-git rm src/main/java/ru/smole/addon/feature/superminer/notify/DiscordTransport.java
+JAVA_HOME=/Users/smole17/Library/Java/JavaVirtualMachines/ms-21.0.11/Contents/Home \
+  ./gradlew compileJava
 ```
-
-It has no test of its own. `SuperMiner` still references it at this point — that reference is removed in Task 14, so the tree does not compile again until then. Do not try to fix `SuperMiner` here.
+Expected: BUILD SUCCESSFUL. `DiscordTransport` still exists and is still what `SuperMiner` uses; it is deleted in Task 14, when its last caller goes away in the same commit.
 
 - [ ] **Step 3: Commit**
 
 ```bash
 git add src/main/java/ru/smole/addon/bot/BotTransport.java
-git commit -m "feat(bot): route notifications through the bot, drop the webhook transport
-
-The tree does not compile between here and the SuperMiner rewiring; the two are
-separate commits because the transport swap and the module rewiring are separate
-things to review."
+git commit -m "feat(bot): notification transport that posts as the bot"
 ```
 
 ---
@@ -2560,7 +2555,7 @@ public final class DiscordGateway {
 JAVA_HOME=/Users/smole17/Library/Java/JavaVirtualMachines/ms-21.0.11/Contents/Home \
   ./gradlew compileJava
 ```
-Expected: BUILD SUCCESSFUL. (`SuperMiner` still refers to the deleted `DiscordTransport`; if that surfaces here, it is expected and is fixed in Task 14. Confirm the only errors are that reference and nothing in `bot/`.)
+Expected: BUILD SUCCESSFUL.
 
 - [ ] **Step 3: Commit**
 
@@ -2844,7 +2839,7 @@ public final class CommandExecutor {
 JAVA_HOME=/Users/smole17/Library/Java/JavaVirtualMachines/ms-21.0.11/Contents/Home \
   ./gradlew compileJava
 ```
-Expected: BUILD SUCCESSFUL apart from the known `SuperMiner`/`DiscordTransport` error from Task 10.
+Expected: BUILD SUCCESSFUL.
 
 - [ ] **Step 4: Commit**
 
@@ -2861,10 +2856,12 @@ git commit -m "feat(bot): execute slash commands against the game"
 **Files:**
 - Create: `src/main/java/ru/smole/addon/feature/SmoleBot.java`
 - Modify: `src/main/java/ru/smole/addon/SmoleAddon.java`
+- Modify: `src/main/java/ru/smole/addon/feature/SuperMiner.java` (one new public method)
 
 **Interfaces:**
 - Consumes: everything from Tasks 2–12, plus `GameScreenshotSource`, `ScreenshotSource`, `AlertNotifier`, `AlertDispatcher`, `NotifyEvent`, `NotifyKind`, `Severity`, `NotifySettings.Quality` from the notify package.
 - Produces, for `SuperMiner` (Task 14): `public ScreenshotSource screenshots()`, `public AlertNotifier.Transport transport()`, `public String channelEndpoint()` (blank until the bot is ready), `public AlertNotifier.ImageQuality imageQuality()`.
+- Produces, for `SmoleBot` itself: `public List<NotifyEvent.Field> SuperMiner.statusFields()`.
 
 - [ ] **Step 1: Write the module**
 
@@ -3297,13 +3294,34 @@ In `src/main/java/ru/smole/addon/SmoleAddon.java`, add one line to `onInitialize
         Modules.get().add(new SmoleBot());
 ```
 
-- [ ] **Step 3: Commit**
+- [ ] **Step 3: Expose the status rows on `SuperMiner`**
 
-The tree still does not compile — `SuperMiner.statusFields()` does not exist yet and `SuperMiner` still refers to the deleted transport. Both are Task 14. Commit anyway so the module and the rewiring are separate reviewable changes:
+`SmoleBot.HostImpl.postStatus` calls `miner.statusFields()`, which does not exist yet. Add it to `SuperMiner.java` beside the existing private `sessionFields(long)`:
+
+```java
+    /** The status rows, on this module's own monotonic clock. Public because the bot
+     *  builds the same embed for a {@code /status} typed by hand. */
+    public List<NotifyEvent.Field> statusFields() {
+        return sessionFields(nowMs());
+    }
+```
+
+Nothing else in `SuperMiner` changes in this task — the rewiring is Task 14.
+
+- [ ] **Step 4: Verify it compiles**
+
+```bash
+JAVA_HOME=/Users/smole17/Library/Java/JavaVirtualMachines/ms-21.0.11/Contents/Home \
+  ./gradlew compileJava
+```
+Expected: BUILD SUCCESSFUL. `SuperMiner` still uses `DiscordTransport` and its own screenshot source at this point; that is intentional and is swapped in Task 14.
+
+- [ ] **Step 5: Commit**
 
 ```bash
 git add src/main/java/ru/smole/addon/feature/SmoleBot.java \
-        src/main/java/ru/smole/addon/SmoleAddon.java
+        src/main/java/ru/smole/addon/SmoleAddon.java \
+        src/main/java/ru/smole/addon/feature/SuperMiner.java
 git commit -m "feat(bot): SmoleBot module — gateway, commands, allowlist, screenshots
 
 Its own module rather than a SuperMiner setting group: /miner start and
@@ -3318,11 +3336,12 @@ living inside the miner would be dead."
 **Files:**
 - Modify: `src/main/java/ru/smole/addon/feature/SuperMiner.java`
 - Modify: `src/main/java/ru/smole/addon/feature/superminer/notify/NotifySettings.java`
+- Delete: `src/main/java/ru/smole/addon/feature/superminer/notify/DiscordTransport.java`
 - Modify: `CLAUDE.md`
 
 **Interfaces:**
-- Consumes: `SmoleBot.screenshots()`, `SmoleBot.transport()`, `SmoleBot.channelEndpoint()` (Task 13); `AlertNotifier` (Task 7).
-- Produces: `public List<NotifyEvent.Field> SuperMiner.statusFields()`.
+- Consumes: `SmoleBot.screenshots()`, `SmoleBot.transport()`, `SmoleBot.channelEndpoint()`, `SmoleBot.imageQuality()` (Task 13); `AlertNotifier` (Task 7).
+- Produces: nothing new. This task removes the last webhook-era code path.
 
 - [ ] **Step 1: Drop the URL setting from `NotifySettings`**
 
@@ -3455,13 +3474,9 @@ In `SuperMiner.java`:
         notifier(bot).post(event, notifySettings.config(bot.channelEndpoint()),
             bot.imageQuality(), nowMs());
     }
-
-    /** The status rows, on this module's own monotonic clock. Public because the bot
-     *  builds the same embed for a {@code /status} typed by hand. */
-    public List<NotifyEvent.Field> statusFields() {
-        return sessionFields(nowMs());
-    }
 ```
+
+`statusFields()` was already added in Task 13; leave it as it is.
 
 4. In the tick loop, delete `if (screenshotSource != null) screenshotSource.tick(notifyNow);` — the bot module ticks the source now. Delete the `screenshotSource` field if nothing else reads it.
 5. In `pollNotifySources(long nowMs)`, replace the opening guard:
@@ -3474,7 +3489,17 @@ In `SuperMiner.java`:
 6. In `onActivate`, the block that reads `if (notifier != null) notifier.reset();` stays as-is.
 7. Delete the now-unused `SHOT_DEADLINE_MS` constant if the bot module is the only remaining user.
 
-- [ ] **Step 3: Build everything**
+- [ ] **Step 3: Delete the webhook transport**
+
+Its last caller is gone as of Step 2, so it goes in the same commit:
+
+```bash
+git rm src/main/java/ru/smole/addon/feature/superminer/notify/DiscordTransport.java
+```
+
+It has no test of its own.
+
+- [ ] **Step 4: Build everything**
 
 ```bash
 JAVA_HOME=/Users/smole17/Library/Java/JavaVirtualMachines/ms-21.0.11/Contents/Home \
@@ -3482,7 +3507,7 @@ JAVA_HOME=/Users/smole17/Library/Java/JavaVirtualMachines/ms-21.0.11/Contents/Ho
 ```
 Expected: BUILD SUCCESSFUL, all tests green. Fix any compile error by following the interfaces listed in the tasks above — do not change a signature to make an error go away without checking which task defined it.
 
-- [ ] **Step 4: Update CLAUDE.md**
+- [ ] **Step 5: Update CLAUDE.md**
 
 Two edits:
 
@@ -3504,7 +3529,7 @@ ru/smole/addon/
 - **Discord traffic goes through `SmoleBot`.** It owns the bot token, the gateway socket, the REST client and the screenshot source. `SuperMiner` publishes `NotifyEvent`s and gets its transport from the bot; nothing else should open a socket to Discord.
 ```
 
-- [ ] **Step 5: Commit**
+- [ ] **Step 6: Commit**
 
 ```bash
 git add -A
@@ -3515,7 +3540,7 @@ the destination, transport and screenshot source now come from SmoleBot, which
 is the module that stays enabled while the miner does not."
 ```
 
-- [ ] **Step 6: Hand the verification checklist to the user**
+- [ ] **Step 7: Hand the verification checklist to the user**
 
 The unit suite cannot reach the socket, the game or Discord. Report that the following needs one in-game session, and that **the settings rename resets the notification group** — the mention field has to be re-entered, and the old `webhook-url` no longer exists:
 
@@ -3541,4 +3566,4 @@ The unit suite cannot reach the socket, the game or Discord. Report that the fol
 
 **Type consistency.** `AlertNotifier.postNow` (Task 7) is called by `SmoleBot.postNow` (Task 13) with the same four parameters. `AlertDispatcher.Config` keeps all eight components; `NotifySettings.config(String)` (Task 14) and `SmoleBot.commandConfig` (Task 13) both build it positionally in that order. `CommandExecutor.Host`'s six methods (Task 12) are implemented one-for-one by `SmoleBot.HostImpl` (Task 13). `DiscordGateway.Listener`'s three methods (Task 11) are implemented by `SmoleBot.GatewayListener` (Task 13). `DiscordRest.postTo` (Task 9) is what `BotTransport.post` (Task 10) calls. `CommandCatalog`'s constants (Task 6) are the switch labels in `CommandExecutor.execute` (Task 12), and the catalogue's option names — `state`, `minutes`, `text`, `reason`, `inventory`, `filter`, `module` — are exactly the keys that executor reads.
 
-**Known intermediate state.** The tree does not compile between Task 10 and Task 14. This is deliberate: the transport swap, the gateway, the executor, the module and the rewiring are five separate things to review, and collapsing them into one commit to keep every intermediate green would produce a single unreviewable diff. Tasks 11, 12 and 13 say so explicitly at their build steps.
+**Every task compiles.** An earlier draft deleted `DiscordTransport` in Task 10 and added `SuperMiner.statusFields()` only in Task 14, which left Tasks 10-13 with a tree that did not build — and a reviewer is right to call a non-compiling commit Critical. The deletion moved to Task 14, where its last caller disappears in the same commit, and `statusFields()` moved to Task 13, where its first caller appears. Every task now ends green, and the commits stay one-thing-each.
