@@ -91,8 +91,13 @@ invitation to compile per line.
 ## Invalid patterns
 
 `ChatKeywords.of` catches `PatternSyntaxException` per entry and compiles that entry as a
-literal via `Pattern.quote`, logging one `SmoleAddon.LOG.warn` naming the entry and the
-syntax error.
+literal via `Pattern.quote`, logging one warning naming the entry and the syntax error.
+Case folding survives quoting, so the literal fallback still matches in any case.
+
+The warning goes to a logger `ChatKeywords` declares itself, not to `SmoleAddon.LOG`:
+that field shares a class with `CATEGORY`, whose initialiser needs a bootstrapped
+Minecraft registry, so a unit test touching it would fail on class initialisation.
+`WebhookNotifier` already carries a dedicated logger for exactly this reason.
 
 Silently dropping a bad entry is the wrong failure: the whole point of chat keywords is
 to not miss a staff member talking to you, and a typo would turn the alert off without
