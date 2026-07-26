@@ -10,6 +10,7 @@ import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.Predicate;
 
 import meteordevelopment.meteorclient.events.game.GameJoinedEvent;
 import meteordevelopment.meteorclient.events.game.GameLeftEvent;
@@ -73,6 +74,7 @@ import ru.smole.addon.feature.superminer.RotationJitter;
 import ru.smole.addon.feature.superminer.RotationSlew;
 import ru.smole.addon.feature.superminer.RotationSnapPolicy;
 import ru.smole.addon.feature.superminer.SweepAimController;
+import ru.smole.addon.feature.superminer.SweepPriorityFocus;
 import ru.smole.addon.feature.superminer.WalkStarvationPolicy;
 import ru.smole.addon.feature.superminer.WalkTargetExclusions;
 import ru.smole.addon.feature.superminer.WalkTargetPolicy;
@@ -1171,6 +1173,11 @@ public class SuperMiner extends Module {
     private SweepAimController sweep;
     private int emptyCandidateTicks = 0;
 
+    // Sweep-mode block priority: tier for the endpoint pick, plus the focus latch
+    // that keeps the aim on a slow priority block until it breaks. State and rules
+    // live in SweepPriorityFocus; this file only wires it in.
+    private final SweepPriorityFocus priorityFocus = new SweepPriorityFocus();
+
     // Mining action
     private boolean attackKeyPressed = false;
     private int holdResetTimer = 0;
@@ -1416,6 +1423,7 @@ public class SuperMiner extends Module {
         blocksToMine.clear();
         blocksToMineSet.clear();
         priorityMap.clear();
+        priorityFocus.reset();
         targetBlock = null;
         nextTarget = null;
 
@@ -1475,6 +1483,7 @@ public class SuperMiner extends Module {
                 breakTargetId = BreakCadenceController.NO_TARGET;
                 breakTargetType = null;
                 if (sweep != null) sweep.reset();
+                priorityFocus.reset();
                 if (miningRot != null) miningRot.clear();
                 targetBlock = null;
             }
@@ -2638,6 +2647,12 @@ public class SuperMiner extends Module {
             frontDrillId = Long.MIN_VALUE;
         }
 
+        // Priority focus: a latched priority block keeps the aim until it breaks —
+        // a slow one would otherwise be crossed by the glide and left standing.
+        // Called unconditionally so the cooldown advances even on a front-drill tick.
+        SweepAimController.Candidate priorityHeld = priorityFocus.hold(candidates);
+        if (aim == null) aim = priorityHeld;
+
         // Held far endpoint: keep gliding to the current pass endpoint (a far block)
         // until the crosshair essentially reaches it, so the pass is one long stable
         // sweep and does not jitter as blocks break. Skipped when front-drill has
@@ -2685,17 +2700,23 @@ public class SuperMiner extends Module {
                 // BPS loss) and never touches below-feet blocks (no fall risk).
                 float bestAng = -1f;
                 if (passageFirst.get()) {
+                    // Tier first, then the existing farthest-by-angle rule WITHIN that
+                    // tier. With priority off the tier is 0 and every candidate carries
+                    // 0, so this is identical to the previous behaviour.
+                    int tier = sweepTier(candidates, c -> inSweepCone(c) && isBodyLevel(c, feetY));
                     for (SweepAimController.Candidate c : candidates) {
-                        if (Math.abs(SweepAimController.wrapDegrees(c.yaw() - sweepFaceYaw)) > SWEEP_FORWARD_ARC_DEG) continue;
-                        int by = BlockPos.fromLong(c.id()).getY();
-                        if (by != feetY && by != feetY + 1) continue; // body level only
+                        if (!inSweepCone(c)) continue;
+                        if (!isBodyLevel(c, feetY)) continue; // body level only
+                        if (c.priority() != tier) continue;
                         float ang = SweepAimController.angularDistance(serverYaw, serverPitch, c.yaw(), c.pitch());
                         if (ang > bestAng) { bestAng = ang; aim = c; }
                     }
                 }
                 if (aim == null) { // passage off, or body level already clear → full cone
+                    int tier = sweepTier(candidates, this::inSweepCone);
                     for (SweepAimController.Candidate c : candidates) {
-                        if (Math.abs(SweepAimController.wrapDegrees(c.yaw() - sweepFaceYaw)) > SWEEP_FORWARD_ARC_DEG) continue;
+                        if (!inSweepCone(c)) continue;
+                        if (c.priority() != tier) continue;
                         float ang = SweepAimController.angularDistance(serverYaw, serverPitch, c.yaw(), c.pitch());
                         if (ang > bestAng) { bestAng = ang; aim = c; }
                     }
@@ -2707,14 +2728,19 @@ public class SuperMiner extends Module {
                 // block — a single controlled turn, never a swing or a spin. This
                 // is the anti-orbit thin behaviour; the straggler-abandonment gate
                 // (tickMining, before here) walks us off a genuinely cleared face.
+                int tier = sweepTier(candidates, c -> true);
                 float bestAng = Float.MAX_VALUE;
                 for (SweepAimController.Candidate c : candidates) {
+                    if (c.priority() != tier) continue;
                     float ang = SweepAimController.angularDistance(serverYaw, serverPitch, c.yaw(), c.pitch());
                     if (ang < bestAng) { bestAng = ang; aim = c; }
                 }
             }
             sweepEndpointId = aim != null ? aim.id() : Long.MIN_VALUE;
             sweepReaimNearest = false; // one-shot consumed
+            // Hold the aim on it if it is a priority block: the tier pick alone would
+            // let the glide cross a slow one and leave it standing.
+            priorityFocus.latch(aim);
         }
         if (aim == null) {                 // nothing to aim at this tick
             driveRotation = false;
@@ -2872,6 +2898,23 @@ public class SuperMiner extends Module {
         return priorityMap.getOrDefault(state.getBlock(), 0);
     }
 
+    /** Candidate lies inside the frozen forward sweep cone. */
+    private boolean inSweepCone(SweepAimController.Candidate c) {
+        return Math.abs(SweepAimController.wrapDegrees(c.yaw() - sweepFaceYaw)) <= SWEEP_FORWARD_ARC_DEG;
+    }
+
+    /** Candidate sits in the walkable 1x2 body slot (feet or feet+1). */
+    private static boolean isBodyLevel(SweepAimController.Candidate c, int feetY) {
+        int by = BlockPos.fromLong(c.id()).getY();
+        return by == feetY || by == feetY + 1;
+    }
+
+    /** Tier the Sweep endpoint pick restricts itself to, or 0 when priority is off. */
+    private int sweepTier(List<SweepAimController.Candidate> candidates,
+                          Predicate<SweepAimController.Candidate> filter) {
+        return priorityActive() ? SweepPriorityFocus.tier(candidates, filter) : 0;
+    }
+
     private List<SweepAimController.Candidate> collectAimCandidates() {
         List<SweepAimController.Candidate> candidates = new ArrayList<>();
         if (mc.player == null || mc.world == null) return candidates;
@@ -2947,7 +2990,8 @@ public class SuperMiner extends Module {
             }
 
             candidates.add(new SweepAimController.Candidate(
-                pos.asLong(), getYaw(aimPoint), getPitch(aimPoint), costBias, breakTicks));
+                pos.asLong(), getYaw(aimPoint), getPitch(aimPoint), costBias, breakTicks,
+                priorityOn ? priorityOf(e.state) : 0));
         }
         return candidates;
     }
