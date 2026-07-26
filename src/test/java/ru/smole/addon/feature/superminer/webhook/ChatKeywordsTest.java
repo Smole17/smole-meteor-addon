@@ -158,4 +158,66 @@ class ChatKeywordsTest {
         ChatKeywords k = ChatKeywords.of(List.of("banned"));
         assertSame(ChatKeywords.NONE, k.updatedFor(List.of()));
     }
+
+    // === hasRegexSyntax ====================================================
+
+    @Test
+    void a_plain_word_has_no_regex_syntax() {
+        assertFalse(ChatKeywords.hasRegexSyntax("banned"));
+    }
+
+    @Test
+    void a_null_source_has_no_regex_syntax() {
+        assertFalse(ChatKeywords.hasRegexSyntax(null));
+    }
+
+    @Test
+    void a_pre_regex_literal_keyword_has_regex_syntax() {
+        // The motivating case: this used to be a plain substring keyword and now
+        // silently compiles as a character class matching v, i or p.
+        assertTrue(ChatKeywords.hasRegexSyntax("[VIP]"));
+    }
+
+    @Test
+    void square_brackets_are_regex_syntax() {
+        assertTrue(ChatKeywords.hasRegexSyntax("a[bc]"));
+    }
+
+    @Test
+    void parentheses_are_regex_syntax() {
+        assertTrue(ChatKeywords.hasRegexSyntax("ban(ned)"));
+    }
+
+    @Test
+    void braces_are_regex_syntax() {
+        assertTrue(ChatKeywords.hasRegexSyntax("a{2,3}"));
+    }
+
+    @Test
+    void quantifiers_are_regex_syntax() {
+        assertTrue(ChatKeywords.hasRegexSyntax("ban?"));
+        assertTrue(ChatKeywords.hasRegexSyntax("ban*"));
+        assertTrue(ChatKeywords.hasRegexSyntax("ban+"));
+    }
+
+    @Test
+    void a_dot_is_regex_syntax() {
+        assertTrue(ChatKeywords.hasRegexSyntax("a.b"));
+    }
+
+    @Test
+    void alternation_is_regex_syntax() {
+        assertTrue(ChatKeywords.hasRegexSyntax("ban|kick"));
+    }
+
+    @Test
+    void anchors_are_regex_syntax() {
+        assertTrue(ChatKeywords.hasRegexSyntax("^banned"));
+        assertTrue(ChatKeywords.hasRegexSyntax("banned$"));
+    }
+
+    @Test
+    void a_backslash_is_regex_syntax() {
+        assertTrue(ChatKeywords.hasRegexSyntax("\\bban\\b"));
+    }
 }

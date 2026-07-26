@@ -19,8 +19,13 @@ import org.apache.logging.log4j.Logger;
  * instance until the operator actually edits the setting.
  *
  * <p><b>Known limitation.</b> A pathological pattern — {@code (a+)+$} and relatives —
- * can stall the calling thread on a long line through catastrophic backtracking. There
- * is no guard: the pattern is the operator's own, written in their own client.
+ * can stall the calling thread through catastrophic backtracking. The pattern is the
+ * operator's own, written in their own client — but the line it runs against is not:
+ * {@code SuperMiner.onReceiveMessage} hands it whatever {@code Text} the server sent,
+ * and a server can send a multi-KB message. A merely careless pattern plus a hostile
+ * server is a client-thread freeze the operator did not choose. There is no guard for
+ * it here; if one is ever needed, the cheap fix is a length cap on the string handed
+ * to {@link #matches(String)}, not an interruptible matcher.
  */
 public final class ChatKeywords {
 
@@ -83,12 +88,53 @@ public final class ChatKeywords {
      *  silently switch the alert off, which is the one failure this feature cannot have. */
     private static Pattern compile(String source) {
         try {
-            return Pattern.compile(source, FLAGS);
+            Pattern pattern = Pattern.compile(source, FLAGS);
+            // A pre-regex literal such as "[VIP]" compiles cleanly as a character
+            // class and, under CASE_INSENSITIVE, matches almost any English chat
+            // line — worse than noise, because the resulting junk mention can eat
+            // the CHAT_MENTION rate-limit window and silence the real one behind it.
+            // INFO rather than WARN: this fires on every keystroke while the operator
+            // is still typing an entry in the settings GUI (StringListSetting recompiles
+            // on each edit), and a compiling-but-syntax-bearing entry is the expected
+            // shape of most real entries under this regex-only format, not a defect.
+            if (hasRegexSyntax(source)) {
+                LOG.info(
+                    "SuperMiner webhook: chat keyword \"{}\" contains regex syntax and is read as a regular expression, not literal text",
+                    source);
+            }
+            return pattern;
         } catch (PatternSyntaxException e) {
             LOG.warn(
                 "SuperMiner webhook: chat keyword \"{}\" is not a valid regex, matching it literally",
                 source, e);
             return Pattern.compile(Pattern.quote(source), FLAGS);
         }
+    }
+
+    /**
+     * @return whether {@code source} contains a character with special meaning in
+     *         {@link java.util.regex.Pattern} syntax — a signal that an entry which
+     *         compiles successfully may not mean what a plain keyword would mean.
+     *         Package-private so it can be unit-tested directly without capturing
+     *         log output.
+     */
+    static boolean hasRegexSyntax(String source) {
+        if (source == null) return false;
+        for (int i = 0; i < source.length(); i++) {
+            switch (source.charAt(i)) {
+                case '[': case ']':
+                case '(': case ')':
+                case '{': case '}':
+                case '?': case '*': case '+':
+                case '.':
+                case '|':
+                case '^': case '$':
+                case '\\':
+                    return true;
+                default:
+                    // not regex syntax, keep scanning
+            }
+        }
+        return false;
     }
 }

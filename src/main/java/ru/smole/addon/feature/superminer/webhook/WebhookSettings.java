@@ -285,8 +285,9 @@ public final class WebhookSettings {
     }
 
     /** Recompiles on read rather than through the setting's {@code onChanged} callback:
-     *  a syntax error thrown from that callback would land in Meteor's GUI and
-     *  config-load paths instead of ours. */
+     *  that callback fires during config load and on every GUI edit, while recompiling
+     *  on read does the work exactly once, on the thread that actually needs the
+     *  result. */
     public ChatKeywords chatKeywords() {
         compiledKeywords = compiledKeywords.updatedFor(chatKeywords.get());
         return compiledKeywords;

@@ -66,9 +66,9 @@ public final class ChatWatch {
      */
     public static boolean isAboutMe(String line, String selfName, ChatKeywords keywords) {
         if (line == null || line.isBlank()) return false;
-        String haystack = line.toLowerCase(Locale.ROOT);
 
         if (selfName != null && !selfName.isBlank()) {
+            String haystack = line.toLowerCase(Locale.ROOT);
             String self = selfName.toLowerCase(Locale.ROOT);
             // The vanilla speaker tag only counts as "ours" when it leads the line;
             // the same text later in the line is someone else talking about us.
