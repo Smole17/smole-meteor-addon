@@ -60,9 +60,11 @@ public final class ChatWatch {
      *                 line (leading whitespace aside); the same tag appearing later in
      *                 the line, e.g. inside someone else's message about us, still
      *                 counts as a mention.
-     * @param keywords extra triggers; blank entries are ignored for the same reason
+     * @param keywords extra triggers, already compiled. Unlike the name, these are
+     *                 regular expressions and are matched against the raw line: the
+     *                 folding is the pattern's job now.
      */
-    public static boolean isAboutMe(String line, String selfName, List<String> keywords) {
+    public static boolean isAboutMe(String line, String selfName, ChatKeywords keywords) {
         if (line == null || line.isBlank()) return false;
         String haystack = line.toLowerCase(Locale.ROOT);
 
@@ -74,12 +76,6 @@ public final class ChatWatch {
             if (!ownMessage && haystack.contains(self)) return true;
         }
 
-        if (keywords != null) {
-            for (String k : keywords) {
-                if (k == null || k.isBlank()) continue;
-                if (haystack.contains(k.toLowerCase(Locale.ROOT))) return true;
-            }
-        }
-        return false;
+        return keywords != null && keywords.matches(line);
     }
 }
