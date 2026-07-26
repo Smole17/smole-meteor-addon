@@ -1,4 +1,4 @@
-package ru.smole.addon.feature.superminer.webhook;
+package ru.smole.addon.feature.superminer.notify;
 
 /**
  * What the session has done so far, and whether it has quietly stopped doing it.

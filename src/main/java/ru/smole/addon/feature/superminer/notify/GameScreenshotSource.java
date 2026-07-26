@@ -1,4 +1,4 @@
-package ru.smole.addon.feature.superminer.webhook;
+package ru.smole.addon.feature.superminer.notify;
 
 import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -275,7 +275,7 @@ public final class GameScreenshotSource implements ScreenshotSource {
      * Client thread only. Nothing will tick this object again, so settle every promise
      * now rather than let it die with the state machine.
      *
-     * <p>The bug this exists for: {@link WebhookNotifier#post} only <em>enqueues</em> an
+     * <p>The bug this exists for: {@link AlertNotifier#post} only <em>enqueues</em> an
      * event that wants a picture — the send happens in the capture callback. The only
      * thing that drives that callback is {@link #tick}, and the only thing that drives
      * {@link #tick} is the module's tick handler. So a module that deactivates with a

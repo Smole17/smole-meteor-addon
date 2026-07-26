@@ -1,4 +1,4 @@
-package ru.smole.addon.feature.superminer.webhook;
+package ru.smole.addon.feature.superminer.notify;
 
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;

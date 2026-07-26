@@ -81,18 +81,18 @@ import ru.smole.addon.feature.superminer.WalkTargetPolicy;
 import ru.smole.addon.feature.superminer.failsafe.FailsafeReaction;
 import ru.smole.addon.feature.superminer.failsafe.FailsafeType;
 import ru.smole.addon.feature.superminer.failsafe.SuperMinerFailsafe;
-import ru.smole.addon.feature.superminer.webhook.ChatWatch;
-import ru.smole.addon.feature.superminer.webhook.DiscordTransport;
-import ru.smole.addon.feature.superminer.webhook.GameScreenshotSource;
-import ru.smole.addon.feature.superminer.webhook.HealthWatch;
-import ru.smole.addon.feature.superminer.webhook.NotifyEvent;
-import ru.smole.addon.feature.superminer.webhook.NotifyKind;
-import ru.smole.addon.feature.superminer.webhook.ScreenshotSource;
-import ru.smole.addon.feature.superminer.webhook.SessionStats;
-import ru.smole.addon.feature.superminer.webhook.Severity;
-import ru.smole.addon.feature.superminer.webhook.WebhookDispatcher;
-import ru.smole.addon.feature.superminer.webhook.WebhookNotifier;
-import ru.smole.addon.feature.superminer.webhook.WebhookSettings;
+import ru.smole.addon.feature.superminer.notify.ChatWatch;
+import ru.smole.addon.feature.superminer.notify.DiscordTransport;
+import ru.smole.addon.feature.superminer.notify.GameScreenshotSource;
+import ru.smole.addon.feature.superminer.notify.HealthWatch;
+import ru.smole.addon.feature.superminer.notify.NotifyEvent;
+import ru.smole.addon.feature.superminer.notify.NotifyKind;
+import ru.smole.addon.feature.superminer.notify.ScreenshotSource;
+import ru.smole.addon.feature.superminer.notify.SessionStats;
+import ru.smole.addon.feature.superminer.notify.Severity;
+import ru.smole.addon.feature.superminer.notify.AlertDispatcher;
+import ru.smole.addon.feature.superminer.notify.AlertNotifier;
+import ru.smole.addon.feature.superminer.notify.NotifySettings;
 import ru.smole.addon.mixin.IKeyBindingAccessor;
 import ru.smole.addon.pathfinder.AStarPathfinder;
 import ru.smole.addon.pathfinder.BlockStateAccessor;
@@ -254,7 +254,7 @@ public class SuperMiner extends Module {
     private final SettingGroup sgPathfinder = settings.createGroup("Pathfinder");
     private final SettingGroup sgFilter = settings.createGroup("Block Filter");
     private final SettingGroup sgFailsafe = settings.createGroup("Failsafe");
-    private final SettingGroup sgWebhook = settings.createGroup("Webhook");
+    private final SettingGroup sgNotify = settings.createGroup("Notifications");
     private final SettingGroup sgRender = settings.createGroup("Render");
 
     // --- General ---
@@ -1111,13 +1111,13 @@ public class SuperMiner extends Module {
     // thread by the packet handler.
     private volatile SuperMinerFailsafe failsafeLayer;
 
-    // --- Webhook ---
+    // --- Notifications ---
     //
     // The module publishes facts; every judgement about what to do with them lives
-    // in the webhook package. See WebhookDispatcher for why the rate limits are
+    // in the notify package. See AlertDispatcher for why the rate limits are
     // per-kind and not one shared window.
 
-    private final WebhookSettings webhookSettings = new WebhookSettings(sgWebhook);
+    private final NotifySettings notifySettings = new NotifySettings(sgNotify);
 
     /** How many chat lines to keep. Larger than the maximum context setting so
      *  raising that setting mid-session still has history to draw on. */
@@ -1137,10 +1137,10 @@ public class SuperMiner extends Module {
      *  Paying that at addon startup for every user — including the overwhelming
      *  majority who never set a webhook URL — is exactly the cost {@link #notifier} and
      *  {@link #screenshotSource} are lazy to avoid. */
-    private DiscordTransport webhookHttp;
+    private DiscordTransport notifyHttp;
 
     private GameScreenshotSource screenshotSource;
-    private WebhookNotifier notifier;
+    private AlertNotifier notifier;
     private long lastStatusMs;
 
     private boolean cameraOwned = false;      // did the last frame actually apply our rotation?
@@ -1379,19 +1379,19 @@ public class SuperMiner extends Module {
             lastRotFrameMs = Long.MIN_VALUE;
         }
 
-        long webhookActivateNow = nowMs();
-        sessionStats.start(webhookActivateNow);
+        long notifyActivateNow = nowMs();
+        sessionStats.start(notifyActivateNow);
         healthWatch.reset();
         chatWatch.clear();
-        lastStatusMs = webhookActivateNow;
+        lastStatusMs = notifyActivateNow;
         // Reset only what already exists: notifier() is the lazy builder, so calling
-        // it unconditionally here would construct a WebhookNotifier (and a
+        // it unconditionally here would construct a AlertNotifier (and a
         // GameScreenshotSource) on every activation, including the overwhelmingly
         // common case of a user who has never set a webhook URL. A notifier built
         // later, on first notify(), starts with clean per-kind rate limits anyway,
         // so there is nothing to lose by skipping the reset when none exists yet.
         if (notifier != null) notifier.reset();
-        if (webhookSettings.sessionEnabled()) {
+        if (notifySettings.sessionEnabled()) {
             notify(NotifyEvent.of(NotifyKind.SESSION_START,
                 "SuperMiner started", "Mining has begun.").withoutScreenshot());
         }
@@ -1411,12 +1411,12 @@ public class SuperMiner extends Module {
         // reading the channel expects. Null until the first notify() builds it.
         if (screenshotSource != null) screenshotSource.cancel();
 
-        if (webhookSettings.sessionEnabled()) {
-            long webhookDeactivateNow = nowMs();
+        if (notifySettings.sessionEnabled()) {
+            long notifyDeactivateNow = nowMs();
             notify(NotifyEvent.of(NotifyKind.SESSION_END, "SuperMiner stopped",
                     "The session has ended.")
                 .withoutScreenshot()
-                .withFields(sessionFields(webhookDeactivateNow)));
+                .withFields(sessionFields(notifyDeactivateNow)));
         }
 
         exitState(state);
@@ -1595,13 +1595,13 @@ public class SuperMiner extends Module {
         // null, and if this were gated on it the capture state machine would never
         // be ticked again and a queued notification would never time out — the
         // exact silent failure this feature exists to prevent.
-        long webhookNow = nowMs();
-        if (screenshotSource != null) screenshotSource.tick(webhookNow);
+        long notifyNow = nowMs();
+        if (screenshotSource != null) screenshotSource.tick(notifyNow);
 
         if (mc.player == null || mc.world == null) return;
 
         sessionStats.recordPosition(mc.player.getX(), mc.player.getY(), mc.player.getZ());
-        pollWebhookSources(webhookNow);
+        pollNotifySources(notifyNow);
 
         // Observation mode: watch the player mine by hand, control nothing.
         if (debugObserveManual.get()) { observeManualMining(); return; }
@@ -5214,18 +5214,18 @@ public class SuperMiner extends Module {
 
     /** Built on first use because it needs {@code mc}, which is not available at
      *  field-initialisation time. */
-    private WebhookNotifier notifier() {
+    private AlertNotifier notifier() {
         if (notifier == null) {
             screenshotSource = new GameScreenshotSource(mc, SHOT_DEADLINE_MS);
-            webhookHttp = new DiscordTransport();
-            notifier = new WebhookNotifier(
-                new WebhookDispatcher(),
+            notifyHttp = new DiscordTransport();
+            notifier = new AlertNotifier(
+                new AlertDispatcher(),
                 screenshotSource,
                 // Off the game thread: an HTTP round trip on the client thread would
                 // stall the tick, and a stalled tick is its own tell.
                 (url, contentType, body, nowMs) -> MeteorExecutor.execute(
-                    () -> webhookHttp.post(url, contentType, body, nowMs)),
-                new WebhookNotifier.Context() {
+                    () -> notifyHttp.post(url, contentType, body, nowMs)),
+                new AlertNotifier.Context() {
                     @Override
                     public List<String> chatContext(int lines) {
                         return chatWatch.lastLines(lines);
@@ -5260,10 +5260,10 @@ public class SuperMiner extends Module {
     }
 
     /** Publish a fact. Everything about whether and how it is delivered is decided
-     *  inside the webhook package. */
+     *  inside the notify package. */
     private void notify(NotifyEvent event) {
-        if (webhookSettings.url().isBlank()) return;
-        notifier().post(event, webhookSettings.config(), webhookSettings.imageQuality(), nowMs());
+        if (notifySettings.url().isBlank()) return;
+        notifier().post(event, notifySettings.config(), notifySettings.imageQuality(), nowMs());
     }
 
     private List<NotifyEvent.Field> sessionFields(long nowMs) {
@@ -5279,12 +5279,12 @@ public class SuperMiner extends Module {
                     sessionStats.lastX(), sessionStats.lastY(), sessionStats.lastZ()), true));
     }
 
-    /** The webhook sources that are polled rather than pushed. */
-    private void pollWebhookSources(long nowMs) {
-        if (webhookSettings.url().isBlank()) return;
+    /** The notify sources that are polled rather than pushed. */
+    private void pollNotifySources(long nowMs) {
+        if (notifySettings.url().isBlank()) return;
 
         switch (healthWatch.poll(mc.player.getHealth(),
-                webhookSettings.lowHealth(), LOW_HEALTH_HYSTERESIS)) {
+                notifySettings.lowHealth(), LOW_HEALTH_HYSTERESIS)) {
             case DEATH -> notify(NotifyEvent.of(NotifyKind.DEATH, "You died",
                 String.format(java.util.Locale.ROOT, "at %.0f %.0f %.0f",
                     sessionStats.lastX(), sessionStats.lastY(), sessionStats.lastZ())));
@@ -5300,15 +5300,15 @@ public class SuperMiner extends Module {
         // "holding" the tick loop uses to decide whether to stand down.
         boolean standingDown = failsafeLayer != null && failsafeLayer.holdsControl(nowMs);
 
-        if (webhookSettings.stuckEnabled() && !standingDown
-            && sessionStats.stuckNow(nowMs, webhookSettings.stuckMinutes() * 60_000L)) {
+        if (notifySettings.stuckEnabled() && !standingDown
+            && sessionStats.stuckNow(nowMs, notifySettings.stuckMinutes() * 60_000L)) {
             notify(NotifyEvent.of(NotifyKind.STUCK, "Not mining",
-                    "No block has broken in " + webhookSettings.stuckMinutes() + " min.")
+                    "No block has broken in " + notifySettings.stuckMinutes() + " min.")
                 .withFields(sessionFields(nowMs)));
         }
 
-        if (webhookSettings.statusEnabled()
-            && nowMs - lastStatusMs >= webhookSettings.statusIntervalMinutes() * 60_000L) {
+        if (notifySettings.statusEnabled()
+            && nowMs - lastStatusMs >= notifySettings.statusIntervalMinutes() * 60_000L) {
             lastStatusMs = nowMs;
             notify(NotifyEvent.of(NotifyKind.STATUS, "SuperMiner status",
                     String.format(java.util.Locale.ROOT, "%.1f HP · %.0f food",
@@ -5339,11 +5339,11 @@ public class SuperMiner extends Module {
         String line = event.getMessage().getString();
         chatWatch.record(line);
 
-        if (!webhookSettings.chatEnabled() || webhookSettings.url().isBlank()) return;
+        if (!notifySettings.chatEnabled() || notifySettings.url().isBlank()) return;
         if (mc.player == null) return;
 
         String self = mc.player.getGameProfile().name();
-        if (ChatWatch.isAboutMe(line, self, webhookSettings.chatKeywords())) {
+        if (ChatWatch.isAboutMe(line, self, notifySettings.chatKeywords())) {
             notify(NotifyEvent.of(NotifyKind.CHAT_MENTION, "Mentioned in chat", line));
         }
     }
@@ -5355,7 +5355,7 @@ public class SuperMiner extends Module {
      *  {@code ClientConnection.tick()}, driven by {@code MinecraftClient.tick()}.
      *  Still must not block here: the actual HTTP send is handed to
      *  {@link MeteorExecutor} inside {@link #notifier()} precisely so this path
-     *  never stalls the client, and {@link WebhookNotifier#post} is synchronised
+     *  never stalls the client, and {@link AlertNotifier#post} is synchronised
      *  and safe to call from any thread regardless. No screenshot: by the time
      *  this fires the world is gone, and the reason string already carries what
      *  the operator needs — requesting a frame here would only risk a capture

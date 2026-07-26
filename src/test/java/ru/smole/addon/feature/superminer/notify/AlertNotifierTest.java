@@ -1,4 +1,4 @@
-package ru.smole.addon.feature.superminer.webhook;
+package ru.smole.addon.feature.superminer.notify;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -17,14 +17,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * when the picture does not, and that a routine message cannot push an alarm out of
  * the queue.
  */
-class WebhookNotifierTest {
+class AlertNotifierTest {
 
     private static final String URL = "https://discord.com/api/webhooks/1/abc";
-    private static final WebhookNotifier.ImageQuality Q =
-        new WebhookNotifier.ImageQuality(64, 0.8f, 7_500_000);
+    private static final AlertNotifier.ImageQuality Q =
+        new AlertNotifier.ImageQuality(64, 0.8f, 7_500_000);
 
     /** Records what was posted, as text so assertions read plainly. */
-    private static final class FakeTransport implements WebhookNotifier.Transport {
+    private static final class FakeTransport implements AlertNotifier.Transport {
         final List<String> bodies = new ArrayList<>();
 
         @Override
@@ -56,7 +56,7 @@ class WebhookNotifierTest {
         }
     }
 
-    private static final class FixedContext implements WebhookNotifier.Context {
+    private static final class FixedContext implements AlertNotifier.Context {
         @Override public List<String> chatContext(int lines) { return List.of("<Admin> stop"); }
         @Override public String footer() { return "server — Steve"; }
         @Override public String isoTimestamp(long nowMs) { return "2026-07-25T12:00:00.000Z"; }
@@ -66,13 +66,13 @@ class WebhookNotifierTest {
         return new ScreenshotSource.Frame(new int[w * h], w, h);
     }
 
-    private static WebhookDispatcher.Config cfg(boolean shots, boolean inventory) {
-        return new WebhookDispatcher.Config(URL, "<@1>", Severity.WARN,
+    private static AlertDispatcher.Config cfg(boolean shots, boolean inventory) {
+        return new AlertDispatcher.Config(URL, "<@1>", Severity.WARN,
             EnumSet.allOf(NotifyKind.class), shots, shots, inventory, 10);
     }
 
-    private static WebhookNotifier notifier(FakeShots shots, FakeTransport transport) {
-        return new WebhookNotifier(new WebhookDispatcher(), shots, transport,
+    private static AlertNotifier notifier(FakeShots shots, FakeTransport transport) {
+        return new AlertNotifier(new AlertDispatcher(), shots, transport,
             new FixedContext(), Runnable::run, () -> "BOUND");
     }
 
@@ -94,7 +94,7 @@ class WebhookNotifierTest {
     void a_dropped_event_posts_nothing() {
         FakeShots shots = new FakeShots();
         FakeTransport transport = new FakeTransport();
-        WebhookDispatcher.Config off = new WebhookDispatcher.Config(
+        AlertDispatcher.Config off = new AlertDispatcher.Config(
             "", "", Severity.WARN, EnumSet.allOf(NotifyKind.class), true, true, false, 10);
         notifier(shots, transport).post(NotifyEvent.of(NotifyKind.DEATH, "d", "d"), off, Q, 0L);
         assertTrue(transport.bodies.isEmpty());
@@ -128,7 +128,7 @@ class WebhookNotifierTest {
         // the queue permanently stuck behind it.
         FakeShots shots = new FakeShots();
         FakeTransport transport = new FakeTransport();
-        WebhookNotifier n = notifier(shots, transport);
+        AlertNotifier n = notifier(shots, transport);
 
         shots.throwOnRequest = true;
         n.post(NotifyEvent.of(NotifyKind.DEATH, "Died", "d"), cfg(true, false), Q, 0L);
@@ -180,8 +180,8 @@ class WebhookNotifierTest {
         // it. Better a description with no picture than no message at all.
         FakeShots shots = new FakeShots();
         FakeTransport transport = new FakeTransport();
-        WebhookNotifier.ImageQuality tiny = new WebhookNotifier.ImageQuality(64, 0.8f, 10);
-        new WebhookNotifier(new WebhookDispatcher(), shots, transport,
+        AlertNotifier.ImageQuality tiny = new AlertNotifier.ImageQuality(64, 0.8f, 10);
+        new AlertNotifier(new AlertDispatcher(), shots, transport,
             new FixedContext(), Runnable::run, () -> "BOUND")
             .post(NotifyEvent.of(NotifyKind.STATUS, "Status", "d"), cfg(true, false), tiny, 0L);
         shots.deliver(frame(256, 256), null);
@@ -211,7 +211,7 @@ class WebhookNotifierTest {
     void a_second_event_waits_for_the_first_capture_rather_than_racing_it() {
         FakeShots shots = new FakeShots();
         FakeTransport transport = new FakeTransport();
-        WebhookNotifier n = notifier(shots, transport);
+        AlertNotifier n = notifier(shots, transport);
 
         n.post(NotifyEvent.of(NotifyKind.STATUS, "first", "d"), cfg(true, false), Q, 0L);
         n.post(NotifyEvent.of(NotifyKind.STUCK, "second", "d"), cfg(true, false), Q, 1L);
@@ -230,7 +230,7 @@ class WebhookNotifierTest {
     void routine_traffic_is_evicted_before_an_alarm_when_the_queue_overflows() {
         FakeShots shots = new FakeShots();
         FakeTransport transport = new FakeTransport();
-        WebhookNotifier n = notifier(shots, transport);
+        AlertNotifier n = notifier(shots, transport);
 
         // One in flight, then five more queued into a buffer of four.
         n.post(NotifyEvent.of(NotifyKind.STATUS, "inflight", "d"), cfg(true, false), Q, 0L);
@@ -253,7 +253,7 @@ class WebhookNotifierTest {
     void reset_clears_the_queue_and_the_rate_limits() {
         FakeShots shots = new FakeShots();
         FakeTransport transport = new FakeTransport();
-        WebhookNotifier n = notifier(shots, transport);
+        AlertNotifier n = notifier(shots, transport);
 
         n.post(NotifyEvent.of(NotifyKind.FAILSAFE, "a", "d"), cfg(false, false), Q, 0L);
         assertEquals(1, transport.bodies.size());

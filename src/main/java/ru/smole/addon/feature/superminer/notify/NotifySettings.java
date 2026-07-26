@@ -1,4 +1,4 @@
-package ru.smole.addon.feature.superminer.webhook;
+package ru.smole.addon.feature.superminer.notify;
 
 import java.util.EnumSet;
 import java.util.List;
@@ -14,14 +14,14 @@ import meteordevelopment.meteorclient.settings.StringListSetting;
 import meteordevelopment.meteorclient.settings.StringSetting;
 
 /**
- * Every webhook setting, in its own class.
+ * Every notification setting, in its own class.
  *
  * <p>It lives here rather than in {@code SuperMiner} for a plain reason: that file is
  * already past five thousand lines, and twenty more settings inlined into it would
- * make the module harder to read for everyone who never touches the webhook. The
+ * make the module harder to read for everyone who never touches notifications. The
  * module ends up with one field and one accessor instead of three hundred lines.
  */
-public final class WebhookSettings {
+public final class NotifySettings {
 
     /** Discord's attachment cap is 8 MB on an unboosted server; stop well short of it
      *  so the JSON part and the multipart framing cannot push a borderline frame over. */
@@ -43,8 +43,8 @@ public final class WebhookSettings {
             this.quality = quality;
         }
 
-        public WebhookNotifier.ImageQuality toImageQuality() {
-            return new WebhookNotifier.ImageQuality(width, quality, MAX_IMAGE_BYTES);
+        public AlertNotifier.ImageQuality toImageQuality() {
+            return new AlertNotifier.ImageQuality(width, quality, MAX_IMAGE_BYTES);
         }
     }
 
@@ -82,7 +82,7 @@ public final class WebhookSettings {
     private final Setting<Boolean> screenshotInventory;
     private final Setting<Quality> quality;
 
-    public WebhookSettings(SettingGroup sg) {
+    public NotifySettings(SettingGroup sg) {
         url = sg.add(new StringSetting.Builder()
             .name("webhook-url")
             .description("Discord webhook URL. Empty turns the whole section off. NOTE: everything below is sent over the network to Discord — coordinates, chat lines and, when enabled, screenshots of your game and inventory.")
@@ -90,7 +90,7 @@ public final class WebhookSettings {
             .build());
 
         mention = sg.add(new StringSetting.Builder()
-            .name("webhook-mention")
+            .name("notify-mention")
             .description("Pinged before the message, e.g. <@123456789>. Empty means every message arrives quietly.")
             .defaultValue("")
             .visible(() -> !url.get().isBlank())
@@ -225,7 +225,7 @@ public final class WebhookSettings {
     }
 
     /** Resolve the settings into the dispatcher's view of them. */
-    public WebhookDispatcher.Config config() {
+    public AlertDispatcher.Config config() {
         Set<NotifyKind> enabled = EnumSet.noneOf(NotifyKind.class);
         if (notifyFailsafe.get()) enabled.add(NotifyKind.FAILSAFE);
         if (notifyChat.get()) enabled.add(NotifyKind.CHAT_MENTION);
@@ -241,7 +241,7 @@ public final class WebhookSettings {
         }
         if (notifyStatus.get()) enabled.add(NotifyKind.STATUS);
 
-        return new WebhookDispatcher.Config(
+        return new AlertDispatcher.Config(
             url.get(),
             mention.get(),
             mentionFrom.get(),
@@ -297,7 +297,7 @@ public final class WebhookSettings {
         return chatContextLines.get();
     }
 
-    public WebhookNotifier.ImageQuality imageQuality() {
+    public AlertNotifier.ImageQuality imageQuality() {
         return quality.get().toImageQuality();
     }
 }

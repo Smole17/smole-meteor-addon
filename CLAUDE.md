@@ -31,6 +31,7 @@ ru/smole/addon/
 ├── SmoleAddon.java              — MeteorAddon entrypoint + module registry
 ├── feature/                     — Meteor Module subclasses, one file per module
 │   ├── superminer/              — SuperMiner helpers: enums + pattern/ strategies
+│   │   └── notify/              — alert vocabulary, dispatch, embed + screenshot assembly
 ├── mixin/                       — Mixin classes, subpackaged by target area
 │   ├── network/, render/, hud/, meteor/
 │   └── I*Accessor.java          — accessor mixins live at mixin/ root

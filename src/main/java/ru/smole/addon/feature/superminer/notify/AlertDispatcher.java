@@ -1,4 +1,4 @@
-package ru.smole.addon.feature.superminer.webhook;
+package ru.smole.addon.feature.superminer.notify;
 
 import java.util.EnumMap;
 import java.util.Map;
@@ -16,7 +16,7 @@ import java.util.Set;
  * a kick suppressed the kick — the rate limit defeating its own purpose at the only
  * moment anyone cared.
  */
-public final class WebhookDispatcher {
+public final class AlertDispatcher {
 
     /** Everything the decision needs from the module's settings, resolved per post. */
     public record Config(

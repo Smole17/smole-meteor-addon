@@ -1,4 +1,4 @@
-package ru.smole.addon.feature.superminer.webhook;
+package ru.smole.addon.feature.superminer.notify;
 
 /**
  * How loud an event is. Ordered, because the only question anyone asks of it is

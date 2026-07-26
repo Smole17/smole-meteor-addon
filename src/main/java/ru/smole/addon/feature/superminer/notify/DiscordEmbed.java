@@ -1,4 +1,4 @@
-package ru.smole.addon.feature.superminer.webhook;
+package ru.smole.addon.feature.superminer.notify;
 
 import java.util.List;
 import java.util.Locale;
@@ -19,9 +19,9 @@ import java.util.Locale;
  * the first attachment is referenced by the embed and any further ones render
  * beneath it as ordinary attachments.
  */
-public final class WebhookPayload {
+public final class DiscordEmbed {
 
-    private WebhookPayload() {}
+    private DiscordEmbed() {}
 
     /** How many chat lines can be inlined before Discord's 1024-char field cap bites. */
     private static final int CHAT_FIELD_LIMIT = 1000;

@@ -1,4 +1,4 @@
-package ru.smole.addon.feature.superminer.webhook;
+package ru.smole.addon.feature.superminer.notify;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
@@ -8,7 +8,7 @@ import java.util.List;
  * Assembles a {@code multipart/form-data} body (RFC 7578) carrying the JSON payload
  * plus any image attachments.
  *
- * <p>Written by hand for the same reason as {@link WebhookPayload}: Meteor's {@code Http}
+ * <p>Written by hand for the same reason as {@link DiscordEmbed}: Meteor's {@code Http}
  * helper offers only string, form and JSON bodies — there is no byte-array publisher —
  * and pulling in an HTTP library to send one POST is not a trade worth making.
  *

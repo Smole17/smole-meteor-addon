@@ -1,4 +1,4 @@
-package ru.smole.addon.feature.superminer.webhook;
+package ru.smole.addon.feature.superminer.notify;
 
 import java.util.List;
 
@@ -9,11 +9,11 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Body assembly and escaping — the half of the webhook that can be wrong without a
+ * Body assembly and escaping — the half of the notifier that can be wrong without a
  * server being involved. A malformed body is dropped by Discord in silence, so a bug
  * here does not look like a bug; it looks like the alert never happening.
  */
-class WebhookPayloadTest {
+class DiscordEmbedTest {
 
     private static NotifyEvent plain() {
         return NotifyEvent.of(NotifyKind.FAILSAFE, "Failsafe tripped", "forced rotation");
@@ -21,7 +21,7 @@ class WebhookPayloadTest {
 
     private static String build(NotifyEvent e, String mention, List<String> ctx,
                                 List<String> attachments) {
-        return WebhookPayload.discord("SuperMiner", mention, e, ctx,
+        return DiscordEmbed.discord("SuperMiner", mention, e, ctx,
             "hypixel.net — Steve", attachments, "2026-07-25T12:00:00.000Z");
     }
 
@@ -141,7 +141,7 @@ class WebhookPayloadTest {
 
     @Test
     void nulls_do_not_blow_up_the_builder() {
-        String json = WebhookPayload.discord(null, null,
+        String json = DiscordEmbed.discord(null, null,
             NotifyEvent.of(NotifyKind.STATUS, null, null), null, null, null, null);
         assertTrue(json.startsWith("{\"username\":\"\""), json);
     }

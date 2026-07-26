@@ -1,4 +1,4 @@
-package ru.smole.addon.feature.superminer.webhook;
+package ru.smole.addon.feature.superminer.notify;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -11,7 +11,7 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 /**
- * The one class SuperMiner talks to. Takes a fact, asks {@link WebhookDispatcher}
+ * The one class SuperMiner talks to. Takes a fact, asks {@link AlertDispatcher}
  * what to do with it, gets a frame if one is wanted, and hands the assembled body to
  * the transport on a worker thread.
  *
@@ -30,13 +30,13 @@ import org.apache.logging.log4j.Logger;
  * <p>Free of Minecraft: the frame source, the transport, the executor and the boundary
  * generator are all injected, which is what makes the ordering above testable.
  */
-public final class WebhookNotifier {
+public final class AlertNotifier {
 
     // A dedicated logger rather than SmoleAddon.LOG: that field shares a class with
     // SmoleAddon.CATEGORY, whose eager Items.TOTEM_OF_UNDYING reference requires a
     // bootstrapped Minecraft registry. Touching it here would drag that dependency
     // into the one class this package keeps deliberately free of Minecraft.
-    private static final Logger LOG = LogManager.getLogger(WebhookNotifier.class);
+    private static final Logger LOG = LogManager.getLogger(AlertNotifier.class);
 
     /** Where a finished body goes. */
     public interface Transport {
@@ -67,7 +67,7 @@ public final class WebhookNotifier {
     private static final String BOT_NAME = "SuperMiner";
     private static final int QUEUE_LIMIT = 4;
 
-    private final WebhookDispatcher dispatcher;
+    private final AlertDispatcher dispatcher;
     private final ScreenshotSource screenshots;
     private final Transport transport;
     private final Context context;
@@ -80,11 +80,11 @@ public final class WebhookNotifier {
     /** The event plus every ambient fact, resolved on the game thread in {@link #post}
      *  so that {@link #send} — which runs on a worker — only ever formats strings it was
      *  handed. See {@link Context}. */
-    private record Pending(NotifyEvent event, WebhookDispatcher.Decision decision,
-                           WebhookDispatcher.Config cfg, ImageQuality quality, long nowMs,
+    private record Pending(NotifyEvent event, AlertDispatcher.Decision decision,
+                           AlertDispatcher.Config cfg, ImageQuality quality, long nowMs,
                            List<String> chat, String footer, String isoTimestamp) {}
 
-    public WebhookNotifier(WebhookDispatcher dispatcher, ScreenshotSource screenshots,
+    public AlertNotifier(AlertDispatcher dispatcher, ScreenshotSource screenshots,
                            Transport transport, Context context, Executor executor,
                            Supplier<String> boundaries) {
         this.dispatcher = dispatcher;
@@ -107,9 +107,9 @@ public final class WebhookNotifier {
      * carried on the {@link Pending}. {@link #send} runs on a worker and must not read
      * client state — see {@link Context}.
      */
-    public synchronized void post(NotifyEvent event, WebhookDispatcher.Config cfg,
+    public synchronized void post(NotifyEvent event, AlertDispatcher.Config cfg,
                                   ImageQuality quality, long nowMs) {
-        WebhookDispatcher.Decision decision = dispatcher.decide(event, cfg, nowMs);
+        AlertDispatcher.Decision decision = dispatcher.decide(event, cfg, nowMs);
         if (!decision.send()) return;
 
         List<String> chat = decision.withChatContext()
@@ -154,11 +154,11 @@ public final class WebhookNotifier {
         capturing = true;
         try {
             screenshots.request(next.decision().withInventory(), (game, inventory) -> {
-                synchronized (WebhookNotifier.this) {
+                synchronized (AlertNotifier.this) {
                     capturing = false;
                 }
                 dispatch(next, game, inventory);
-                synchronized (WebhookNotifier.this) {
+                synchronized (AlertNotifier.this) {
                     startNextCapture();
                 }
             });
@@ -199,7 +199,7 @@ public final class WebhookNotifier {
 
         // Worker thread: every ambient value below was already resolved on the game
         // thread in post(). Do not reach back into `context` from here.
-        String json = WebhookPayload.discord(BOT_NAME, pending.decision().mention(),
+        String json = DiscordEmbed.discord(BOT_NAME, pending.decision().mention(),
             pending.event(), pending.chat(), pending.footer(), names,
             pending.isoTimestamp());
 
