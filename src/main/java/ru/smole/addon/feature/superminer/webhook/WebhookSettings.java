@@ -72,6 +72,9 @@ public final class WebhookSettings {
     private final Setting<List<String>> chatKeywords;
     private final Setting<Integer> chatContextLines;
 
+    /** Compiled from {@link #chatKeywords}, recompiled only when the operator edits it. */
+    private ChatKeywords compiledKeywords = ChatKeywords.NONE;
+
     // --- screenshots ---
 
     private final Setting<Boolean> screenshotStatus;
@@ -178,7 +181,7 @@ public final class WebhookSettings {
 
         chatKeywords = sg.add(new StringListSetting.Builder()
             .name("chat-keywords")
-            .description("Extra words that count as being about you. Your own name always counts and does not need listing.")
+            .description("Extra triggers, each a Java regular expression matched anywhere in a line, ignoring case. Characters like [ ] ( ) ? * . are syntax, not text. Your own name always counts and does not need listing.")
             .defaultValue(List.of())
             .visible(() -> !url.get().isBlank() && notifyChat.get())
             .build());
@@ -281,8 +284,13 @@ public final class WebhookSettings {
         return notifyChat.get();
     }
 
-    public List<String> chatKeywords() {
-        return chatKeywords.get();
+    /** Recompiles on read rather than through the setting's {@code onChanged} callback:
+     *  that callback fires during config load and on every GUI edit, while recompiling
+     *  on read does the work exactly once, on the thread that actually needs the
+     *  result. */
+    public ChatKeywords chatKeywords() {
+        compiledKeywords = compiledKeywords.updatedFor(chatKeywords.get());
+        return compiledKeywords;
     }
 
     public int chatContextLines() {

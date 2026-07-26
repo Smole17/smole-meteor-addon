@@ -588,5 +588,5 @@ git commit -m "feat(superminer): chat-keywords entries are regular expressions"
 
 After Task 3, the change is complete in code. Two things remain outside it:
 
-1. **In-game check.** Set `chat-keywords` to `^\[Admin\]` and `\bban(ned)?\b`, have a line matching each appear in chat, and confirm one webhook alert per line. Then enter a deliberately broken entry such as `(unclosed`, confirm the log carries the warning and the alert still fires on the literal text.
+1. **In-game check.** Set `chat-keywords` to `^\[Admin\]` and `\bban(ned)?\b`, have a line matching each appear in chat, and confirm one webhook alert per line. Then enter a deliberately broken entry such as `(unclosed`, confirm the log carries the warning and the alert still fires on the literal text. Then set `chat-keywords` to `[VIP]` — a valid-but-over-broad entry, not an invalid one — and confirm it matches lines it obviously should not (any line containing a "v", "i" or "p"), and that the log carries the "read as a regular expression, not literal text" notice for it.
 2. **Tell the operator their existing entries changed meaning.** Any entry containing `[ ] ( ) ? * . + \ | ^ $` is now read as syntax. This is the accepted cost of the format, recorded in the spec.
