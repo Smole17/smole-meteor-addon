@@ -3447,10 +3447,15 @@ public class SuperMiner extends Module {
             && !mc.player.isTouchingWater() && !mc.player.isClimbing();
 
         BlockPos best = null;
-        double bestDistSq = Double.MAX_VALUE;
+        // Selection metric, lower is better: squared eye distance, minus the
+        // priority bonus when priorities are configured. Without them the score IS
+        // the squared distance and this loop behaves exactly as it did before.
+        double bestScore = Double.MAX_VALUE;
         // At-or-above-feet blocks outrank the floor regardless of distance:
         // the block underfoot is always the nearest one, and picking it first
-        // is what dug the player into pits below the remaining mass.
+        // is what dug the player into pits below the remaining mass. Priority
+        // reorders WITHIN a class and never crosses this — it must not be able to
+        // unlock the floor.
         boolean bestIsUpper = false;
         // Layer done → descend: the unconditional upper preference is exactly
         // what hides the floor while a far crumb lingers, so ignore far upper
@@ -3458,6 +3463,8 @@ public class SuperMiner extends Module {
         // mine-vs-walk gate then digs down instead of trekking to a leftover.
         boolean descend = descendNow();
         double nearGateSq = descend ? nearMassGate() * nearMassGate() : 0.0;
+        boolean priorityOn = priorityActive();
+        int priorityPct = priorityStrength.get();
 
         for (BlockPos pos : blocksToMine) {
             if (isStuckSkipped(pos)) continue;
@@ -3468,7 +3475,12 @@ public class SuperMiner extends Module {
             double distSq = eyePos.squaredDistanceTo(blockCenter);
             if (distSq > rangeSq) continue;
             if (descend && upper && distSq > nearGateSq) continue;
-            if (upper == bestIsUpper && distSq >= bestDistSq) continue;
+            // Without priority the score IS distSq, so this drops everything that
+            // cannot win before the evalAt below — and blocksToMine is
+            // distance-sorted, so it drops nearly everything. With priority the
+            // score needs the block state, so the same gate has to move past
+            // evalAt; that is exactly why it is branched rather than replaced.
+            if (!priorityOn && upper == bestIsUpper && distSq >= bestScore) continue;
 
             BlockEval e = evalAt(playerPos, pos);
             if (e.state.isAir()) continue;
@@ -3480,11 +3492,17 @@ public class SuperMiner extends Module {
             // jump apex.
             if (airborne && e.breakDelta < 1.0F) continue;
 
+            double score = distSq;
+            if (priorityOn) {
+                score -= BlockPriorityPolicy.reachBonusSq(priorityOf(e.state), priorityPct, rangeSq);
+                if (upper == bestIsUpper && score >= bestScore) continue;
+            }
+
             if (!e.accessible) continue;
             if (!reachableFromEye(pos)) continue;
 
             best = pos;
-            bestDistSq = distSq;
+            bestScore = score;
             bestIsUpper = upper;
         }
 
