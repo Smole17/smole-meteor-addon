@@ -96,6 +96,9 @@ public class SmoleBot extends Module {
 
     // --- runtime, all null while the module is off ---
 
+    /** Read once on the submitting thread and passed into any task that runs off the
+     *  client thread — {@link #onDeactivate} nulls it, and a task that re-reads the field
+     *  can find it gone mid-flight. */
     private volatile DiscordRest rest;
     private BotTransport botTransport;
     private volatile DiscordGateway gateway;
@@ -155,8 +158,9 @@ public class SmoleBot extends Module {
 
         // The token check runs off-thread: it is a network round trip, and it is what
         // turns a bad token into one readable line rather than a silent dead bot.
+        DiscordRest currentRest = rest;
         MeteorExecutor.execute(() -> {
-            String id = rest.applicationId();
+            String id = currentRest.applicationId();
             mc.execute(() -> {
                 // Back on the client thread, where onActivate and onDeactivate also run,
                 // so this cannot interleave with a toggle. A check on the worker thread
@@ -236,7 +240,9 @@ public class SmoleBot extends Module {
             if (stale()) return;
             if (commandsRegistered) return;
             commandsRegistered = true;
-            MeteorExecutor.execute(() -> registerCommands(guildIds));
+            DiscordRest currentRest = rest;
+            if (currentRest == null) return;
+            MeteorExecutor.execute(() -> registerCommands(currentRest, guildIds));
         }
 
         @Override
@@ -263,7 +269,7 @@ public class SmoleBot extends Module {
         }
     }
 
-    private void registerCommands(List<String> guildIds) {
+    private void registerCommands(DiscordRest currentRest, List<String> guildIds) {
         String appId = applicationId;
         if (appId == null) return;
 
@@ -271,7 +277,7 @@ public class SmoleBot extends Module {
         if (guildIds == null || guildIds.isEmpty()) {
             // Global registration propagates for up to an hour; say so rather than
             // leaving someone to wonder why nothing appeared.
-            boolean ok = rest.registerGlobalCommands(appId, catalog);
+            boolean ok = currentRest.registerGlobalCommands(appId, catalog);
             mc.execute(() -> ChatUtils.info(ok
                 ? "smole-bot: commands registered globally — they can take up to an hour to appear."
                 : "smole-bot: could not register commands."));
@@ -280,7 +286,7 @@ public class SmoleBot extends Module {
 
         int registered = 0;
         for (String guildId : guildIds) {
-            if (rest.registerGuildCommands(appId, guildId, catalog)) registered++;
+            if (currentRest.registerGuildCommands(appId, guildId, catalog)) registered++;
         }
         int total = registered;
         mc.execute(() -> ChatUtils.info("smole-bot: connected, commands registered in %d server(s).", total));
@@ -306,7 +312,7 @@ public class SmoleBot extends Module {
             if (!allowed) {
                 reply(cmd, CommandReply.ephemeral(
                     "You are not on this client's allowlist."));
-                alertUnauthorised(cmd);
+                alertUnauthorised(currentRest, cmd);
                 return;
             }
 
@@ -333,13 +339,13 @@ public class SmoleBot extends Module {
     }
 
     /** Somebody else reaching for these commands is itself worth knowing about. */
-    private void alertUnauthorised(BotCommand cmd) {
-        if (channelId.get().isBlank() || rest == null) return;
+    private void alertUnauthorised(DiscordRest currentRest, BotCommand cmd) {
+        if (channelId.get().isBlank()) return;
         JsonObject body = new JsonObject();
         body.addProperty("content", "Refused /" + cmd.name() + " from "
             + (cmd.userName().isEmpty() ? "unknown" : cmd.userName())
             + " (" + cmd.userId() + ") — not on the allowlist.");
-        rest.postToChannel(channelId.get().trim(), "application/json",
+        currentRest.postToChannel(channelId.get().trim(), "application/json",
             body.toString().getBytes(StandardCharsets.UTF_8));
     }
 
