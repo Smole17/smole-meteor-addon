@@ -24,6 +24,16 @@ import ru.smole.addon.SmoleAddon;
  */
 public final class DiscordGateway {
 
+    /**
+     * What the gateway reports upward.
+     *
+     * <p><b>Every method here is called while this class holds its protocol lock, and
+     * must not block.</b> Hand the work to an executor and return. The lock exists
+     * because {@link GatewayProtocol} is not thread-safe and is driven from two
+     * unrelated thread pools; an implementation that does a network round trip or waits
+     * on another thread inline would hold that lock for the duration and stall every
+     * socket callback and heartbeat behind it.
+     */
     public interface Listener {
         void onReady(List<String> guildIds);
         void onInteraction(String json);
