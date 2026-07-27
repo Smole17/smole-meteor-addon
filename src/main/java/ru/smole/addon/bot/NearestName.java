@@ -19,7 +19,8 @@ public final class NearestName {
 
     /**
      * @return up to {@code limit} candidates, closest first, dropping anything whose
-     *         edit distance exceeds a third of the needle's length — beyond that a
+     *         edit distance exceeds a third of the needle's length — or 2, whichever is
+     *         larger, so that a short name still tolerates a typo. Beyond that a
      *         "suggestion" is just a random name.
      */
     public static List<String> closest(String needle, Collection<String> candidates, int limit) {

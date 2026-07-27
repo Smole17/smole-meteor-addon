@@ -19,7 +19,13 @@ class NearestNameTest {
 
     @Test
     void it_returns_at_most_the_requested_number() {
-        assertTrue(NearestName.closest("super", MODULES, 3).size() <= 3);
+        // "super-miner" is distance 0 from itself and 3 from "super-nuker" (three
+        // substitutions), and the tolerance for an 11-character needle is 3 — so two
+        // candidates qualify and the limit is what actually cuts the list down. The
+        // previous fixture used a needle no candidate was within tolerance of, so the
+        // assertion held on an empty list and proved nothing.
+        assertEquals(2, NearestName.closest("super-miner", MODULES, 3).size());
+        assertEquals(1, NearestName.closest("super-miner", MODULES, 1).size());
     }
 
     @Test

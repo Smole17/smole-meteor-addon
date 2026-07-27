@@ -120,6 +120,33 @@ class CommandCatalogTest {
     }
 
     @Test
+    void no_command_exceeds_discords_option_and_choice_limits() {
+        for (JsonElement e : catalog()) {
+            JsonObject command = e.getAsJsonObject();
+            String name = command.get("name").getAsString();
+
+            JsonArray commandOptions = options(command);
+            assertTrue(commandOptions.size() <= 25, "/" + name + " declares more than 25 options");
+
+            for (JsonElement o : commandOptions) {
+                JsonObject option = o.getAsJsonObject();
+                if (!option.has("choices")) continue;
+
+                JsonArray choices = option.getAsJsonArray("choices");
+                assertTrue(choices.size() <= 25,
+                    "/" + name + " option " + option.get("name").getAsString()
+                        + " declares more than 25 choices");
+
+                for (JsonElement c : choices) {
+                    String label = c.getAsJsonObject().get("name").getAsString();
+                    assertTrue(!label.isEmpty() && label.length() <= 100,
+                        "choice label out of range: " + label);
+                }
+            }
+        }
+    }
+
+    @Test
     void the_name_constants_match_the_registered_names() {
         assertEquals("status", CommandCatalog.STATUS);
         assertEquals("miner", CommandCatalog.MINER);
