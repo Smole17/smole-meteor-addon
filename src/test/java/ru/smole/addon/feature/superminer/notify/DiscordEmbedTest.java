@@ -143,6 +143,27 @@ class DiscordEmbedTest {
     void nulls_do_not_blow_up_the_builder() {
         String json = DiscordEmbed.discord(null, null,
             NotifyEvent.of(NotifyKind.STATUS, null, null), null, null, null, null);
-        assertTrue(json.startsWith("{\"username\":\"\""), json);
+        assertTrue(json.startsWith("{\"embeds\":"), json);
+    }
+
+    // === username (bot posts as itself; only a webhook needed this) =======
+
+    @Test
+    void a_blank_bot_name_omits_the_username_field() {
+        // Bot messages have no username to override — only a webhook did. Emitting an
+        // empty one puts a field in every payload that means nothing.
+        String json = DiscordEmbed.discord("", null,
+            NotifyEvent.of(NotifyKind.STATUS, "t", "d"), List.of(), null, List.of(), null);
+
+        assertFalse(json.contains("\"username\""));
+        assertTrue(json.startsWith("{\"embeds\":"));
+    }
+
+    @Test
+    void a_present_bot_name_is_still_emitted() {
+        String json = DiscordEmbed.discord("SuperMiner", null,
+            NotifyEvent.of(NotifyKind.STATUS, "t", "d"), List.of(), null, List.of(), null);
+
+        assertTrue(json.contains("\"username\":\"SuperMiner\""));
     }
 }

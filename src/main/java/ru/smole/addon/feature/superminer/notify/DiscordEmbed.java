@@ -40,13 +40,19 @@ public final class DiscordEmbed {
                                  List<String> chatContext, String footer,
                                  List<String> attachmentNames, String isoTimestamp) {
         StringBuilder sb = new StringBuilder(512);
-        sb.append("{\"username\":\"").append(escape(nullToEmpty(botName))).append('"');
+        sb.append('{');
 
-        if (mention != null && !mention.isBlank()) {
-            sb.append(",\"content\":\"").append(escape(mention)).append('"');
+        // Only a webhook could override the display name. A bot posts as itself, so an
+        // empty username is a field that says nothing in every single payload.
+        if (botName != null && !botName.isBlank()) {
+            sb.append("\"username\":\"").append(escape(botName)).append("\",");
         }
 
-        sb.append(",\"embeds\":[{\"title\":\"").append(escape(event.title()))
+        if (mention != null && !mention.isBlank()) {
+            sb.append("\"content\":\"").append(escape(mention)).append("\",");
+        }
+
+        sb.append("\"embeds\":[{\"title\":\"").append(escape(event.title()))
           .append("\",\"description\":\"").append(escape(event.description()))
           .append("\",\"color\":").append(event.severity().color());
 
