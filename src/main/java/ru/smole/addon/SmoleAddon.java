@@ -36,6 +36,7 @@ public class SmoleAddon extends MeteorAddon {
         Modules.get().add(new PetRNGFishing());
         Modules.get().add(new MinecrementAutoAbility());
         Modules.get().add(new OffhandRefill());
+        Modules.get().add(new SmoleBot());
 
         // Pre-JIT the SuperMiner A* stack off-thread so its first activation is
         // not paying cold class-load + interpreter cost (the toggle-to-fix cost).

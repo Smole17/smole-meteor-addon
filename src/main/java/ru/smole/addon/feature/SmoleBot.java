@@ -1,0 +1,415 @@
+package ru.smole.addon.feature;
+
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.util.EnumSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.TimeUnit;
+
+import com.google.gson.JsonObject;
+
+import meteordevelopment.meteorclient.events.world.TickEvent;
+import meteordevelopment.meteorclient.settings.EnumSetting;
+import meteordevelopment.meteorclient.settings.Setting;
+import meteordevelopment.meteorclient.settings.SettingGroup;
+import meteordevelopment.meteorclient.settings.StringListSetting;
+import meteordevelopment.meteorclient.settings.StringSetting;
+import meteordevelopment.meteorclient.systems.modules.Module;
+import meteordevelopment.meteorclient.systems.modules.Modules;
+import meteordevelopment.meteorclient.utils.network.MeteorExecutor;
+import meteordevelopment.meteorclient.utils.player.ChatUtils;
+import meteordevelopment.orbit.EventHandler;
+import net.minecraft.client.gui.screen.TitleScreen;
+import net.minecraft.client.gui.screen.multiplayer.ConnectScreen;
+import net.minecraft.client.network.ServerAddress;
+import net.minecraft.client.network.ServerInfo;
+import ru.smole.addon.SmoleAddon;
+import ru.smole.addon.bot.BotCommand;
+import ru.smole.addon.bot.BotTransport;
+import ru.smole.addon.bot.CommandAuthorizer;
+import ru.smole.addon.bot.CommandCatalog;
+import ru.smole.addon.bot.CommandExecutor;
+import ru.smole.addon.bot.CommandReply;
+import ru.smole.addon.bot.DiscordGateway;
+import ru.smole.addon.bot.DiscordRest;
+import ru.smole.addon.bot.InteractionParser;
+import ru.smole.addon.feature.superminer.notify.AlertDispatcher;
+import ru.smole.addon.feature.superminer.notify.AlertNotifier;
+import ru.smole.addon.feature.superminer.notify.GameScreenshotSource;
+import ru.smole.addon.feature.superminer.notify.NotifyEvent;
+import ru.smole.addon.feature.superminer.notify.NotifyKind;
+import ru.smole.addon.feature.superminer.notify.NotifySettings;
+import ru.smole.addon.feature.superminer.notify.ScreenshotSource;
+import ru.smole.addon.feature.superminer.notify.Severity;
+
+/**
+ * A Discord bot that both reports and obeys.
+ *
+ * <p><b>Why this is its own module and not a SuperMiner setting group.</b> Two of the
+ * commands only make sense while SuperMiner is off — starting it, and reconnecting
+ * after a kick that stopped it. A bot whose lifetime were the miner's could never serve
+ * either, which is to say it could not be recovered remotely at all.
+ *
+ * <p>It also owns the screenshot source, for the same reason: the source advances one
+ * step per client tick, and SuperMiner only ticks while it is enabled. Hanging it here
+ * is what makes {@code /shot} work when the miner is stopped.
+ */
+public class SmoleBot extends Module {
+
+    /** How long after a disconnect to attempt the reconnect, in milliseconds. */
+    private static final long RECONNECT_DELAY_MS = 3_000L;
+    /** Deadline the screenshot state machine gets to produce a frame. */
+    private static final long SHOT_DEADLINE_MS = 4_000L;
+
+    private final SettingGroup sgGeneral = settings.getDefaultGroup();
+
+    private final Setting<String> token = sgGeneral.add(new StringSetting.Builder()
+        .name("bot-token")
+        .description("Discord bot token. WARNING: stored in plain text in the Meteor config, and anyone who reads it can control this Minecraft account.")
+        .defaultValue("")
+        .build());
+
+    private final Setting<String> channelId = sgGeneral.add(new StringSetting.Builder()
+        .name("channel-id")
+        .description("Numeric id of the channel notifications are posted to. Empty means nothing is reported, though commands still work.")
+        .defaultValue("")
+        .build());
+
+    private final Setting<List<String>> allowedUsers = sgGeneral.add(new StringListSetting.Builder()
+        .name("allowed-users")
+        .description("Discord user ids allowed to run commands. EMPTY MEANS NOBODY — a slash command is visible to your whole server, so this list is the only thing between it and your account.")
+        .defaultValue(List.of())
+        .build());
+
+    private final Setting<NotifySettings.Quality> quality = sgGeneral.add(
+        new EnumSetting.Builder<NotifySettings.Quality>()
+            .name("screenshot-quality")
+            .description("Low 854px, Medium 1280px, High 1920px.")
+            .defaultValue(NotifySettings.Quality.Medium)
+            .build());
+
+    // --- runtime, all null while the module is off ---
+
+    private DiscordRest rest;
+    private BotTransport botTransport;
+    private DiscordGateway gateway;
+    private GameScreenshotSource screenshotSource;
+    private AlertNotifier commandNotifier;
+    private CommandExecutor executor;
+    private ScheduledExecutorService timers;
+
+    private volatile String applicationId;
+    private volatile boolean commandsRegistered;
+
+    private ScheduledFuture<?> pendingResume;
+    private volatile ServerInfo lastServer;
+
+    public SmoleBot() {
+        super(SmoleAddon.CATEGORY, "smole-bot",
+            "A Discord bot that reports what the client is doing and takes commands back.");
+    }
+
+    // ------------------------------------------------------------------ lifecycle
+
+    @Override
+    public void onActivate() {
+        if (token.get().isBlank()) {
+            ChatUtils.error("smole-bot: set bot-token first.");
+            toggle();
+            return;
+        }
+
+        applicationId = null;
+        commandsRegistered = false;
+        lastServer = null;
+
+        screenshotSource = new GameScreenshotSource(mc, SHOT_DEADLINE_MS);
+        rest = new DiscordRest(token.get());
+        botTransport = new BotTransport(rest);
+        commandNotifier = buildNotifier();
+        executor = new CommandExecutor(mc, new HostImpl());
+        timers = Executors.newSingleThreadScheduledExecutor(runnable -> {
+            Thread thread = new Thread(runnable, "smole-bot-timers");
+            thread.setDaemon(true);
+            return thread;
+        });
+
+        // The token check runs off-thread: it is a network round trip, and it is what
+        // turns a bad token into one readable line rather than a silent dead bot.
+        MeteorExecutor.execute(() -> {
+            String id = rest.applicationId();
+            if (id == null) {
+                mc.execute(() -> {
+                    ChatUtils.error("smole-bot: Discord rejected the token.");
+                    if (isActive()) toggle();
+                });
+                return;
+            }
+            applicationId = id;
+            gateway = new DiscordGateway(token.get(), new GatewayListener());
+            gateway.start();
+        });
+    }
+
+    @Override
+    public void onDeactivate() {
+        if (gateway != null) gateway.stop();
+        if (timers != null) timers.shutdownNow();
+        gateway = null;
+        timers = null;
+        pendingResume = null;
+        commandNotifier = null;
+        executor = null;
+        screenshotSource = null;
+        botTransport = null;
+        rest = null;
+        applicationId = null;
+        commandsRegistered = false;
+    }
+
+    @EventHandler
+    private void onTick(TickEvent.Post event) {
+        if (screenshotSource != null) screenshotSource.tick(System.currentTimeMillis());
+        // Remembered while we still have it, so /reconnect works from the main menu.
+        if (mc.getCurrentServerEntry() != null) lastServer = mc.getCurrentServerEntry();
+    }
+
+    // ------------------------------------------------------- what SuperMiner needs
+
+    /** Shared so a single capture state machine serves both alerts and commands. */
+    public ScreenshotSource screenshots() {
+        return screenshotSource;
+    }
+
+    public AlertNotifier.Transport transport() {
+        return botTransport;
+    }
+
+    /** Blank until there is somewhere to post; a blank URL makes the dispatcher drop. */
+    public String channelEndpoint() {
+        if (channelId.get().isBlank() || rest == null) return "";
+        return DiscordRest.channelEndpoint(channelId.get().trim());
+    }
+
+    public AlertNotifier.ImageQuality imageQuality() {
+        return quality.get().toImageQuality();
+    }
+
+    // ------------------------------------------------------------------- gateway
+
+    private final class GatewayListener implements DiscordGateway.Listener {
+
+        @Override
+        public void onReady(List<String> guildIds) {
+            if (commandsRegistered) return;
+            commandsRegistered = true;
+            MeteorExecutor.execute(() -> registerCommands(guildIds));
+        }
+
+        @Override
+        public void onInteraction(String json) {
+            handleInteraction(json);
+        }
+
+        @Override
+        public void onFatal(String reason) {
+            mc.execute(() -> {
+                ChatUtils.error("smole-bot: %s", reason);
+                if (isActive()) toggle();
+            });
+        }
+    }
+
+    private void registerCommands(List<String> guildIds) {
+        String appId = applicationId;
+        if (appId == null) return;
+
+        String catalog = CommandCatalog.json();
+        if (guildIds == null || guildIds.isEmpty()) {
+            // Global registration propagates for up to an hour; say so rather than
+            // leaving someone to wonder why nothing appeared.
+            boolean ok = rest.registerGlobalCommands(appId, catalog);
+            mc.execute(() -> ChatUtils.info(ok
+                ? "smole-bot: commands registered globally — they can take up to an hour to appear."
+                : "smole-bot: could not register commands."));
+            return;
+        }
+
+        int registered = 0;
+        for (String guildId : guildIds) {
+            if (rest.registerGuildCommands(appId, guildId, catalog)) registered++;
+        }
+        int total = registered;
+        mc.execute(() -> ChatUtils.info("smole-bot: connected, commands registered in %d server(s).", total));
+    }
+
+    // -------------------------------------------------------------- interactions
+
+    private void handleInteraction(String json) {
+        BotCommand cmd = InteractionParser.parse(json);
+        if (cmd == null) return;
+
+        boolean allowed = new CommandAuthorizer(allowedUsers.get()).isAllowed(cmd.userId());
+
+        // One worker task, not two: the acknowledgement must reach Discord before the
+        // edit does, and an executor with more than one thread gives no such ordering.
+        MeteorExecutor.execute(() -> {
+            rest.acknowledge(cmd.interactionId(), cmd.token(), !allowed);
+
+            if (!allowed) {
+                reply(cmd, CommandReply.ephemeral(
+                    "You are not on this client's allowlist."));
+                alertUnauthorised(cmd);
+                return;
+            }
+
+            mc.execute(() -> {
+                CommandExecutor current = executor;
+                CommandReply result = current == null
+                    ? CommandReply.text("The bot was switched off mid-command.")
+                    : current.execute(cmd);
+                MeteorExecutor.execute(() -> reply(cmd, result));
+            });
+        });
+    }
+
+    private void reply(BotCommand cmd, CommandReply result) {
+        String appId = applicationId;
+        DiscordRest current = rest;
+        if (appId == null || current == null) return;
+
+        // Ephemerality was fixed by the acknowledgement; the edit only carries content.
+        JsonObject body = new JsonObject();
+        body.addProperty("content", result.content());
+        current.editOriginal(appId, cmd.token(), "application/json",
+            body.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** Somebody else reaching for these commands is itself worth knowing about. */
+    private void alertUnauthorised(BotCommand cmd) {
+        if (channelId.get().isBlank() || rest == null) return;
+        JsonObject body = new JsonObject();
+        body.addProperty("content", "Refused /" + cmd.name() + " from "
+            + (cmd.userName().isEmpty() ? "unknown" : cmd.userName())
+            + " (" + cmd.userId() + ") — not on the allowlist.");
+        rest.postToChannel(channelId.get().trim(), "application/json",
+            body.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    // ------------------------------------------------------------ command support
+
+    private final class HostImpl implements CommandExecutor.Host {
+
+        @Override
+        public boolean postStatus() {
+            if (mc.player == null) return false;
+            SuperMiner miner = Modules.get().get(SuperMiner.class);
+            NotifyEvent event = NotifyEvent.of(NotifyKind.STATUS, "Status on request",
+                    String.format(Locale.ROOT, "%.1f HP · %.0f food",
+                        mc.player.getHealth(),
+                        (float) mc.player.getHungerManager().getFoodLevel()))
+                .withFields(miner == null ? List.of() : miner.statusFields());
+            return postNow(event, false);
+        }
+
+        @Override
+        public boolean postSnapshot(boolean inventory) {
+            if (mc.player == null) return false;
+            return postNow(NotifyEvent.of(NotifyKind.STATUS, "Screenshot", ""), inventory);
+        }
+
+        @Override
+        public void schedulePause(int minutes) {
+            cancelPause();
+            ScheduledExecutorService scheduler = timers;
+            if (scheduler == null) return;
+            try {
+                pendingResume = scheduler.schedule(() -> mc.execute(() -> {
+                    SuperMiner miner = Modules.get().get(SuperMiner.class);
+                    if (miner != null && !miner.isActive()) miner.toggle();
+                }), minutes, TimeUnit.MINUTES);
+            } catch (Exception ignored) {
+                // Shutting down; the module is going away anyway.
+            }
+        }
+
+        @Override
+        public void cancelPause() {
+            ScheduledFuture<?> pending = pendingResume;
+            pendingResume = null;
+            if (pending != null) pending.cancel(false);
+        }
+
+        @Override
+        public ServerInfo lastServer() {
+            return lastServer;
+        }
+
+        @Override
+        public void scheduleReconnect(ServerInfo server) {
+            ScheduledExecutorService scheduler = timers;
+            if (scheduler == null || server == null) return;
+            try {
+                scheduler.schedule(() -> mc.execute(() -> ConnectScreen.connect(
+                        new TitleScreen(), mc, ServerAddress.parse(server.address), server, false, null)),
+                    RECONNECT_DELAY_MS, TimeUnit.MILLISECONDS);
+            } catch (Exception ignored) {
+                // Shutting down.
+            }
+        }
+    }
+
+    private boolean postNow(NotifyEvent event, boolean inventory) {
+        AlertNotifier notifier = commandNotifier;
+        String url = channelEndpoint();
+        if (notifier == null || url.isBlank()) return false;
+        notifier.postNow(event, commandConfig(url, inventory), imageQuality(),
+            System.currentTimeMillis());
+        return true;
+    }
+
+    /**
+     * The config for a command-driven post. {@code enabled} and the mention are
+     * irrelevant — {@link AlertNotifier#postNow} consults neither — so this only has to
+     * say where it goes and whether a frame comes with it.
+     */
+    private AlertDispatcher.Config commandConfig(String url, boolean inventory) {
+        return new AlertDispatcher.Config(url, "", Severity.CRITICAL,
+            EnumSet.allOf(NotifyKind.class), true, true, inventory, 0);
+    }
+
+    private AlertNotifier buildNotifier() {
+        return new AlertNotifier(
+            new AlertDispatcher(),
+            screenshotSource,
+            botTransport,
+            new AlertNotifier.Context() {
+                @Override
+                public List<String> chatContext(int lines) {
+                    // Command replies carry no chat context; SuperMiner's own notifier
+                    // is what attaches it to alerts.
+                    return List.of();
+                }
+
+                @Override
+                public String footer() {
+                    String server = mc.getCurrentServerEntry() != null
+                        ? mc.getCurrentServerEntry().address : "singleplayer";
+                    String who = mc.player != null ? mc.player.getGameProfile().name() : "?";
+                    return server + " — " + who;
+                }
+
+                @Override
+                public String isoTimestamp(long nowMs) {
+                    return Instant.now().toString();
+                }
+            },
+            MeteorExecutor::execute,
+            () -> "smole" + Long.toHexString(ThreadLocalRandom.current().nextLong()));
+    }
+}

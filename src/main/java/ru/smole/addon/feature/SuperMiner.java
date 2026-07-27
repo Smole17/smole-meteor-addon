@@ -5266,6 +5266,12 @@ public class SuperMiner extends Module {
         notifier().post(event, notifySettings.config(), notifySettings.imageQuality(), nowMs());
     }
 
+    /** The status rows, on this module's own monotonic clock. Public because the bot
+     *  builds the same embed for a {@code /status} typed by hand. */
+    public List<NotifyEvent.Field> statusFields() {
+        return sessionFields(nowMs());
+    }
+
     private List<NotifyEvent.Field> sessionFields(long nowMs) {
         long uptime = sessionStats.uptimeMs(nowMs);
         return List.of(
