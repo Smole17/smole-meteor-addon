@@ -46,7 +46,7 @@ public final class AlertNotifier {
     /**
      * The ambient facts a message is decorated with.
      *
-     * <p><b>Every method here is called on the game thread, from {@link #post}</b>, and
+     * <p><b>Every method here is called on the game thread, from {@link #publish}</b>, and
      * the answers are carried on the {@code Pending} record. Implementations read live
      * client state — the server entry, the player's profile, the chat ring — and
      * reading any of that from the send worker is a data race against the client thread

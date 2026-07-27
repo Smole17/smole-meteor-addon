@@ -322,4 +322,55 @@ class AlertNotifierTest {
 
         assertFalse(transport.bodies.get(0).contains("<@1>"));
     }
+
+    // The two expressions above are unique to postNow and exercised nowhere else in
+    // the class — the gating tests above deliberately avoid the capture pipeline, so
+    // these two drive it, following the shape of a_successful_capture_is_attached...
+    // and both_frames_are_attached... above: a real request(), a delivered frame,
+    // then an assertion on the body that reaches transport.
+
+    @Test
+    void post_now_still_requests_a_capture_when_the_event_wants_one() {
+        // event.wantsScreenshot() is true by default from NotifyEvent.of — postNow
+        // must still run the capture pipeline for it, regardless of the config's own
+        // screenshot toggles (both false here, and it happens anyway).
+        FakeShots shots = new FakeShots();
+        FakeTransport transport = new FakeTransport();
+        notifier(shots, transport).postNow(
+            NotifyEvent.of(NotifyKind.STATUS, "Status", "d"), cfg(false, false), Q, 0L);
+        assertEquals(1, shots.requests);
+
+        shots.deliver(frame(32, 16), null);
+
+        String body = transport.bodies.get(0);
+        assertTrue(body.contains("attachment://game.jpg"), body);
+        assertTrue(body.contains("filename=\"game.jpg\""), body);
+    }
+
+    @Test
+    void post_now_gates_the_inventory_frame_on_the_config() {
+        // event.wantsScreenshot() && cfg.screenshotInventory() — proves the flag is
+        // read the right way round, not just always on because the event wants a frame.
+        FakeShots withInventory = new FakeShots();
+        FakeTransport withInventoryBody = new FakeTransport();
+        notifier(withInventory, withInventoryBody).postNow(
+            NotifyEvent.of(NotifyKind.STATUS, "Status", "d"), cfg(false, true), Q, 0L);
+        assertTrue(withInventory.lastWantedInventory);
+        withInventory.deliver(frame(32, 16), frame(32, 16));
+
+        String bodyWith = withInventoryBody.bodies.get(0);
+        assertTrue(bodyWith.contains("filename=\"game.jpg\""), bodyWith);
+        assertTrue(bodyWith.contains("filename=\"inventory.jpg\""), bodyWith);
+
+        FakeShots withoutInventory = new FakeShots();
+        FakeTransport withoutInventoryBody = new FakeTransport();
+        notifier(withoutInventory, withoutInventoryBody).postNow(
+            NotifyEvent.of(NotifyKind.STATUS, "Status", "d"), cfg(false, false), Q, 0L);
+        assertFalse(withoutInventory.lastWantedInventory);
+        withoutInventory.deliver(frame(32, 16), null);
+
+        String bodyWithout = withoutInventoryBody.bodies.get(0);
+        assertTrue(bodyWithout.contains("filename=\"game.jpg\""), bodyWithout);
+        assertFalse(bodyWithout.contains("inventory.jpg"), bodyWithout);
+    }
 }
