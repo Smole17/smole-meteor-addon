@@ -148,7 +148,7 @@ public final class NotifySettings {
 
         notifySession = sg.add(new BoolSetting.Builder()
             .name("notify-session")
-            .description("Report the module being toggled on and off. The start message doubles as a check that the URL works, while you are still at the keyboard to fix it.")
+            .description("Report the module being toggled on and off. The start message doubles as a check that the bot is connected and can post to the channel, while you are still at the keyboard to fix it.")
             .defaultValue(true)
             .build());
 

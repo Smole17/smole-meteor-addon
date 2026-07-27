@@ -1601,10 +1601,10 @@ public class SuperMiner extends Module {
             if (disabling) {
                 standDown();
                 // toggle() runs onDeactivate() synchronously, which unsubscribes this
-                // handler — and with it the only thing driving the screenshot state
-                // machine. The alert above wants a frame, so it is still only queued at
-                // this point; onDeactivate() cancels the capture first thing, which
-                // flushes it as text. Without that it would be lost outright, and this
+                // handler. The alert above wants a frame, so it is still only queued at
+                // this point — but the capture is driven by SmoleBot's tick, not this
+                // module's, and that keeps running regardless of SuperMiner's own state,
+                // so the queued capture still resolves normally after we deactivate. This
                 // is the one alert that most needs to arrive.
                 toggle();
                 return;
@@ -5201,13 +5201,18 @@ public class SuperMiner extends Module {
         ScreenshotSource source = bot.screenshots();
         if (notifier == null || notifierSource != source) {
             notifierSource = source;
+            // Resolved here, with the source, rather than inside the send lambda: that
+            // lambda runs on a worker thread, and the bot can be switched off between the
+            // enqueue and the send, at which point bot.transport() is null and the message
+            // dies as an uncaught NPE nobody sees.
+            AlertNotifier.Transport transport = bot.transport();
             notifier = new AlertNotifier(
                 new AlertDispatcher(),
                 source,
                 // Off the game thread: an HTTP round trip on the client thread would
                 // stall the tick, and a stalled tick is its own tell.
                 (url, contentType, body, nowMs) -> MeteorExecutor.execute(
-                    () -> bot.transport().post(url, contentType, body, nowMs)),
+                    () -> transport.post(url, contentType, body, nowMs)),
                 new AlertNotifier.Context() {
                     @Override
                     public List<String> chatContext(int lines) {

@@ -190,6 +190,11 @@ public class SmoleBot extends Module {
         pendingResume = null;
         commandNotifier = null;
         executor = null;
+        // Cancel before dropping the reference: a capture queued by SuperMiner's notifier
+        // is driven by our tick, so nulling the field without cancelling strands it — the
+        // callback never fires, the notifier's capture slot never clears, and the alert is
+        // silently never sent. AlertNotifier promises the opposite.
+        if (screenshotSource != null) screenshotSource.cancel();
         screenshotSource = null;
         botTransport = null;
         rest = null;
