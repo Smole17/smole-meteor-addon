@@ -6,6 +6,7 @@ import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -67,6 +68,11 @@ public class SmoleBot extends Module {
     private static final long RECONNECT_DELAY_MS = 3_000L;
     /** Deadline the screenshot state machine gets to produce a frame. */
     private static final long SHOT_DEADLINE_MS = 4_000L;
+    /** At most one unauthorised-access alert per user per this many milliseconds. */
+    private static final long UNAUTHORISED_ALERT_WINDOW_MS = 60_000L;
+    /** Past this many tracked ids the throttle map is swept of expired entries, so a map
+     *  keyed by ids anyone in the guild can supply cannot grow without bound. */
+    private static final int UNAUTHORISED_ALERT_MAX_TRACKED = 256;
 
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
 
@@ -130,6 +136,17 @@ public class SmoleBot extends Module {
     /** What {@link #authorizer} was built from, so the tick only rebuilds on a real edit. */
     private List<String> authorizerSource = List.of();
 
+    /**
+     * Last time each user id cost the operator an unauthorised-access alert.
+     *
+     * <p>Touched only from {@link #alertUnauthorised}, which runs on a MeteorExecutor
+     * worker — a pool, so two refusals can be in flight on two threads at once. The
+     * check and the update are therefore one atomic {@code compute} rather than a read
+     * followed by a write: get-then-put would let both threads see "nothing recent" and
+     * both post, which is exactly the flood the throttle exists to stop.
+     */
+    private final ConcurrentHashMap<String, Long> unauthorisedAlerts = new ConcurrentHashMap<>();
+
     private ScheduledFuture<?> pendingResume;
     private volatile ServerInfo lastServer;
 
@@ -182,6 +199,7 @@ public class SmoleBot extends Module {
         applicationId = null;
         commandsRegistered = false;
         lastServer = null;
+        unauthorisedAlerts.clear();
         // Before anything can serve an interaction: the socket only ever reads the
         // snapshot, so it has to exist before the gateway does.
         refreshAuthorizer();
@@ -244,6 +262,7 @@ public class SmoleBot extends Module {
         // Fails closed: an interaction still in flight finds no snapshot and is denied.
         authorizer = null;
         authorizerSource = List.of();
+        unauthorisedAlerts.clear();
     }
 
     @EventHandler
@@ -439,15 +458,54 @@ public class SmoleBot extends Module {
             body.toString().getBytes(StandardCharsets.UTF_8));
     }
 
-    /** Somebody else reaching for these commands is itself worth knowing about. */
+    /**
+     * Somebody else reaching for these commands is itself worth knowing about — but at
+     * most once a minute per user.
+     *
+     * <p>The ephemeral refusal to the sender stays unthrottled: it costs one call and is
+     * the sender's own doing. This one costs an extra channel post and a worker blocked
+     * on it for up to twenty seconds, and a slash command is visible to the whole guild,
+     * so without the window anyone in it could flood the operator's channel and the
+     * pool at will.
+     *
+     * <p>{@code channelId.get()} is read off the client thread here. Unlike the
+     * allowlist it is a String field: a reference read cannot tear, and
+     * {@code StringSetting.load()} assigns a new String rather than mutating one in
+     * place, so the worst case is one interaction's worth of staleness.
+     */
     private void alertUnauthorised(DiscordRest currentRest, BotCommand cmd) {
         if (channelId.get().isBlank()) return;
+        if (!claimAlertSlot(cmd.userId(), System.currentTimeMillis())) return;
         JsonObject body = new JsonObject();
         body.addProperty("content", "Refused /" + cmd.name() + " from "
             + (cmd.userName().isEmpty() ? "unknown" : cmd.userName())
             + " (" + cmd.userId() + ") — not on the allowlist.");
         currentRest.postToChannel(channelId.get().trim(), "application/json",
             body.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    /**
+     * True at most once per user per {@link #UNAUTHORISED_ALERT_WINDOW_MS}.
+     *
+     * <p>Runs on a MeteorExecutor worker, and the pool has more than one thread, so the
+     * decision and the timestamp it is based on are a single atomic
+     * {@link ConcurrentHashMap#compute} — the remapping function runs at most once per
+     * call under the bin lock, so exactly one of two simultaneous refusals from the same
+     * user can set the flag.
+     */
+    private boolean claimAlertSlot(String userId, long nowMs) {
+        String key = userId == null ? "" : userId;
+        if (unauthorisedAlerts.size() > UNAUTHORISED_ALERT_MAX_TRACKED) {
+            unauthorisedAlerts.values()
+                .removeIf(last -> nowMs - last >= UNAUTHORISED_ALERT_WINDOW_MS);
+        }
+        boolean[] claimed = {false};
+        unauthorisedAlerts.compute(key, (k, last) -> {
+            if (last != null && nowMs - last < UNAUTHORISED_ALERT_WINDOW_MS) return last;
+            claimed[0] = true;
+            return nowMs;
+        });
+        return claimed[0];
     }
 
     // ------------------------------------------------------------ command support

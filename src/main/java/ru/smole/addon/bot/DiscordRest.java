@@ -65,6 +65,9 @@ public final class DiscordRest {
 
     /** Guild commands appear at once; global ones can take up to an hour. */
     public boolean registerGuildCommands(String appId, String guildId, String commandsJson) {
+        // The class promises to swallow everything, and getBytes() below would be
+        // evaluated in the caller's frame, outside every try/catch in here.
+        if (commandsJson == null || commandsJson.isBlank()) return false;
         Response response = send("PUT",
             API + "/applications/" + appId + "/guilds/" + guildId + "/commands",
             "application/json", commandsJson.getBytes(StandardCharsets.UTF_8));
@@ -72,6 +75,9 @@ public final class DiscordRest {
     }
 
     public boolean registerGlobalCommands(String appId, String commandsJson) {
+        // See registerGuildCommands: the argument is dereferenced before send() can
+        // catch anything.
+        if (commandsJson == null || commandsJson.isBlank()) return false;
         Response response = send("PUT", API + "/applications/" + appId + "/commands",
             "application/json", commandsJson.getBytes(StandardCharsets.UTF_8));
         return response != null && response.ok();
