@@ -29,6 +29,7 @@ import meteordevelopment.meteorclient.settings.IntSetting;
 import meteordevelopment.meteorclient.settings.Setting;
 import meteordevelopment.meteorclient.settings.SettingGroup;
 import meteordevelopment.meteorclient.systems.modules.Module;
+import meteordevelopment.meteorclient.systems.modules.Modules;
 import meteordevelopment.meteorclient.utils.network.MeteorExecutor;
 import meteordevelopment.meteorclient.utils.player.ChatUtils;
 import meteordevelopment.meteorclient.utils.render.color.SettingColor;
@@ -82,8 +83,6 @@ import ru.smole.addon.feature.superminer.failsafe.FailsafeReaction;
 import ru.smole.addon.feature.superminer.failsafe.FailsafeType;
 import ru.smole.addon.feature.superminer.failsafe.SuperMinerFailsafe;
 import ru.smole.addon.feature.superminer.notify.ChatWatch;
-import ru.smole.addon.feature.superminer.notify.DiscordTransport;
-import ru.smole.addon.feature.superminer.notify.GameScreenshotSource;
 import ru.smole.addon.feature.superminer.notify.HealthWatch;
 import ru.smole.addon.feature.superminer.notify.NotifyEvent;
 import ru.smole.addon.feature.superminer.notify.NotifyKind;
@@ -1122,9 +1121,6 @@ public class SuperMiner extends Module {
     /** How many chat lines to keep. Larger than the maximum context setting so
      *  raising that setting mid-session still has history to draw on. */
     private static final int CHAT_RING = 64;
-    /** Frames stop arriving entirely when the window is minimised; give up after
-     *  this and send the text. */
-    private static final long SHOT_DEADLINE_MS = 2_000L;
     /** Re-arm band for the low-health report, in HP. */
     private static final double LOW_HEALTH_HYSTERESIS = 2.0;
 
@@ -1132,14 +1128,6 @@ public class SuperMiner extends Module {
     private final SessionStats sessionStats = new SessionStats();
     private final HealthWatch healthWatch = new HealthWatch();
 
-    /** Built lazily alongside the notifier, never at field-init: its constructor builds
-     *  a JDK {@code HttpClient}, which spins up a selector thread and its own executor.
-     *  Paying that at addon startup for every user — including the overwhelming
-     *  majority who never set a webhook URL — is exactly the cost {@link #notifier} and
-     *  {@link #screenshotSource} are lazy to avoid. */
-    private DiscordTransport notifyHttp;
-
-    private GameScreenshotSource screenshotSource;
     private AlertNotifier notifier;
     private long lastStatusMs;
 
@@ -1384,12 +1372,12 @@ public class SuperMiner extends Module {
         healthWatch.reset();
         chatWatch.clear();
         lastStatusMs = notifyActivateNow;
-        // Reset only what already exists: notifier() is the lazy builder, so calling
-        // it unconditionally here would construct a AlertNotifier (and a
-        // GameScreenshotSource) on every activation, including the overwhelmingly
-        // common case of a user who has never set a webhook URL. A notifier built
-        // later, on first notify(), starts with clean per-kind rate limits anyway,
-        // so there is nothing to lose by skipping the reset when none exists yet.
+        // Reset only what already exists: notifier(bot) is the lazy builder, so calling
+        // it unconditionally here would need a delivering bot just to construct an
+        // AlertNotifier, including the overwhelmingly common case of nobody having
+        // SmoleBot configured yet. A notifier built later, on first notify(), starts
+        // with clean per-kind rate limits anyway, so there is nothing to lose by
+        // skipping the reset when none exists yet.
         if (notifier != null) notifier.reset();
         if (notifySettings.sessionEnabled()) {
             notify(NotifyEvent.of(NotifyKind.SESSION_START,
@@ -1399,18 +1387,10 @@ public class SuperMiner extends Module {
 
     @Override
     public void onDeactivate() {
-        // FIRST, before SESSION_END. A notification that wanted a screenshot is only
-        // enqueued by post(); nothing sends it until the capture callback fires, and the
-        // only thing that drives that capture is onTick — an @EventHandler, which stops
-        // the instant this module is unsubscribed. Every such alert would die here,
-        // deterministically: the Disable failsafe reaction publishes a CRITICAL alert
-        // and toggles off one statement later, and Meteor deactivates every active
-        // module on GameLeftEvent, so a kick right after a chat-mention loses that too.
-        // cancel() completes each stranded request with no frame, so they go out as
-        // text — ahead of the session-end marker, which is the order an operator
-        // reading the channel expects. Null until the first notify() builds it.
-        if (screenshotSource != null) screenshotSource.cancel();
-
+        // No cancel() here any more: the screenshot source belongs to SmoleBot now,
+        // which keeps ticking it for as long as the bot stays enabled — including
+        // through this module's own deactivation — so a capture queued just before
+        // a kick still resolves normally instead of needing to be forced to text.
         if (notifySettings.sessionEnabled()) {
             long notifyDeactivateNow = nowMs();
             notify(NotifyEvent.of(NotifyKind.SESSION_END, "SuperMiner stopped",
@@ -1591,12 +1571,7 @@ public class SuperMiner extends Module {
         // frame keeps pinning it to the last target from the previous mining tick.
         driveRotation = false;
 
-        // Driven before the player-null guard below: on disconnect mc.player goes
-        // null, and if this were gated on it the capture state machine would never
-        // be ticked again and a queued notification would never time out — the
-        // exact silent failure this feature exists to prevent.
         long notifyNow = nowMs();
-        if (screenshotSource != null) screenshotSource.tick(notifyNow);
 
         if (mc.player == null || mc.world == null) return;
 
@@ -5212,19 +5187,27 @@ public class SuperMiner extends Module {
         );
     }
 
-    /** Built on first use because it needs {@code mc}, which is not available at
-     *  field-initialisation time. */
-    private AlertNotifier notifier() {
-        if (notifier == null) {
-            screenshotSource = new GameScreenshotSource(mc, SHOT_DEADLINE_MS);
-            notifyHttp = new DiscordTransport();
+    /** The source the notifier was built against, so a bot restart rebuilds it rather
+     *  than keeping a capture machine nobody ticks any more. */
+    private ScreenshotSource notifierSource;
+
+    /**
+     * Built on first use and rebuilt whenever the bot hands over a new screenshot
+     * source. Everything network-facing now belongs to {@link SmoleBot}: it is the
+     * module that stays enabled, so it is the only one that can own a socket and a
+     * capture loop that must survive this module being toggled off.
+     */
+    private AlertNotifier notifier(SmoleBot bot) {
+        ScreenshotSource source = bot.screenshots();
+        if (notifier == null || notifierSource != source) {
+            notifierSource = source;
             notifier = new AlertNotifier(
                 new AlertDispatcher(),
-                screenshotSource,
+                source,
                 // Off the game thread: an HTTP round trip on the client thread would
                 // stall the tick, and a stalled tick is its own tell.
                 (url, contentType, body, nowMs) -> MeteorExecutor.execute(
-                    () -> notifyHttp.post(url, contentType, body, nowMs)),
+                    () -> bot.transport().post(url, contentType, body, nowMs)),
                 new AlertNotifier.Context() {
                     @Override
                     public List<String> chatContext(int lines) {
@@ -5259,11 +5242,21 @@ public class SuperMiner extends Module {
         return notifier;
     }
 
+    /** The bot, if it is switched on and able to deliver. */
+    private SmoleBot deliveringBot() {
+        SmoleBot bot = Modules.get().get(SmoleBot.class);
+        if (bot == null || !bot.isActive()) return null;
+        if (bot.screenshots() == null || bot.transport() == null) return null;
+        return bot;
+    }
+
     /** Publish a fact. Everything about whether and how it is delivered is decided
      *  inside the notify package. */
     private void notify(NotifyEvent event) {
-        if (notifySettings.url().isBlank()) return;
-        notifier().post(event, notifySettings.config(), notifySettings.imageQuality(), nowMs());
+        SmoleBot bot = deliveringBot();
+        if (bot == null) return;
+        notifier(bot).post(event, notifySettings.config(bot.channelEndpoint()),
+            bot.imageQuality(), nowMs());
     }
 
     /** The status rows, on this module's own monotonic clock. Public because the bot
@@ -5287,7 +5280,7 @@ public class SuperMiner extends Module {
 
     /** The notify sources that are polled rather than pushed. */
     private void pollNotifySources(long nowMs) {
-        if (notifySettings.url().isBlank()) return;
+        if (deliveringBot() == null) return;
 
         switch (healthWatch.poll(mc.player.getHealth(),
                 notifySettings.lowHealth(), LOW_HEALTH_HYSTERESIS)) {
@@ -5345,7 +5338,7 @@ public class SuperMiner extends Module {
         String line = event.getMessage().getString();
         chatWatch.record(line);
 
-        if (!notifySettings.chatEnabled() || notifySettings.url().isBlank()) return;
+        if (!notifySettings.chatEnabled() || deliveringBot() == null) return;
         if (mc.player == null) return;
 
         String self = mc.player.getGameProfile().name();
@@ -5360,7 +5353,7 @@ public class SuperMiner extends Module {
      *  {@code onDisconnected} and triggers this event — runs from
      *  {@code ClientConnection.tick()}, driven by {@code MinecraftClient.tick()}.
      *  Still must not block here: the actual HTTP send is handed to
-     *  {@link MeteorExecutor} inside {@link #notifier()} precisely so this path
+     *  {@link MeteorExecutor} inside {@link #notifier(SmoleBot)} precisely so this path
      *  never stalls the client, and {@link AlertNotifier#post} is synchronised
      *  and safe to call from any thread regardless. No screenshot: by the time
      *  this fires the world is gone, and the reason string already carries what

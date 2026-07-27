@@ -197,7 +197,7 @@ public final class AlertNotifier {
             // one failure mode this feature exists to prevent. Must not escape: the
             // caller may be the game thread.
             capturing = false;
-            LOG.debug("SuperMiner webhook: screenshot request failed, sending text only", t);
+            LOG.debug("SuperMiner notify: screenshot request failed, sending text only", t);
             dispatch(next, null, null);
             startNextCapture();
         }
@@ -209,7 +209,7 @@ public final class AlertNotifier {
             try {
                 send(pending, game, inventory);
             } catch (Throwable t) {
-                LOG.debug("SuperMiner webhook: dispatch failed", t);
+                LOG.debug("SuperMiner notify: dispatch failed", t);
             }
         });
     }
@@ -256,7 +256,7 @@ public final class AlertNotifier {
                     Math.max(320, quality.targetWidth() / 2), 0.5f);
                 if (jpeg.length > quality.maxBytes()) {
                     LOG.debug(
-                        "SuperMiner webhook: {} still {} bytes after retry, sending text only",
+                        "SuperMiner notify: {} still {} bytes after retry, sending text only",
                         fileName, jpeg.length);
                     return;
                 }
@@ -266,7 +266,7 @@ public final class AlertNotifier {
                 "image/jpeg", jpeg));
             names.add(fileName);
         } catch (Exception e) {
-            LOG.debug("SuperMiner webhook: could not encode {}", fileName, e);
+            LOG.debug("SuperMiner notify: could not encode {}", fileName, e);
         }
     }
 

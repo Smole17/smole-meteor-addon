@@ -99,13 +99,13 @@ public final class ChatKeywords {
             // shape of most real entries under this regex-only format, not a defect.
             if (hasRegexSyntax(source)) {
                 LOG.info(
-                    "SuperMiner webhook: chat keyword \"{}\" contains regex syntax and is read as a regular expression, not literal text",
+                    "SuperMiner notify: chat keyword \"{}\" contains regex syntax and is read as a regular expression, not literal text",
                     source);
             }
             return pattern;
         } catch (PatternSyntaxException e) {
             LOG.warn(
-                "SuperMiner webhook: chat keyword \"{}\" is not a valid regex, matching it literally",
+                "SuperMiner notify: chat keyword \"{}\" is not a valid regex, matching it literally",
                 source, e);
             return Pattern.compile(Pattern.quote(source), FLAGS);
         }

@@ -168,7 +168,7 @@ public final class GameScreenshotSource implements ScreenshotSource {
                 case INVENTORY_PENDING -> afterInventory();
             }
         } catch (Throwable t) {
-            SmoleAddon.LOG.debug("SuperMiner webhook: screenshot capture failed", t);
+            SmoleAddon.LOG.debug("SuperMiner notify: screenshot capture failed", t);
             closeInventory();
             finish(gameFrame, null);
         }
@@ -209,7 +209,7 @@ public final class GameScreenshotSource implements ScreenshotSource {
                 try {
                     gameFrame = new Frame(img.copyPixelsArgb(), img.getWidth(), img.getHeight());
                 } catch (Throwable t) {
-                    SmoleAddon.LOG.debug("SuperMiner webhook: game frame copy failed", t);
+                    SmoleAddon.LOG.debug("SuperMiner notify: game frame copy failed", t);
                 } finally {
                     gameArrived = true;
                 }
@@ -256,7 +256,7 @@ public final class GameScreenshotSource implements ScreenshotSource {
                 try {
                     inventoryFrame = new Frame(img.copyPixelsArgb(), img.getWidth(), img.getHeight());
                 } catch (Throwable t) {
-                    SmoleAddon.LOG.debug("SuperMiner webhook: inventory frame copy failed", t);
+                    SmoleAddon.LOG.debug("SuperMiner notify: inventory frame copy failed", t);
                 } finally {
                     inventoryArrived = true;
                 }
@@ -328,7 +328,7 @@ public final class GameScreenshotSource implements ScreenshotSource {
         try {
             completion.run();
         } catch (Throwable t) {
-            SmoleAddon.LOG.debug("SuperMiner webhook: cancelled capture callback threw", t);
+            SmoleAddon.LOG.debug("SuperMiner notify: cancelled capture callback threw", t);
         }
     }
 

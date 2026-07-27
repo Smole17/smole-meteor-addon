@@ -29,7 +29,9 @@ Artifacts land in `build/libs/`. The `+mc<version>` suffix in filenames comes fr
 ```
 ru/smole/addon/
 ├── SmoleAddon.java              — MeteorAddon entrypoint + module registry
+├── bot/                         — Discord control bot: gateway protocol, REST, slash commands
 ├── feature/                     — Meteor Module subclasses, one file per module
+│   ├── SmoleBot.java            — the Discord bot module (owns the gateway + screenshot source)
 │   ├── superminer/              — SuperMiner helpers: enums + pattern/ strategies
 │   │   └── notify/              — alert vocabulary, dispatch, embed + screenshot assembly
 ├── mixin/                       — Mixin classes, subpackaged by target area
@@ -58,3 +60,4 @@ Registered in `src/main/resources/smole-addon.json` (package `ru.smole.addon.mix
 - **Logging**: use `SmoleAddon.LOG` (a log4j `Logger`) for addon-wide logs; Meteor's `ChatUtils` for user-visible chat output.
 - **No README.md currently exists.** The repo's user-facing description lives only in `fabric.mod.json`. If adding one, reflect the module list.
 - **`docs/superpowers/`** contains design specs (e.g. `specs/2026-03-31-superminer-rewrite-design.md`); treat these as the source of truth for in-flight rewrites.
+- **Discord traffic goes through `SmoleBot`.** It owns the bot token, the gateway socket, the REST client and the screenshot source. `SuperMiner` publishes `NotifyEvent`s and gets its transport from the bot; nothing else should open a socket to Discord.
