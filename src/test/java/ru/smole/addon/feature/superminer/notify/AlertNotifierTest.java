@@ -261,4 +261,65 @@ class AlertNotifierTest {
         n.post(NotifyEvent.of(NotifyKind.FAILSAFE, "b", "d"), cfg(false, false), Q, 1L);
         assertEquals(2, transport.bodies.size(), "the 60s FAILSAFE window was cleared");
     }
+
+    // === postNow: a command-driven post no gate can swallow ===============
+    //
+    // These are about the bypass logic only, not the capture pipeline — that is
+    // already covered above and postNow reuses it verbatim via publish(). Events
+    // here are built .withoutScreenshot() so each call resolves synchronously
+    // instead of parking behind a frame the test never delivers.
+
+    @Test
+    void post_now_ignores_the_rate_limit_window() {
+        // Same kind twice inside its window: the second one must still be sent, because
+        // the operator asked for it by hand and pacing is for automatic traffic only.
+        FakeShots shots = new FakeShots();
+        FakeTransport transport = new FakeTransport();
+        AlertNotifier n = notifier(shots, transport);
+
+        n.postNow(NotifyEvent.of(NotifyKind.STATUS, "a", "").withoutScreenshot(), cfg(true, false), Q, 0L);
+        n.postNow(NotifyEvent.of(NotifyKind.STATUS, "b", "").withoutScreenshot(), cfg(true, false), Q, 1L);
+
+        assertEquals(2, transport.bodies.size());
+    }
+
+    @Test
+    void post_now_ignores_the_enabled_set() {
+        FakeShots shots = new FakeShots();
+        FakeTransport transport = new FakeTransport();
+        AlertNotifier n = notifier(shots, transport);
+        AlertDispatcher.Config nothingEnabled = new AlertDispatcher.Config(
+            URL, "", Severity.WARN, EnumSet.noneOf(NotifyKind.class), true, true, false, 0);
+
+        n.postNow(NotifyEvent.of(NotifyKind.STATUS, "a", "").withoutScreenshot(), nothingEnabled, Q, 0L);
+
+        assertEquals(1, transport.bodies.size());
+    }
+
+    @Test
+    void post_now_still_refuses_to_post_nowhere() {
+        FakeShots shots = new FakeShots();
+        FakeTransport transport = new FakeTransport();
+        AlertNotifier n = notifier(shots, transport);
+        AlertDispatcher.Config noUrl = new AlertDispatcher.Config(
+            "", "", Severity.WARN, EnumSet.allOf(NotifyKind.class), true, true, false, 0);
+
+        n.postNow(NotifyEvent.of(NotifyKind.STATUS, "a", "").withoutScreenshot(), noUrl, Q, 0L);
+
+        assertTrue(transport.bodies.isEmpty());
+    }
+
+    @Test
+    void post_now_never_pings() {
+        // A hand-typed command already has the operator's attention.
+        FakeShots shots = new FakeShots();
+        FakeTransport transport = new FakeTransport();
+        AlertNotifier n = notifier(shots, transport);
+        AlertDispatcher.Config withMention = new AlertDispatcher.Config(
+            URL, "<@1>", Severity.INFO, EnumSet.allOf(NotifyKind.class), true, true, false, 0);
+
+        n.postNow(NotifyEvent.of(NotifyKind.DEATH, "a", "").withoutScreenshot(), withMention, Q, 0L);
+
+        assertFalse(transport.bodies.get(0).contains("<@1>"));
+    }
 }

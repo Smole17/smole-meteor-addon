@@ -77,7 +77,7 @@ public final class AlertNotifier {
     private final Deque<Pending> queue = new ArrayDeque<>();
     private boolean capturing;
 
-    /** The event plus every ambient fact, resolved on the game thread in {@link #post}
+    /** The event plus every ambient fact, resolved on the game thread in {@link #publish}
      *  so that {@link #send} — which runs on a worker — only ever formats strings it was
      *  handed. See {@link Context}. */
     private record Pending(NotifyEvent event, AlertDispatcher.Decision decision,
@@ -95,23 +95,51 @@ public final class AlertNotifier {
         this.boundaries = boundaries;
     }
 
+    /** Publish a fact, gated by {@link AlertDispatcher}: the enabled set and the
+     *  per-kind rate-limit window both apply. */
+    public synchronized void post(NotifyEvent event, AlertDispatcher.Config cfg,
+                                  ImageQuality quality, long nowMs) {
+        AlertDispatcher.Decision decision = dispatcher.decide(event, cfg, nowMs);
+        if (!decision.send()) return;
+        publish(event, decision, cfg, quality, nowMs);
+    }
+
     /**
-     * Publish a fact. Called on the game thread by every caller today — including the
-     * disconnect path, which reaches the module from {@code ClientConnection.tick()} via
-     * {@code MinecraftClient.tick()}, not from netty. It stays {@code synchronized}
-     * anyway: the lock is uncontended and free, and it is what makes the queue and the
-     * {@code capturing} flag safe against the capture callback, which is the one thing
-     * that genuinely re-enters this object.
+     * Post regardless of the rate-limit window and the enabled set.
+     *
+     * <p>For events the operator asked for by hand. Those gates exist to pace traffic
+     * nobody requested; applying them to a typed {@code /status} would answer a direct
+     * question with silence, which is the one failure this whole feature exists to
+     * prevent. The blank-URL guard stays — there is nowhere to post to — and the
+     * mention is dropped, because someone who just typed the command is already looking.
+     */
+    public synchronized void postNow(NotifyEvent event, AlertDispatcher.Config cfg,
+                                     ImageQuality quality, long nowMs) {
+        if (event == null || cfg == null) return;
+        if (cfg.url() == null || cfg.url().isBlank()) return;
+
+        AlertDispatcher.Decision decision = new AlertDispatcher.Decision(
+            true, "", event.wantsScreenshot(),
+            event.wantsScreenshot() && cfg.screenshotInventory(), false);
+        publish(event, decision, cfg, quality, nowMs);
+    }
+
+    /**
+     * The path both entry points share once the verdict is known. Called on the game
+     * thread by every caller today — including the disconnect path, which reaches the
+     * module from {@code ClientConnection.tick()} via {@code MinecraftClient.tick()},
+     * not from netty. It stays {@code synchronized} anyway — inherited from {@link
+     * #post} and {@link #postNow}, both of which are themselves {@code synchronized}:
+     * the lock is uncontended and free, and it is what makes the queue and the {@code
+     * capturing} flag safe against the capture callback, which is the one thing that
+     * genuinely re-enters this object.
      *
      * <p>The ambient context is resolved <em>here</em>, on the caller's thread, and
      * carried on the {@link Pending}. {@link #send} runs on a worker and must not read
      * client state — see {@link Context}.
      */
-    public synchronized void post(NotifyEvent event, AlertDispatcher.Config cfg,
-                                  ImageQuality quality, long nowMs) {
-        AlertDispatcher.Decision decision = dispatcher.decide(event, cfg, nowMs);
-        if (!decision.send()) return;
-
+    private void publish(NotifyEvent event, AlertDispatcher.Decision decision,
+                         AlertDispatcher.Config cfg, ImageQuality quality, long nowMs) {
         List<String> chat = decision.withChatContext()
             ? context.chatContext(cfg.chatContextLines())
             : List.of();
@@ -198,7 +226,7 @@ public final class AlertNotifier {
         }
 
         // Worker thread: every ambient value below was already resolved on the game
-        // thread in post(). Do not reach back into `context` from here.
+        // thread in publish(). Do not reach back into `context` from here.
         String json = DiscordEmbed.discord(BOT_NAME, pending.decision().mention(),
             pending.event(), pending.chat(), pending.footer(), names,
             pending.isoTimestamp());
