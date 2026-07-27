@@ -96,11 +96,16 @@ public final class GatewayProtocol {
     /**
      * The heartbeat is due. If the previous one was never acknowledged the connection
      * is open but dead — Discord's own guidance — and the only cure is a new socket.
+     * Which socket depends on whether there is a session to resume, exactly as it does
+     * in {@link #onClose}: a connection that zombied before the first READY has nothing
+     * to resume onto, so it must come back as a fresh IDENTIFY.
      */
     public List<Action> onHeartbeatDue() {
         if (awaitingAck) {
             awaitingAck = false;
-            return List.of(new Action.ReconnectResume());
+            return List.of(sessionId != null
+                ? new Action.ReconnectResume()
+                : new Action.ReconnectFresh());
         }
         awaitingAck = true;
         return List.of(new Action.Send(heartbeatFrame()));

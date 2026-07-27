@@ -126,11 +126,26 @@ class GatewayProtocolTest {
     void a_heartbeat_due_with_none_acked_means_the_connection_is_a_zombie() {
         GatewayProtocol p = fresh();
         p.onMessage(hello(41250));
+        p.onMessage(ready("sess-1", "wss://r"));
         p.onHeartbeatDue();
 
         List<GatewayProtocol.Action> out = p.onHeartbeatDue();
 
         assertInstanceOf(GatewayProtocol.Action.ReconnectResume.class, out.get(0));
+    }
+
+    @Test
+    void a_zombie_before_the_first_ready_has_no_session_to_resume_onto() {
+        // Plausible during a Discord outage: IDENTIFY goes out, READY never comes back,
+        // and the heartbeat times out. resumeUrl() is null here, so claiming a resume
+        // would name a socket that does not exist.
+        GatewayProtocol p = fresh();
+        p.onMessage(hello(41250));
+        p.onHeartbeatDue();
+
+        List<GatewayProtocol.Action> out = p.onHeartbeatDue();
+
+        assertInstanceOf(GatewayProtocol.Action.ReconnectFresh.class, out.get(0));
     }
 
     @Test
@@ -208,6 +223,7 @@ class GatewayProtocolTest {
         assertTrue(fresh().onMessage("not json at all").isEmpty());
         assertTrue(fresh().onMessage("{\"no-op-field\":1}").isEmpty());
         assertTrue(fresh().onMessage("[]").isEmpty());
+        assertTrue(fresh().onMessage("{\"op\":\"x\"}").isEmpty());
     }
 
     @Test
