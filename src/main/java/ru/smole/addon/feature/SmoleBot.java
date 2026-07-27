@@ -127,6 +127,24 @@ public class SmoleBot extends Module {
     public SmoleBot() {
         super(SmoleAddon.CATEGORY, "smole-bot",
             "A Discord bot that reports what the client is doing and takes commands back.");
+
+        // DO NOT REMOVE. This is not a preference; it is what makes remote recovery
+        // possible at all. Meteor's Modules.onGameLeft calls onDeactivate() on every
+        // active module that has not set this flag, and Module.toggle() gates both
+        // onActivate() and onDeactivate() behind `runInMainMenu || Utils.canUpdate()`,
+        // where canUpdate() is `mc.world != null && mc.player != null`. Without the flag:
+        //   - every disconnect (/disconnect, a kick, a timeout) tears the bot down —
+        //     gateway stopped, timers shut down, rest nulled — exactly when it is needed;
+        //   - /reconnect cannot work, because CommandExecutor.reconnect() disconnects and
+        //     hands the reconnect to scheduleReconnect(), which schedules it on `timers`
+        //     three seconds out, and timers.shutdownNow() cancels it two ticks later;
+        //   - enabling the module from the title screen does nothing, because toggle()
+        //     skips onActivate();
+        //   - onFatal's toggle() at the title screen flips `active` to false without ever
+        //     running onDeactivate(), leaking the gateway's scheduler thread.
+        // The cost is that this module must be safe with no world and no player — see
+        // onActivate, onTick and HostImpl, all of which are written for that.
+        runInMainMenu = true;
     }
 
     // ------------------------------------------------------------------ lifecycle
@@ -136,7 +154,7 @@ public class SmoleBot extends Module {
         int myGeneration = generation.incrementAndGet();
 
         if (token.get().isBlank()) {
-            ChatUtils.error("smole-bot: set bot-token first.");
+            tell(true, "smole-bot: set bot-token first.");
             toggle();
             return;
         }
@@ -168,7 +186,7 @@ public class SmoleBot extends Module {
                 if (generation.get() != myGeneration || !isActive()) return;
 
                 if (id == null) {
-                    ChatUtils.error("smole-bot: Discord rejected the token.");
+                    tell(true, "smole-bot: Discord rejected the token.");
                     toggle();
                     return;
                 }
@@ -207,6 +225,31 @@ public class SmoleBot extends Module {
         if (screenshotSource != null) screenshotSource.tick(System.currentTimeMillis());
         // Remembered while we still have it, so /reconnect works from the main menu.
         if (mc.getCurrentServerEntry() != null) lastServer = mc.getCurrentServerEntry();
+    }
+
+    // ------------------------------------------------------------------- reporting
+
+    /**
+     * Chat when there is a chat to write to, the log otherwise.
+     *
+     * <p>Meteor's {@code ChatUtils.sendMsg} returns early while {@code mc.world} is null,
+     * so every line it is handed at the title screen is dropped on the floor. With
+     * {@code runInMainMenu} set (see the constructor) this module spends real time in
+     * exactly that state — and the title screen is precisely where a rejected token, a
+     * failed command registration and a fatal gateway error are most likely to be
+     * reported. Without the fallback those lines would exist nowhere at all.
+     *
+     * <p>Client thread only, like every caller.
+     */
+    private void tell(boolean error, String format, Object... args) {
+        if (mc.world != null) {
+            if (error) ChatUtils.error(format, args);
+            else ChatUtils.info(format, args);
+            return;
+        }
+        String line = args.length == 0 ? format : String.format(Locale.ROOT, format, args);
+        if (error) SmoleAddon.LOG.warn(line);
+        else SmoleAddon.LOG.info(line);
     }
 
     // ------------------------------------------------------- what SuperMiner needs
@@ -260,7 +303,7 @@ public class SmoleBot extends Module {
         public void onFatal(String reason) {
             mc.execute(() -> {
                 if (stale()) return;
-                ChatUtils.error("smole-bot: %s", reason);
+                tell(true, "smole-bot: %s", reason);
                 if (isActive()) toggle();
             });
         }
@@ -283,7 +326,7 @@ public class SmoleBot extends Module {
             // Global registration propagates for up to an hour; say so rather than
             // leaving someone to wonder why nothing appeared.
             boolean ok = currentRest.registerGlobalCommands(appId, catalog);
-            mc.execute(() -> ChatUtils.info(ok
+            mc.execute(() -> tell(!ok, ok
                 ? "smole-bot: commands registered globally — they can take up to an hour to appear."
                 : "smole-bot: could not register commands."));
             return;
@@ -294,7 +337,7 @@ public class SmoleBot extends Module {
             if (currentRest.registerGuildCommands(appId, guildId, catalog)) registered++;
         }
         int total = registered;
-        mc.execute(() -> ChatUtils.info("smole-bot: connected, commands registered in %d server(s).", total));
+        mc.execute(() -> tell(false, "smole-bot: connected, commands registered in %d server(s).", total));
     }
 
     // -------------------------------------------------------------- interactions

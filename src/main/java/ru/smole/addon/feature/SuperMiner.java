@@ -1391,6 +1391,13 @@ public class SuperMiner extends Module {
         // which keeps ticking it for as long as the bot stays enabled — including
         // through this module's own deactivation — so a capture queued just before
         // a kick still resolves normally instead of needing to be forced to text.
+        //
+        // That holds through a disconnect only because SmoleBot sets runInMainMenu in
+        // its constructor. Meteor's Modules.onGameLeft deactivates every active module
+        // that has not set that flag, so without it a kick would stop both modules in
+        // the same pass and SmoleBot would tear the source down a moment after this
+        // method queued the SESSION_END capture into it. If that flag ever goes, this
+        // guarantee goes with it and the cancel() belongs back here.
         if (notifySettings.sessionEnabled()) {
             long notifyDeactivateNow = nowMs();
             notify(NotifyEvent.of(NotifyKind.SESSION_END, "SuperMiner stopped",
