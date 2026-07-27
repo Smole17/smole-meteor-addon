@@ -2,6 +2,7 @@ package ru.smole.addon.feature;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
@@ -110,6 +111,25 @@ public class SmoleBot extends Module {
     private volatile String applicationId;
     private volatile boolean commandsRegistered;
 
+    /**
+     * Snapshot of {@link #allowedUsers}, rebuilt on the client thread and read by
+     * {@link #handleInteraction} on the socket callback thread.
+     *
+     * <p>The live setting must not be read off the client thread. {@code Setting.value}
+     * is not volatile, and {@code StringListSetting.load()} mutates the live list in
+     * place — {@code get().clear()} followed by {@code get().add(...)} — so a config
+     * reload concurrent with an interaction can throw ConcurrentModificationException
+     * straight into {@code onText}'s catch. That is a command that silently never
+     * happened, in the one place where silence is least acceptable.
+     *
+     * <p>Null means no snapshot has been taken yet, which {@link #handleInteraction}
+     * reads as "deny". This is the security boundary; it fails closed.
+     */
+    private volatile CommandAuthorizer authorizer;
+
+    /** What {@link #authorizer} was built from, so the tick only rebuilds on a real edit. */
+    private List<String> authorizerSource = List.of();
+
     private ScheduledFuture<?> pendingResume;
     private volatile ServerInfo lastServer;
 
@@ -162,6 +182,9 @@ public class SmoleBot extends Module {
         applicationId = null;
         commandsRegistered = false;
         lastServer = null;
+        // Before anything can serve an interaction: the socket only ever reads the
+        // snapshot, so it has to exist before the gateway does.
+        refreshAuthorizer();
 
         screenshotSource = new GameScreenshotSource(mc, SHOT_DEADLINE_MS);
         rest = new DiscordRest(token.get());
@@ -218,6 +241,9 @@ public class SmoleBot extends Module {
         rest = null;
         applicationId = null;
         commandsRegistered = false;
+        // Fails closed: an interaction still in flight finds no snapshot and is denied.
+        authorizer = null;
+        authorizerSource = List.of();
     }
 
     @EventHandler
@@ -225,6 +251,23 @@ public class SmoleBot extends Module {
         if (screenshotSource != null) screenshotSource.tick(System.currentTimeMillis());
         // Remembered while we still have it, so /reconnect works from the main menu.
         if (mc.getCurrentServerEntry() != null) lastServer = mc.getCurrentServerEntry();
+        refreshAuthorizer();
+    }
+
+    /**
+     * Client thread only. Re-snapshots the allowlist, but only when it actually changed —
+     * the common case is a reference comparison and a list equals over a handful of
+     * short strings, not twenty set rebuilds a second.
+     *
+     * <p>This is the only place {@link #allowedUsers} is read. See {@link #authorizer}
+     * for why nothing else may read it.
+     */
+    private void refreshAuthorizer() {
+        List<String> live = allowedUsers.get();
+        if (live == null) live = List.of();
+        if (authorizer != null && authorizerSource.equals(live)) return;
+        authorizerSource = new ArrayList<>(live);
+        authorizer = new CommandAuthorizer(authorizerSource);
     }
 
     // ------------------------------------------------------------------- reporting
@@ -346,19 +389,29 @@ public class SmoleBot extends Module {
         BotCommand cmd = InteractionParser.parse(json);
         if (cmd == null) return;
 
-        // Captured once: onDeactivate can null the field between here and the worker task.
+        // Captured once, here, and passed down to every task below. onDeactivate nulls
+        // both of these fields; a task that re-read them mid-flight would find them gone
+        // and leave the interaction on "thinking" until Discord expires it fifteen
+        // minutes later. The design promises the opposite: the reply is still sent.
         DiscordRest currentRest = rest;
+        String appId = applicationId;
         if (currentRest == null) return;
 
-        boolean allowed = new CommandAuthorizer(allowedUsers.get()).isAllowed(cmd.userId());
+        // The client-thread snapshot, never the live setting — see the field. A null
+        // snapshot denies: this is the security boundary and it fails closed.
+        CommandAuthorizer snapshot = authorizer;
+        boolean allowed = snapshot != null && snapshot.isAllowed(cmd.userId());
 
-        // One worker task, not two: the acknowledgement must reach Discord before the
-        // edit does, and an executor with more than one thread gives no such ordering.
+        // Two worker tasks, not one — but the ordering the acknowledgement needs is not
+        // the executor's to provide. acknowledge() blocks until Discord has answered, so
+        // it has already completed before either task that edits the reply is even
+        // created. That ordering is load-bearing: Discord rejects an edit to an
+        // interaction it has not seen deferred.
         MeteorExecutor.execute(() -> {
             currentRest.acknowledge(cmd.interactionId(), cmd.token(), !allowed);
 
             if (!allowed) {
-                reply(cmd, CommandReply.ephemeral(
+                reply(currentRest, appId, cmd, CommandReply.ephemeral(
                     "You are not on this client's allowlist."));
                 alertUnauthorised(currentRest, cmd);
                 return;
@@ -369,20 +422,20 @@ public class SmoleBot extends Module {
                 CommandReply result = current == null
                     ? CommandReply.text("The bot was switched off mid-command.")
                     : current.execute(cmd);
-                MeteorExecutor.execute(() -> reply(cmd, result));
+                MeteorExecutor.execute(() -> reply(currentRest, appId, cmd, result));
             });
         });
     }
 
-    private void reply(BotCommand cmd, CommandReply result) {
-        String appId = applicationId;
-        DiscordRest current = rest;
-        if (appId == null || current == null) return;
+    /** Both the client and the application id arrive as parameters, captured before the
+     *  worker was submitted: see {@link #handleInteraction}. Do not re-read the fields. */
+    private void reply(DiscordRest currentRest, String appId, BotCommand cmd, CommandReply result) {
+        if (appId == null || currentRest == null) return;
 
         // Ephemerality was fixed by the acknowledgement; the edit only carries content.
         JsonObject body = new JsonObject();
         body.addProperty("content", result.content());
-        current.editOriginal(appId, cmd.token(), "application/json",
+        currentRest.editOriginal(appId, cmd.token(), "application/json",
             body.toString().getBytes(StandardCharsets.UTF_8));
     }
 
