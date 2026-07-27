@@ -10,6 +10,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import com.google.gson.JsonObject;
 
@@ -95,9 +96,9 @@ public class SmoleBot extends Module {
 
     // --- runtime, all null while the module is off ---
 
-    private DiscordRest rest;
+    private volatile DiscordRest rest;
     private BotTransport botTransport;
-    private DiscordGateway gateway;
+    private volatile DiscordGateway gateway;
     private GameScreenshotSource screenshotSource;
     private AlertNotifier commandNotifier;
     private CommandExecutor executor;
@@ -109,6 +110,17 @@ public class SmoleBot extends Module {
     private ScheduledFuture<?> pendingResume;
     private volatile ServerInfo lastServer;
 
+    /**
+     * Bumped by every activation and every deactivation. Asynchronous work captures the
+     * value it started under and does nothing if it no longer matches.
+     *
+     * <p>Without it, two things go wrong that {@code isActive()} alone cannot see: a
+     * token check still in flight hands a live socket to a module that is already off,
+     * and a fatal reported by a previous connection tears down the session the operator
+     * has since started.
+     */
+    private final AtomicInteger generation = new AtomicInteger();
+
     public SmoleBot() {
         super(SmoleAddon.CATEGORY, "smole-bot",
             "A Discord bot that reports what the client is doing and takes commands back.");
@@ -118,6 +130,8 @@ public class SmoleBot extends Module {
 
     @Override
     public void onActivate() {
+        int myGeneration = generation.incrementAndGet();
+
         if (token.get().isBlank()) {
             ChatUtils.error("smole-bot: set bot-token first.");
             toggle();
@@ -143,21 +157,28 @@ public class SmoleBot extends Module {
         // turns a bad token into one readable line rather than a silent dead bot.
         MeteorExecutor.execute(() -> {
             String id = rest.applicationId();
-            if (id == null) {
-                mc.execute(() -> {
+            mc.execute(() -> {
+                // Back on the client thread, where onActivate and onDeactivate also run,
+                // so this cannot interleave with a toggle. A check on the worker thread
+                // could not promise that: it would always leave a window after itself.
+                if (generation.get() != myGeneration || !isActive()) return;
+
+                if (id == null) {
                     ChatUtils.error("smole-bot: Discord rejected the token.");
-                    if (isActive()) toggle();
-                });
-                return;
-            }
-            applicationId = id;
-            gateway = new DiscordGateway(token.get(), new GatewayListener());
-            gateway.start();
+                    toggle();
+                    return;
+                }
+                applicationId = id;
+                gateway = new DiscordGateway(token.get(), new GatewayListener(myGeneration));
+                gateway.start();
+            });
         });
     }
 
     @Override
     public void onDeactivate() {
+        generation.incrementAndGet();
+
         if (gateway != null) gateway.stop();
         if (timers != null) timers.shutdownNow();
         gateway = null;
@@ -204,8 +225,15 @@ public class SmoleBot extends Module {
 
     private final class GatewayListener implements DiscordGateway.Listener {
 
+        private final int generationAtStart;
+
+        private GatewayListener(int generationAtStart) {
+            this.generationAtStart = generationAtStart;
+        }
+
         @Override
         public void onReady(List<String> guildIds) {
+            if (stale()) return;
             if (commandsRegistered) return;
             commandsRegistered = true;
             MeteorExecutor.execute(() -> registerCommands(guildIds));
@@ -213,15 +241,25 @@ public class SmoleBot extends Module {
 
         @Override
         public void onInteraction(String json) {
+            if (stale()) return;
             handleInteraction(json);
         }
 
         @Override
         public void onFatal(String reason) {
             mc.execute(() -> {
+                if (stale()) return;
                 ChatUtils.error("smole-bot: %s", reason);
                 if (isActive()) toggle();
             });
+        }
+
+        /**
+         * A callback from a connection that belongs to a previous activation must not
+         * touch the current one.
+         */
+        private boolean stale() {
+            return generation.get() != generationAtStart;
         }
     }
 
@@ -254,12 +292,16 @@ public class SmoleBot extends Module {
         BotCommand cmd = InteractionParser.parse(json);
         if (cmd == null) return;
 
+        // Captured once: onDeactivate can null the field between here and the worker task.
+        DiscordRest currentRest = rest;
+        if (currentRest == null) return;
+
         boolean allowed = new CommandAuthorizer(allowedUsers.get()).isAllowed(cmd.userId());
 
         // One worker task, not two: the acknowledgement must reach Discord before the
         // edit does, and an executor with more than one thread gives no such ordering.
         MeteorExecutor.execute(() -> {
-            rest.acknowledge(cmd.interactionId(), cmd.token(), !allowed);
+            currentRest.acknowledge(cmd.interactionId(), cmd.token(), !allowed);
 
             if (!allowed) {
                 reply(cmd, CommandReply.ephemeral(
