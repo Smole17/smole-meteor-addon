@@ -62,8 +62,6 @@ public final class CommandExecutor {
 
     private static final int MIN_PAUSE_MINUTES = 1;
     private static final int MAX_PAUSE_MINUTES = 240;
-    /** Leaves room for the "and N more" tail under Discord's 2000-character body limit. */
-    private static final int LIST_BUDGET = 1800;
 
     private final MinecraftClient mc;
     private final Host host;
@@ -202,7 +200,7 @@ public final class CommandExecutor {
                 : "No module name contains \"" + filter + "\".");
         }
         lines.sort(String::compareTo);
-        return CommandReply.text("```\n" + capped(lines) + "\n```");
+        return CommandReply.text("```\n" + MessageBudget.fit(lines) + "\n```");
     }
 
     private CommandReply toggle(String name) {
@@ -222,21 +220,5 @@ public final class CommandExecutor {
 
         module.toggle();
         return CommandReply.text(module.name + " is now " + (module.isActive() ? "on" : "off") + ".");
-    }
-
-    private static String capped(List<String> lines) {
-        StringBuilder sb = new StringBuilder();
-        int shown = 0;
-        for (String line : lines) {
-            if (sb.length() + line.length() + 1 > LIST_BUDGET) break;
-            if (sb.length() > 0) sb.append('\n');
-            sb.append(line);
-            shown++;
-        }
-        // Never truncate silently: a list that quietly stops looks complete.
-        if (shown < lines.size()) {
-            sb.append("\n… and ").append(lines.size() - shown).append(" more");
-        }
-        return sb.toString();
     }
 }
