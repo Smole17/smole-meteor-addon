@@ -2,8 +2,11 @@ package ru.smole.addon.feature.superminer.notify;
 
 import java.util.List;
 
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import org.junit.jupiter.api.Test;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -165,5 +168,36 @@ class DiscordEmbedTest {
             NotifyEvent.of(NotifyKind.STATUS, "t", "d"), List.of(), null, List.of(), null);
 
         assertTrue(json.contains("\"username\":\"SuperMiner\""));
+    }
+
+    @Test
+    void the_body_is_well_formed_json_in_every_blank_or_present_combination() {
+        // The optional username and content fields carry their own trailing commas, so a
+        // mistake in either one produces a doubled or missing separator — which Discord
+        // answers by silently dropping the message rather than by an error. Parsing is the
+        // only assertion that catches that; a `contains` check reads straight past it.
+        // Attachments are included too since they add their own optional, comma-joined
+        // segments (the embedded image and the top-level attachments array) after the
+        // part this task changed.
+        List<List<String>> attachmentsCases = List.of(List.of(), List.of("game.jpg"));
+        for (String botName : new String[] {"", "SuperMiner"}) {
+            for (String mention : new String[] {"", "<@1>"}) {
+                for (List<String> attachments : attachmentsCases) {
+                    String json = DiscordEmbed.discord(botName, mention,
+                        NotifyEvent.of(NotifyKind.STATUS, "t", "d"), List.of(), "footer",
+                        attachments, "2026-07-27T00:00:00Z");
+
+                    JsonObject parsed = assertDoesNotThrow(
+                        () -> JsonParser.parseString(json).getAsJsonObject(),
+                        "malformed JSON for botName=\"" + botName + "\" mention=\"" + mention
+                            + "\" attachments=" + attachments);
+
+                    assertEquals(!botName.isEmpty(), parsed.has("username"));
+                    assertEquals(!mention.isEmpty(), parsed.has("content"));
+                    assertTrue(parsed.has("embeds"));
+                    assertEquals(!attachments.isEmpty(), parsed.has("attachments"));
+                }
+            }
+        }
     }
 }
