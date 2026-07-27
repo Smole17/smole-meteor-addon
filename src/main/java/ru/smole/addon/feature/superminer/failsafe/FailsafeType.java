@@ -39,7 +39,7 @@ public enum FailsafeType {
         return priority;
     }
 
-    /** Human-readable, for the chat alert and the webhook. */
+    /** Human-readable, for the chat alert and the Discord notification. */
     public String label() {
         return label;
     }

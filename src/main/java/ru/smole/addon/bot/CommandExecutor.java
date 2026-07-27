@@ -27,12 +27,29 @@ import ru.smole.addon.feature.SuperMiner;
  */
 public final class CommandExecutor {
 
+    /**
+     * What became of an attempt to publish something to the operator's channel.
+     *
+     * <p>A boolean was not enough: a post can fail because there is no world to look at,
+     * or because no {@code channel-id} has been configured — the likeliest first-run
+     * misconfiguration of the two — and reporting the second as the first sends the
+     * operator looking in entirely the wrong place.
+     */
+    public enum PostResult {
+        /** It went to the channel. */
+        POSTED,
+        /** No world, or no player in it. */
+        NOT_IN_GAME,
+        /** No {@code channel-id} is set, so there is nowhere for it to go. */
+        NO_CHANNEL
+    }
+
     /** What the executor needs from the module that owns it. */
     public interface Host {
-        /** Publish the full status embed with a screenshot. False when not in game. */
-        boolean postStatus();
-        /** Publish a bare screenshot. False when not in game. */
-        boolean postSnapshot(boolean inventory);
+        /** Publish the full status embed with a screenshot. */
+        PostResult postStatus();
+        /** Publish a bare screenshot. */
+        PostResult postSnapshot(boolean inventory);
         /** Re-enable SuperMiner after N minutes, replacing any pending resume. */
         void schedulePause(int minutes);
         /** Drop a pending resume. */
@@ -81,10 +98,18 @@ public final class CommandExecutor {
     private CommandReply status() {
         SuperMiner miner = Modules.get().get(SuperMiner.class);
         String state = miner != null && miner.isActive() ? "running" : "stopped";
-        if (!host.postStatus()) {
-            return CommandReply.text("SuperMiner is " + state + ", but there is no world to look at.");
+        PostResult posted = host.postStatus();
+        if (posted != PostResult.POSTED) {
+            return CommandReply.text("SuperMiner is " + state + ", but " + whyNot(posted) + ".");
         }
         return CommandReply.text("SuperMiner is " + state + ". Status posted to the channel.");
+    }
+
+    /** Reads as the tail of a sentence, and names the actual problem. */
+    private static String whyNot(PostResult result) {
+        return result == PostResult.NO_CHANNEL
+            ? "channel-id is not set on the smole-bot module, so there is nowhere to post it"
+            : "there is no world to look at";
     }
 
     private CommandReply miner(String state) {
@@ -154,7 +179,10 @@ public final class CommandExecutor {
     }
 
     private CommandReply shot(boolean inventory) {
-        if (!host.postSnapshot(inventory)) return CommandReply.text("Not in game — nothing to capture.");
+        PostResult posted = host.postSnapshot(inventory);
+        if (posted != PostResult.POSTED) {
+            return CommandReply.text("Nothing was posted: " + whyNot(posted) + ".");
+        }
         return CommandReply.text(inventory
             ? "Screenshot and inventory posted to the channel."
             : "Screenshot posted to the channel.");

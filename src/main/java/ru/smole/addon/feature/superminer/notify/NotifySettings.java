@@ -79,10 +79,12 @@ public final class NotifySettings {
 
     // --- screenshots ---
 
+    // Quality is deliberately absent: SmoleBot owns the screenshot source, so it owns
+    // the one screenshot-quality setting. A second copy here read by nobody was a
+    // control that silently did nothing.
     private final Setting<Boolean> screenshotStatus;
     private final Setting<Boolean> screenshotAlerts;
     private final Setting<Boolean> screenshotInventory;
-    private final Setting<Quality> quality;
 
     public NotifySettings(SettingGroup sg) {
         mention = sg.add(new StringSetting.Builder()
@@ -200,13 +202,6 @@ public final class NotifySettings {
             .defaultValue(false)
             .visible(() -> screenshotStatus.get() || screenshotAlerts.get())
             .build());
-
-        quality = sg.add(new EnumSetting.Builder<Quality>()
-            .name("screenshot-quality")
-            .description("Low 854px, Medium 1280px, High 1920px. Medium keeps a frame in the low hundreds of kilobytes.")
-            .defaultValue(Quality.Medium)
-            .visible(() -> screenshotStatus.get() || screenshotAlerts.get())
-            .build());
     }
 
     /** Resolve the settings into the dispatcher's view of them.
@@ -279,9 +274,5 @@ public final class NotifySettings {
 
     public int chatContextLines() {
         return chatContextLines.get();
-    }
-
-    public AlertNotifier.ImageQuality imageQuality() {
-        return quality.get().toImageQuality();
     }
 }

@@ -19,7 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class AlertNotifierTest {
 
-    private static final String URL = "https://discord.com/api/webhooks/1/abc";
+    private static final String URL = "https://discord.com/api/v10/channels/1/messages";
     private static final AlertNotifier.ImageQuality Q =
         new AlertNotifier.ImageQuality(64, 0.8f, 7_500_000);
 

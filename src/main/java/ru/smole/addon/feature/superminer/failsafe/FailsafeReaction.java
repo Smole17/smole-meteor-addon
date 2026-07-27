@@ -12,7 +12,7 @@ public enum FailsafeReaction {
      *  the client — but an AFK grind ends here. */
     Disable,
 
-    /** Report only: chat line, sound, webhook. Mining continues. For tuning the
+    /** Report only: chat line, sound, Discord notification. Mining continues. For tuning the
      *  thresholds against a live server before trusting the reaction. */
     AlertOnly
 }

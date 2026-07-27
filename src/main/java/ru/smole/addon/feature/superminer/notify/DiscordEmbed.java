@@ -4,7 +4,7 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Builds the Discord webhook JSON body. Kept separate from the sending so the part
+ * Builds the Discord message JSON body. Kept separate from the sending so the part
  * that can be wrong — field assembly and string escaping — is unit-testable without
  * a network.
  *
@@ -27,7 +27,10 @@ public final class DiscordEmbed {
     private static final int CHAT_FIELD_LIMIT = 1000;
 
     /**
-     * @param botName         the name the message is posted under
+     * @param botName         the name the message is posted under; null or blank omits
+     *                        the {@code username} field entirely, which is what every
+     *                        caller wants — only a webhook could override the display
+     *                        name, and a bot posts as itself
      * @param mention         pinged before the embed; null or blank for no ping
      * @param event           what happened
      * @param chatContext     recent chat lines, oldest first; empty for none

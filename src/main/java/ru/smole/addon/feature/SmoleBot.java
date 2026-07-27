@@ -513,8 +513,8 @@ public class SmoleBot extends Module {
     private final class HostImpl implements CommandExecutor.Host {
 
         @Override
-        public boolean postStatus() {
-            if (mc.player == null) return false;
+        public CommandExecutor.PostResult postStatus() {
+            if (mc.player == null) return CommandExecutor.PostResult.NOT_IN_GAME;
             SuperMiner miner = Modules.get().get(SuperMiner.class);
             NotifyEvent event = NotifyEvent.of(NotifyKind.STATUS, "Status on request",
                     String.format(Locale.ROOT, "%.1f HP · %.0f food",
@@ -525,8 +525,8 @@ public class SmoleBot extends Module {
         }
 
         @Override
-        public boolean postSnapshot(boolean inventory) {
-            if (mc.player == null) return false;
+        public CommandExecutor.PostResult postSnapshot(boolean inventory) {
+            if (mc.player == null) return CommandExecutor.PostResult.NOT_IN_GAME;
             return postNow(NotifyEvent.of(NotifyKind.STATUS, "Screenshot", ""), inventory);
         }
 
@@ -571,13 +571,23 @@ public class SmoleBot extends Module {
         }
     }
 
-    private boolean postNow(NotifyEvent event, boolean inventory) {
+    /** Client thread only — every caller is a {@link HostImpl} method. */
+    private CommandExecutor.PostResult postNow(NotifyEvent event, boolean inventory) {
+        // Checked before the endpoint is built, because channelEndpoint() folds an unset
+        // channel-id and a torn-down rest client into the same blank string, and those
+        // two want very different messages back.
+        if (channelId.get().isBlank()) return CommandExecutor.PostResult.NO_CHANNEL;
+
         AlertNotifier notifier = commandNotifier;
         String url = channelEndpoint();
-        if (notifier == null || url.isBlank()) return false;
+        // Unreachable from a command in practice: onDeactivate nulls `executor` and
+        // `commandNotifier` in one pass on the client thread, and CommandExecutor only
+        // ever runs while `executor` is non-null on that same thread. Guarded anyway.
+        if (notifier == null || url.isBlank()) return CommandExecutor.PostResult.NOT_IN_GAME;
+
         notifier.postNow(event, commandConfig(url, inventory), imageQuality(),
             System.currentTimeMillis());
-        return true;
+        return CommandExecutor.PostResult.POSTED;
     }
 
     /**

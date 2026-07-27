@@ -64,7 +64,6 @@ public final class AlertNotifier {
     /** Downscale target, JPEG quality, and the byte cap an attachment must fit under. */
     public record ImageQuality(int targetWidth, float quality, int maxBytes) {}
 
-    private static final String BOT_NAME = "SuperMiner";
     private static final int QUEUE_LIMIT = 4;
 
     private final AlertDispatcher dispatcher;
@@ -227,7 +226,10 @@ public final class AlertNotifier {
 
         // Worker thread: every ambient value below was already resolved on the game
         // thread in publish(). Do not reach back into `context` from here.
-        String json = DiscordEmbed.discord(BOT_NAME, pending.decision().mention(),
+        // Blank bot name, so no "username" field is emitted at all. Only a webhook could
+        // override the display name; a bot posting to /channels/{id}/messages posts as
+        // itself, so the field said nothing and Discord may one day reject it.
+        String json = DiscordEmbed.discord("", pending.decision().mention(),
             pending.event(), pending.chat(), pending.footer(), names,
             pending.isoTimestamp());
 

@@ -12,7 +12,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /** Every judgement the dispatcher makes lives here, so every judgement is tested here. */
 class AlertDispatcherTest {
 
-    private static final String URL = "https://discord.com/api/webhooks/1/abc";
+    private static final String URL = "https://discord.com/api/v10/channels/1/messages";
 
     private static AlertDispatcher.Config cfg(Set<NotifyKind> enabled) {
         return new AlertDispatcher.Config(

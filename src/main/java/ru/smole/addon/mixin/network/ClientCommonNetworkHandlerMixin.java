@@ -22,7 +22,7 @@ import ru.smole.addon.event.network.DisconnectEvent;
  * {@code channelInactive} fires on netty; {@code handleDisconnection()} — which
  * actually invokes {@code onDisconnected} — is called from {@code ClientConnection.tick()},
  * which is driven by {@code MinecraftClient.tick()}. A subscriber must not block here:
- * any network call (e.g. a webhook request) has to be dispatched to a worker thread
+ * any network call (e.g. a Discord REST request) has to be dispatched to a worker thread
  * instead of run synchronously, or it will freeze the client.
  */
 @Mixin(ClientCommonNetworkHandler.class)
