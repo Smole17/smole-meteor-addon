@@ -38,6 +38,18 @@ public final class DiscordGateway {
     private final Listener listener;
     private final Backoff backoff = new Backoff(2_000L, 120_000L);
 
+    /**
+     * Every call into {@link GatewayProtocol}, and every action it returns, runs under
+     * this lock.
+     *
+     * <p>The protocol documents itself as not thread-safe and names this class as what
+     * confines it. That claim was false: socket callbacks arrive on the JDK HTTP
+     * client's executor while the heartbeat runs on our own scheduler — two unrelated
+     * pools with no happens-before edge between them. The JDK serialises a listener's
+     * callbacks against each other and says nothing about anyone else's thread.
+     */
+    private final Object protocolLock = new Object();
+
     private final ScheduledExecutorService scheduler =
         Executors.newSingleThreadScheduledExecutor(runnable -> {
             Thread thread = new Thread(runnable, "smole-bot-gateway");
@@ -89,6 +101,15 @@ public final class DiscordGateway {
                     if (error != null) {
                         SmoleAddon.LOG.debug("Discord gateway: connect to {} failed", url, error);
                         scheduleReconnect(DEFAULT_URL);
+                    } else if (!running.get()) {
+                        // stop() ran while this connection was still being established.
+                        // Storing it now would leak it: this object is single-use, so no
+                        // later stop() will come along to close it.
+                        try {
+                            ws.abort();
+                        } catch (Exception ignored) {
+                            // Already gone.
+                        }
                     } else {
                         socket = ws;
                     }
@@ -101,7 +122,10 @@ public final class DiscordGateway {
 
     private void scheduleReconnect(String url) {
         if (!running.get()) return;
-        long delay = backoff.nextDelayMs();
+        long delay;
+        synchronized (protocolLock) {
+            delay = backoff.nextDelayMs();
+        }
         SmoleAddon.LOG.debug("Discord gateway: reconnecting to {} in {} ms", url, delay);
         try {
             scheduler.schedule(() -> connect(url), delay, TimeUnit.MILLISECONDS);
@@ -130,6 +154,18 @@ public final class DiscordGateway {
             } else if (action instanceof GatewayProtocol.Action.FatalStop fatal) {
                 running.set(false);
                 cancelHeartbeat();
+                // The scheduler is deliberately left alive: this branch runs on a socket
+                // callback, and the listener's onFatal is what calls stop() to finish the
+                // teardown. Shutting it down from here would race that path for no gain.
+                WebSocket dead = socket;
+                socket = null;
+                if (dead != null) {
+                    try {
+                        dead.abort();
+                    } catch (Exception ignored) {
+                        // Already gone.
+                    }
+                }
                 listener.onFatal(fatal.reason());
             }
         }
@@ -156,9 +192,25 @@ public final class DiscordGateway {
         long first = Math.max(1L, intervalMs / 2L);
         try {
             heartbeat = scheduler.scheduleAtFixedRate(
-                () -> apply(protocol.onHeartbeatDue()), first, intervalMs, TimeUnit.MILLISECONDS);
+                this::beat, first, intervalMs, TimeUnit.MILLISECONDS);
         } catch (Exception ignored) {
             // Shut down mid-flight; stop() has already taken over.
+        }
+    }
+
+    /**
+     * One heartbeat tick. Wrapped because {@code scheduleAtFixedRate} cancels the entire
+     * schedule when a task throws, and nothing observes the returned future — so an
+     * unguarded exception here would leave the connection unmonitored for the rest of
+     * the session, silently, which is the one outcome the heartbeat exists to prevent.
+     */
+    private void beat() {
+        try {
+            synchronized (protocolLock) {
+                apply(protocol.onHeartbeatDue());
+            }
+        } catch (Throwable t) {
+            SmoleAddon.LOG.debug("Discord gateway: heartbeat tick failed", t);
         }
     }
 
@@ -186,7 +238,9 @@ public final class DiscordGateway {
             String message = frames.accept(data, last);
             if (message != null) {
                 try {
-                    apply(protocol.onMessage(message));
+                    synchronized (protocolLock) {
+                        apply(protocol.onMessage(message));
+                    }
                 } catch (Throwable t) {
                     SmoleAddon.LOG.debug("Discord gateway: handling a message failed", t);
                 }
@@ -198,7 +252,9 @@ public final class DiscordGateway {
         public CompletionStage<?> onClose(WebSocket ws, int statusCode, String reason) {
             SmoleAddon.LOG.debug("Discord gateway: closed {} {}", statusCode, reason);
             try {
-                apply(protocol.onClose(statusCode, reason));
+                synchronized (protocolLock) {
+                    apply(protocol.onClose(statusCode, reason));
+                }
             } catch (Throwable t) {
                 SmoleAddon.LOG.debug("Discord gateway: handling a close failed", t);
             }
