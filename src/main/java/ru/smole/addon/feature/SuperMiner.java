@@ -1900,12 +1900,17 @@ public class SuperMiner extends Module {
         String depthStr = (capOn && cycleTopY != Integer.MIN_VALUE && mc.player != null)
             ? (cycleTopY - mc.player.getBlockPos().getY()) + "/" + maxDescentDepth.get()
             : "off";
+        // Layer-ascent readout: successful climbs this window, plus what the fork is
+        // doing right now — "on" while a hop is committed, "cd" while cooling down
+        // after one, "-" when it is free to fire.
+        String ascState = ascentTarget != null ? "on"
+            : (nowMs() < ascentCooldownUntil ? "cd" : "-");
         ChatUtils.info("[SM diag %.1fs] %.1f BPS (down %d / flat %d) | eases/blk %.1f snap %d/%d | "
-                + "stall %d | state M%d W%d I%d flips %d | fwd %d%% front %d%% reseed %d depth %s | cand~%.1f | stuck %d/%d",
+                + "stall %d | state M%d W%d I%d flips %d | fwd %d%% front %d%% reseed %d depth %s asc %d/%s | cand~%.1f | stuck %d/%d",
             elapsed / 1000.0, bps, diagWinBrokeDown, diagWinBrokeFlat, easesPerBlock,
             diagWinSnaps, diagWinTransitions,
             diagWinStallTicks, diagWinMiningTicks, diagWinWalkingTicks, diagWinIdleTicks,
-            diagWinStateFlips, fwdPct, frontPct, diagWinReseeds, depthStr,
+            diagWinStateFlips, fwdPct, frontPct, diagWinReseeds, depthStr, diagWinAscents, ascState,
             avgCand, diagWinStuckExcluded, stuckBlocks.size());
 
         diagWinStartMs = now;
@@ -1913,7 +1918,7 @@ public class SuperMiner extends Module {
         diagWinMiningTicks = diagWinWalkingTicks = diagWinIdleTicks = 0;
         diagWinStateFlips = diagWinStallTicks = diagWinTransitions = diagWinSnaps = 0;
         diagWinCandSum = diagWinWalkPastReachable = diagWinFwdTicks = 0;
-        diagWinStuckExcluded = diagWinFrontDrillTicks = diagWinReseeds = 0;
+        diagWinStuckExcluded = diagWinFrontDrillTicks = diagWinReseeds = diagWinAscents = 0;
     }
 
     /**
