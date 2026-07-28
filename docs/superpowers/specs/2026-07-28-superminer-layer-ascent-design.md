@@ -1,0 +1,296 @@
+# SuperMiner — Layer Ascent (hop up instead of always digging down)
+
+**Date:** 2026-07-28
+**Status:** Design approved, pending implementation plan
+**Scope:** free-Sweep only (`mineMode == Sweep && !useArea`), gated on `allow-jump`
+**Relates to:** `2026-07-09-superminer-descent-depth-cap-design.md` (shares the `cycleTopY` anchor
+and the same `Sweep && !useArea` perimeter)
+
+## 1. Problem
+
+SuperMiner's vertical movement is one-way: it descends, never climbs. `allow-jump` today only
+affects *walking* — A\* emits ASCEND moves (`AStarPathfinder:130`), `PathExecutor` presses jump at
+`dy > 0.5` (`PathExecutor:229`), and `moveToward` presses jump only when the body is already stuck
+against a block (`SuperMiner.java:3772`). Nothing ever *decides* to gain a layer.
+
+Two places actively push the other way:
+
+- `descendNow()` / `computeDescendNow()` (`SuperMiner.java:2059`, `:2076`) is the only vertical
+  decision in the module, and its only outcome is "dig the floor".
+- `scanWalkTarget()` docks clusters more than 2 above the feet by `(dy - 2) × 2.0`
+  (`SuperMiner.java:3641`), so an elevated mass is rarely chosen as a walk target.
+
+The result reads as non-human: the bot works its way down layer after layer and never steps back
+up onto a ledge the way a player does.
+
+## 2. Goal
+
+When jumping is enabled, the bot should **sometimes** take a layer *up* — hop onto an adjacent
+ledge and keep mining from there — instead of always taking the layer down.
+
+**Non-goals** (explicit, so scope stays tight):
+
+- Area mode (`useArea`) is byte-for-byte untouched. That boundary has already produced one
+  multi-hour regression; the ascent never runs there.
+- The other mine modes (Hold / Click / Adaptive) are untouched.
+- Regaining height when descent is blocked by `max-descent-depth` is **out of scope**. At the cap
+  the bot keeps strip-mining the top band exactly as it does today.
+- No ladder climbing, no multi-block vertical navigation, no new pathfinder move types.
+
+### 2.1 Relationship to the removed ladder ascent
+
+`docs/superpowers/specs/2026-07-08-superminer-ladder-ascent-design.md` was implemented and then
+**removed** on 2026-07-09. That tombstone must not be read as a ban on this feature. What was cut,
+and why, was specific:
+
+- **Ladder climbing** — reasoning about locating, approaching, mounting and dismounting a mine-wall
+  ladder. Judged non-human and, in practice, mechanically fragile.
+- **A starvation trigger** — a decaying "poor area" counter that in-game never armed, because a
+  thin far scatter kept `walkTargetViable = true`.
+- **A `CLIMBING` state** plus three policy classes and a dedicated `tickAscent` driver.
+
+None of that returns here. This design is a **single-block step onto an adjacent ledge**, decided
+at an existing decision point that already fires reliably. It adds no state, no ladder logic and no
+starvation counter.
+
+## 3. Key insight
+
+The module already has exactly one moment per layer where it asks "is this layer finished?" —
+`descendNow()`. Today a `true` there means one thing: dig down. That is the natural place to fork,
+and forking there gives three properties for free:
+
+1. **No BPS cost.** The fork is only reachable once the current layer is spent
+   (`upperReachable <= DESCEND_UPPER_THIN_MAX` and a solid floor below). A dense wall face is never
+   interrupted to go climbing, which is what [[superminer-design-priority]] demands.
+2. **No new trigger to tune.** The existing gate has already been debugged twice
+   (`2026-07-09-superminer-descend-gate-area-wedge-fix`); reusing it inherits that work.
+3. **"Sometimes" falls out naturally.** A dice roll at a binary fork *is* the requested behavior:
+   sometimes up, sometimes down, no fixed pattern for an observer to lock onto.
+
+The mechanics of the hop already exist too: `DirectRepositionPolicy.isTrivial` accepts a stand spot
+one block up (`|spotY - playerY| <= 1`), so a +1 reposition is already on the instant fast path.
+Only the *decision* and a small dedicated movement driver are missing (see §4.4 for why
+`moveToward` cannot be reused as-is).
+
+## 4. Design
+
+### 4.1 `AscentPolicy` — the decision (new, pure)
+
+New class `ru.smole.addon.feature.superminer.AscentPolicy`, in the same style as
+`DescentDepthPolicy` / `DigDownPolicy` / `MineVsWalkPolicy`: no Minecraft types, fully unit-testable.
+
+```java
+public static boolean shouldAscend(boolean layerDone,
+                                   boolean ledgeFound,
+                                   int upperMass, int minUpperMass,
+                                   int ledgeY, int cycleTopY,
+                                   boolean cooldownReady,
+                                   int rollPct, int chancePct)
+```
+
+All of the following must hold:
+
+| Condition | Meaning |
+| --- | --- |
+| `chancePct > 0` | feature enabled |
+| `layerDone` | the existing `computeDescendNow()` said the layer is spent |
+| `ledgeFound` | a standable +1 ledge was located (§4.2) |
+| `upperMass >= minUpperMass` | the layer above is worth standing on |
+| `ledgeY <= cycleTopY` | height ceiling (§4.3) |
+| `cooldownReady` | not inside a post-attempt cooldown (§4.5) |
+| `rollPct < chancePct` | the dice roll — this is the "sometimes" |
+
+`cycleTopY == Integer.MIN_VALUE` (unanchored) is treated as "no ceiling known" and **blocks** the
+ascent — fail closed, so a fresh activation never climbs before the anchor is established.
+
+`rollPct` is drawn by the **caller** (`ThreadLocalRandom.current().nextInt(100)` in
+`maybeArmAscent`, matching how the module already reaches for randomness at
+`SuperMiner.java:5252`) and passed in, so `AscentPolicy` stays deterministic and testable. It is
+drawn once per arming attempt, never per tick.
+
+### 4.2 `findAscentLedge()` — the geometry (stays in `SuperMiner`)
+
+World access is required, so this lives in `SuperMiner` next to `directCorridorClear`, mirroring how
+the descent gate keeps its world probes in the module and its arithmetic in `DescentDepthPolicy`.
+
+For each of the 8 horizontal neighbours `(nx, nz)` of the player, the candidate ledge feet position
+is `(nx, feetY + 1, nz)`. A candidate is accepted when:
+
+- `MovementHelper.isSafeToStandAt(world, ledge)` — 2 blocks of clearance plus solid ground below.
+  Because the ledge is at `feetY + 1`, "solid ground below" *is* the step-up block, so no separate
+  check is needed.
+- `ledge.getY() <= cycleTopY` (the ceiling, checked here too so rejected candidates never reach the
+  policy).
+
+`upperMass` for a candidate = the number of `blocksToMine` entries with `Y >= ledgeY` whose centre
+lies within `range` of the ledge's eye position (`ledgeY + 1.62`). `blocksToMine` is already bounded
+by the free-mode scan sphere, so this is a short linear pass over an already-hot list — the same
+cost class as `bandHasMass`.
+
+Among accepted candidates, pick the one with the **highest `upperMass`**, ties broken by the lower
+index (deterministic). Return that ledge and its mass; return `null` when none qualifies.
+
+Diagonal neighbours are included because the mine face is rarely axis-aligned, but no diagonal
+corner-cutting check is needed: the hop is driven by holding forward toward the ledge centre, and
+the deadline in §4.4 abandons anything that does not work out.
+
+### 4.3 Height ceiling
+
+`cycleTopY` (`SuperMiner.java:1052`) already tracks the highest feet-Y seen this cycle, raised every
+tick at `:1739` and re-anchored automatically by the mine's reset teleport. Reusing it as the ascent
+ceiling means:
+
+- The ascent only ever **recovers height lost to descending**; it can never climb above where the
+  cycle started.
+- `cycleTopY` itself cannot drift upward as a result of ascending, since an ascent by construction
+  stays at or below it — so `max-descent-depth` semantics are unchanged.
+
+### 4.4 `tickAscentHop()` — the movement
+
+Three new fields on `SuperMiner`, **no new `MinerState`**:
+
+```java
+private BlockPos ascentTarget = null;    // ledge feet position; non-null = ascent in progress
+private int      ascentDeadline = 0;     // remaining ticks before abandoning
+private long     ascentCooldownUntil = 0L;
+```
+
+`tickAscentHop()` is an early branch at the top of `tickWalking()` (taken whenever
+`ascentTarget != null`):
+
+1. **Done** — feet Y `>=` `ascentTarget.getY()` and horizontal distance to the ledge centre
+   `< 0.6`: clear `ascentTarget`, set the success cooldown, release the hop keys, and **fall through
+   to the normal `tickWalking` body** for this tick. It is deliberately *not* a direct
+   `setState(MINING)`: the existing `mineBeatsWalk` / `hasMineableCandidate` logic a few lines down
+   already picks MINING vs WALKING vs IDLE correctly, and short-circuiting it could enter MINING with
+   nothing to mine from the new elevation.
+2. **Abandon** — `--ascentDeadline <= 0`, or the ledge is no longer `isSafeToStandAt` (it got mined
+   or the world changed): clear `ascentTarget`, set the failure cooldown, release the hop keys and
+   fall through to normal walking this tick.
+3. **Drive** — `turnTowardWalk` at the ledge heading, then once
+   `WalkMath.facingHeading(...)` passes: `forwardKey` held, `jumpKey` held while
+   `mc.player.isOnGround()`, and `sneakKey` released for the duration. Left/right/back stay
+   released.
+
+**Why not reuse `moveToward`.** Its obstacle branch (`SuperMiner.java:3747`) releases `forwardKey`
+and strafes sideways as soon as `horizontalCollision` is true — which is exactly the moment the body
+touches the ledge. The bot would slide along the face instead of climbing it. Its jump is also
+conditioned on `!frontState.isAir()` at *feet* level, which is true for a ledge but the accompanying
+strafe defeats it. A ~20-line dedicated driver is simpler than making `moveToward` conditional, and
+keeps the walk path untouched.
+
+`ascentDeadline` starts at **40 ticks** (2 s) — generous for a one-block hop over ≤1.5 blocks of
+ground, tight enough that a wedge is abandoned quickly.
+
+### 4.5 Arming, and the interaction with `descendNow()`
+
+`maybeArmAscent()` is called from the Sweep branch of `tickMining()`, next to the existing
+straggler-abandonment check:
+
+```
+if not (Sweep && !useArea && allowJump && ascendChance > 0)   -> return
+if ascentTarget != null                                        -> return   // already climbing
+if nowMs() < ascentCooldownUntil                               -> return
+if !descendNow()                                               -> return   // not at the fork
+ledge, upperMass = findAscentLedge()
+if AscentPolicy.shouldAscend(...) -> arm:  ascentTarget = ledge
+                                           ascentDeadline = ASCENT_DEADLINE_TICKS
+                                           descendNowValid = false          // re-memo this tick
+                                           releaseCreepForward()
+                                           setState(WALKING); tickWalking()
+else                              -> ascentCooldownUntil = nowMs() + ASCENT_RETRY_MS
+```
+
+`computeDescendNow()` gains one guard, placed **after** the depth-cap check so the cap keeps
+absolute priority:
+
+```java
+if (ascentTarget != null) return false;   // committed to going up, stop eating the floor
+```
+
+The apparent circularity (`maybeArmAscent` reads `descendNow()`, which reads `ascentTarget`) is
+resolved by ordering: `ascentTarget` is still `null` when `descendNow()` is consulted, and the
+explicit `descendNowValid = false` immediately after arming discards the now-stale `true` memo so
+every later reader in the same tick sees `false`.
+
+A rejected roll sets a **short** cooldown (`ASCENT_RETRY_MS`), so `descendNow()` stays `true` and the
+bot descends as it does today — which is the intended half of "sometimes".
+
+### 4.6 Constants and the setting
+
+Following the existing convention (`DESCEND_UPPER_THIN_MAX` and friends are constants, not
+settings), only the probability is user-facing.
+
+| Name | Value | Rationale |
+| --- | --- | --- |
+| `ASCENT_MIN_UPPER_MASS` | 8 | enough blocks above the ledge that standing there pays for the hop |
+| `ASCENT_DEADLINE_TICKS` | 40 | 2 s budget for a one-block hop |
+| `ASCENT_COOLDOWN_MS` | 4000 | after a **successful** climb — stops back-to-back staircase hops |
+| `ASCENT_RETRY_MS` | 1500 | after a rejected roll / missing ledge — stops per-tick re-evaluation |
+
+One new setting in `sgPathfinder`, placed directly after `max-descent-depth`:
+
+```java
+ascend-chance   IntSetting, default 35, 0..100, slider 0..100
+  visible: mineMode == Sweep && !useArea && usePathfinder && autoWalk && allowJump
+  description: "Chance, in percent, that a finished layer is left by climbing ONE layer up onto an
+  adjacent ledge instead of digging down — when a standable ledge is next to you and there is
+  still mass above it. 0 disables (always dig down, current behaviour). Never climbs above the
+  height the current mine cycle started at. Sweep mode, no fixed area."
+```
+
+The visibility predicate mirrors `allow-jump`'s own (`usePathfinder && autoWalk`) so the knob never
+appears in a configuration where jumping is off.
+
+### 4.7 Diagnostics
+
+`diagTick` (`SuperMiner.java:1855`) gains one token after `depth %s`:
+
+```
+asc <n>/<state>
+```
+
+where `n` is the number of successful ascents in the window and `state` is `on` when a climb is
+currently armed, `cd` while cooling down, `-` otherwise. Zero cost when `diagnostics` is off, like
+every other counter there.
+
+## 5. Failure modes and how they are handled
+
+| Failure | Handling |
+| --- | --- |
+| Ledge mined away mid-hop | `isSafeToStandAt` re-checked every tick → abandon + cooldown |
+| Body wedges against the ledge and never rises | 40-tick deadline → abandon + cooldown |
+| Bot climbs a staircase layer after layer | `ASCENT_COOLDOWN_MS` between successes, plus the `cycleTopY` ceiling |
+| Reset teleports the player mid-hop | `ascentTarget` no longer `isSafeToStandAt` from the new position, or the deadline fires; either way it clears |
+| No ledge anywhere (open floor) | `findAscentLedge` returns `null` → short cooldown, descend as today |
+| Player disabled `allow-jump` mid-session | `maybeArmAscent` returns early; an in-flight hop still finishes via its deadline (bounded, ≤2 s) |
+
+## 6. Testing
+
+`src/test/java/ru/smole/addon/feature/superminer/AscentPolicyTest.java` (JUnit 5), covering the
+decision table:
+
+- `chancePct == 0` → never ascends, whatever else is true
+- `layerDone == false` → never ascends (the fork is unreachable)
+- no ledge → false
+- `upperMass < minUpperMass` → false
+- `ledgeY > cycleTopY` → false (ceiling)
+- `cycleTopY == Integer.MIN_VALUE` → false (fail closed, unanchored)
+- cooldown not ready → false
+- roll boundary at `chancePct = 35`: `rollPct = 34` → true, `rollPct = 35` → false
+- all conditions met → true
+
+Geometry (`findAscentLedge`) and the movement driver need a world and are verified in-game, matching
+how `directCorridorClear` and the creep driver are handled.
+
+## 7. Verification (in-game)
+
+Free-Sweep, `use-pathfinder` on, `allow-jump` on, `ascend-chance = 35`, `diagnostics` on.
+
+Expect: when a layer finishes, the bot sometimes steps up onto a neighbouring ledge and resumes
+mining from there, and sometimes digs down as before — no fixed alternation. `asc n/-` increments
+occasionally; `depth d/5` stays within the cap; BPS on dense faces is unchanged from the current
+build (the fork cannot fire while a wall is being eaten). No hopping in place, no sliding along a
+face, no staircase runs of back-to-back climbs.
+
+Set `ascend-chance = 0` to confirm behaviour is identical to the current build.
