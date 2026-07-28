@@ -2160,6 +2160,60 @@ public class SuperMiner extends Module {
         return best;
     }
 
+    /**
+     * Layer-ascent fork. At the moment {@link #descendNow()} says "this layer is
+     * spent, dig down", roll instead for a ONE-layer hop onto an adjacent ledge
+     * (see {@link AscentPolicy}). Reachable only at that fork, so a dense wall face
+     * is never interrupted to go climbing — the property that keeps BPS intact.
+     *
+     * <p>Free-Sweep only: {@code computeDescendNow} already returns false outside
+     * Sweep, so {@code descendNow()} below is the mode gate; {@code useArea} and
+     * {@code allowJump} are checked explicitly.
+     *
+     * @return true when a hop was armed and this tick was handed to
+     *         {@link #tickWalking()}; the caller must return immediately.
+     */
+    private boolean maybeArmAscent() {
+        if (ascentTarget != null) return false;                    // already climbing
+        if (ascendChance.get() <= 0) return false;                 // feature off
+        if (useArea.get() || !allowJump.get()) return false;
+        if (mc.player == null || mc.world == null) return false;
+
+        long now = nowMs();
+        if (now < ascentCooldownUntil) return false;
+        if (!descendNow()) return false;                           // not at the fork
+
+        BlockPos ledge = findAscentLedge();
+        boolean ascend = AscentPolicy.shouldAscend(
+            true,                                                  // descendNow() above
+            ledge != null,
+            ledge == null ? 0 : ascentUpperMass(ledge),
+            ASCENT_MIN_UPPER_MASS,
+            ledge == null ? 0 : ledge.getY(),
+            cycleTopY,
+            true,                                                  // cooldown checked above
+            ThreadLocalRandom.current().nextInt(100),
+            ascendChance.get());
+
+        if (!ascend) {
+            // Rejected: back off briefly so the fork is not re-rolled every tick,
+            // and let descendNow() stay true — the bot digs down, as before.
+            ascentCooldownUntil = now + ASCENT_RETRY_MS;
+            return false;
+        }
+
+        ascentTarget = ledge;
+        ascentDeadline = ASCENT_DEADLINE_TICKS;
+        // The memoized descendNow() == true above is now stale: we go UP, not down.
+        // Every later reader this tick must see the guard added to computeDescendNow.
+        descendNowValid = false;
+        releaseCreepForward();
+        targetBlock = null;
+        setState(MinerState.WALKING);
+        tickWalking();
+        return true;
+    }
+
     /** Wanted blocks at or above {@code ledge} that would be in reach from standing
      *  on it — the "is the layer above worth climbing to" input. Eye height on the
      *  ledge is {@code ledgeY + 1.62}, the same stand-spot eye probe
@@ -2268,6 +2322,12 @@ public class SuperMiner extends Module {
                 return false;
             }
         }
+
+        // A committed layer hop replaces this descent: stop eating the floor so the
+        // ledge we are about to stand on does not get mined out from under the plan.
+        // Placed AFTER the depth cap deliberately — the cap keeps absolute priority,
+        // and when it is suppressing descent this fork is never reached anyway.
+        if (ascentTarget != null) return false;
 
         // Thin upper layer? Only reachable at/above-feet blocks count (occluded /
         // behind-a-wall blocks are not "this layer"). Early-out past the threshold
@@ -2533,6 +2593,12 @@ public class SuperMiner extends Module {
                 tickWalking();
                 return;
             }
+
+            // Layer ascent fork: where the layer-done decision would dig down, it
+            // may instead hop one layer UP onto an adjacent ledge. Placed before the
+            // straggler check so a thinning layer resolves as "climb" or "descend"
+            // before it can resolve as "trek somewhere else".
+            if (maybeArmAscent()) return;
 
             // Speed-first straggler abandonment: tickMining otherwise only leaves
             // MINING on an EMPTY sweep, so a wall that thins to a few reachable
