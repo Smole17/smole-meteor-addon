@@ -85,4 +85,34 @@ class AscentPolicyTest {
         // nextInt(100) tops out at 99, so 100% must fire on every roll.
         assertTrue(AscentPolicy.shouldAscend(true, true, 12, 8, 97, 100, true, 99, 100));
     }
+
+    // --- countsAsUpperMass: the ascentUpperMass ranking predicate ---
+
+    @Test
+    void mass_counts_a_block_above_the_ledge_within_range() {
+        assertTrue(AscentPolicy.countsAsUpperMass(98, 97, 50.0, 100.0));
+    }
+
+    @Test
+    void mass_counts_a_block_exactly_at_the_ledge_feet_y() {
+        // posY >= ledgeY is the boundary: equal counts.
+        assertTrue(AscentPolicy.countsAsUpperMass(97, 97, 50.0, 100.0));
+    }
+
+    @Test
+    void mass_excludes_a_block_one_below_the_ledge_even_at_zero_distance() {
+        // Below feet level never counts, regardless of how close it is.
+        assertFalse(AscentPolicy.countsAsUpperMass(96, 97, 0.0, 100.0));
+    }
+
+    @Test
+    void mass_counts_a_block_exactly_at_range() {
+        // distSq <= rangeSq is the boundary: equal counts.
+        assertTrue(AscentPolicy.countsAsUpperMass(97, 97, 100.0, 100.0));
+    }
+
+    @Test
+    void mass_excludes_a_block_just_past_range() {
+        assertFalse(AscentPolicy.countsAsUpperMass(97, 97, 100.0001, 100.0));
+    }
 }

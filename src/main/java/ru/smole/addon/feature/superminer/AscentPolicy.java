@@ -53,4 +53,18 @@ public final class AscentPolicy {
         if (upperMass < minUpperMass) return false;
         return rollPct < chancePct;
     }
+
+    /**
+     * Whether one scanned block counts toward a candidate ledge's "is the layer
+     * above worth climbing to" mass: it must sit at or above the ledge's own feet
+     * level, and be within reach of an eye standing on that ledge.
+     *
+     * @param posY     block Y
+     * @param ledgeY   feet Y of the candidate ledge
+     * @param distSq   squared distance from the ledge eye to the block centre
+     * @param rangeSq  squared mining range
+     */
+    public static boolean countsAsUpperMass(int posY, int ledgeY, double distSq, double rangeSq) {
+        return posY >= ledgeY && distSq <= rangeSq;
+    }
 }

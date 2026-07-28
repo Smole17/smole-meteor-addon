@@ -2167,11 +2167,14 @@ public class SuperMiner extends Module {
      *  so the ranking pass stays bounded on a dense scan set. */
     private int ascentUpperMass(BlockPos ledge) {
         double rangeSq = range.get() * range.get();
-        Vec3d ledgeEye = new Vec3d(ledge.getX() + 0.5, ledge.getY() + 1.62, ledge.getZ() + 0.5);
+        double ledgeEyeX = ledge.getX() + 0.5, ledgeEyeY = ledge.getY() + 1.62, ledgeEyeZ = ledge.getZ() + 0.5;
         int mass = 0;
         for (BlockPos pos : blocksToMine) {
-            if (pos.getY() < ledge.getY()) continue;
-            if (ledgeEye.squaredDistanceTo(Vec3d.ofCenter(pos)) > rangeSq) continue;
+            double dx = pos.getX() + 0.5 - ledgeEyeX;
+            double dy = pos.getY() + 0.5 - ledgeEyeY;
+            double dz = pos.getZ() + 0.5 - ledgeEyeZ;
+            if (!AscentPolicy.countsAsUpperMass(pos.getY(), ledge.getY(),
+                    dx * dx + dy * dy + dz * dz, rangeSq)) continue;
             if (++mass >= ASCENT_RANK_CAP) break;
         }
         return mass;
