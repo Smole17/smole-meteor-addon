@@ -52,6 +52,7 @@ import ru.smole.addon.SmoleAddon;
 import ru.smole.addon.event.network.DisconnectEvent;
 import ru.smole.addon.feature.superminer.AimReferencePolicy;
 import ru.smole.addon.feature.superminer.AimSafety;
+import ru.smole.addon.feature.superminer.AscentPolicy;
 import ru.smole.addon.feature.superminer.BlockEval;
 import ru.smole.addon.feature.superminer.BlockPriority;
 import ru.smole.addon.feature.superminer.BlockPriorityPolicy;
@@ -208,6 +209,25 @@ public class SuperMiner extends Module {
     // across the layer picking them off one by one.
     private static final int DESCEND_UPPER_THIN_MAX = 3;
     private static final int DESCEND_FLOOR_SOLID_MIN = 5;
+    // Layer ascent (see AscentPolicy /
+    // docs/superpowers/specs/2026-07-28-superminer-layer-ascent-design.md): at the
+    // same "layer done -> descend" fork the miner may instead hop ONE layer up onto
+    // an adjacent ledge, when a standable ledge sits beside it and at least
+    // ASCENT_MIN_UPPER_MASS wanted blocks remain at or above that ledge in reach.
+    private static final int ASCENT_MIN_UPPER_MASS = 8;
+    // Ledge candidates are ranked by that mass; stop counting once a candidate is
+    // comfortably past the threshold. Bounds the ranking pass over blocksToMine
+    // (up to 8 candidates x the scan set) in the dense case, which is the only
+    // case where the set is large.
+    private static final int ASCENT_RANK_CAP = 32;
+    // Ticks a committed hop may take before it is abandoned (~2s; a one-block step
+    // over at most 1.5 blocks of ground).
+    private static final int ASCENT_DEADLINE_TICKS = 40;
+    // After a SUCCESSFUL climb: stops back-to-back staircase runs.
+    private static final long ASCENT_COOLDOWN_MS = 4000L;
+    // After a rejected roll / missing ledge / abandoned hop: stops per-tick
+    // re-evaluation of the same fork.
+    private static final long ASCENT_RETRY_MS = 1500L;
     // Unbreakable-block escape: a wanted block that sits under the crosshair while
     // the attack key is held for this many consecutive ticks WITHOUT breaking is
     // treated as un-mineable-in-practice (server-protected / occluding / wrong
@@ -590,6 +610,16 @@ public class SuperMiner extends Module {
         .defaultValue(5)
         .min(0).max(64).sliderRange(0, 32)
         .visible(() -> mineMode.get() == MineMode.Sweep && !useArea.get())
+        .build()
+    );
+
+    private final Setting<Integer> ascendChance = sgPathfinder.add(new IntSetting.Builder()
+        .name("ascend-chance")
+        .description("Chance, in percent, that a finished layer is left by climbing ONE layer UP onto an adjacent ledge instead of digging down - when a standable ledge is right next to you and there is still mass above it. 0 disables (always dig down, the old behaviour). Never climbs above the height the current mine cycle started at. Sweep mode, no fixed area.")
+        .defaultValue(35)
+        .min(0).max(100).sliderRange(0, 100)
+        .visible(() -> mineMode.get() == MineMode.Sweep && !useArea.get()
+            && usePathfinder.get() && autoWalk.get() && allowJump.get())
         .build()
     );
 
@@ -1051,6 +1081,15 @@ public class SuperMiner extends Module {
     // anchors this to the mine top automatically (free-Sweep has no reset event).
     private int cycleTopY = Integer.MIN_VALUE;
 
+    // Layer ascent (see AscentPolicy). A non-null ascentTarget means a hop onto
+    // that ledge is COMMITTED: descendNow() yields so the floor stops being eaten,
+    // and tickWalking drives the hop until the feet reach the ledge or the deadline
+    // expires. ascentCooldownUntil is a wall-clock (nowMs) stamp gating the next
+    // evaluation of the fork.
+    private BlockPos ascentTarget = null;
+    private int ascentDeadline = 0;
+    private long ascentCooldownUntil = 0L;
+
     // Target
     private BlockPos targetBlock = null;
     private BlockPos nextTarget = null;
@@ -1336,6 +1375,9 @@ public class SuperMiner extends Module {
         descendNowValid = false;
         stuckOverrideValid = false;
         cycleTopY = mc.player != null ? mc.player.getBlockPos().getY() : Integer.MIN_VALUE;
+        ascentTarget = null;
+        ascentDeadline = 0;
+        ascentCooldownUntil = 0L;
         standSpotTarget = null;
         standSpotCache = null;
         walkTargetCached = null;
@@ -1491,6 +1533,11 @@ public class SuperMiner extends Module {
                 lastRequestedTarget = null;
                 releaseAllKeys();
                 pathCooldown = 0;
+                // A committed ascent belongs to the walking state that drives it;
+                // leaving WALKING for any reason abandons it rather than letting it
+                // resume against a stale ledge on the next walk.
+                ascentTarget = null;
+                ascentDeadline = 0;
                 if (s == MinerState.RETURNING) returnTarget = null;
             }
             default -> {}
