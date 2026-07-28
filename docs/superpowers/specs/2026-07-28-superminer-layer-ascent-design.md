@@ -150,37 +150,53 @@ ceiling means:
 
 ### 4.4 `tickAscentHop()` — the movement
 
-Three new fields on `SuperMiner`, **no new `MinerState`**:
+Four fields on `SuperMiner`, **no new `MinerState`**:
 
 ```java
-private BlockPos ascentTarget = null;    // ledge feet position; non-null = ascent in progress
-private int      ascentDeadline = 0;     // remaining ticks before abandoning
-private long     ascentCooldownUntil = 0L;
+private BlockPos ascentTarget = null;       // ledge feet position; non-null = ascent in progress
+private int      ascentDeadline = 0;        // remaining ticks before abandoning
+private long     ascentCooldownUntil = 0L;  // post-attempt cooldown, wall-clock (nowMs)
+private long     ascentSettleUntil = 0L;    // post-landing descend-suppression window, wall-clock
 ```
 
 `tickAscentHop()` is an early branch at the top of `tickWalking()` (taken whenever
-`ascentTarget != null`):
+`ascentTarget != null`). A defensive first check — `mc.player`/`mc.world`/`mc.options` null — ends
+the ascent (failure cooldown) rather than merely clearing the fields, since a bare clear would leave
+the fork immediately re-armable and re-enter this method in the same tick with no cooldown to break
+the recursion. Past that:
 
-1. **Done** — feet Y `>=` `ascentTarget.getY()` and horizontal distance to the ledge centre
-   `< 0.6`: clear `ascentTarget`, set the success cooldown, release the hop keys, and **fall through
-   to the normal `tickWalking` body** for this tick. It is deliberately *not* a direct
-   `setState(MINING)`: the existing `mineBeatsWalk` / `hasMineableCandidate` logic a few lines down
-   already picks MINING vs WALKING vs IDLE correctly, and short-circuiting it could enter MINING with
-   nothing to mine from the new elevation.
-2. **Abandon** — `--ascentDeadline <= 0`, or the ledge is no longer `isSafeToStandAt` (it got mined
-   or the world changed): clear `ascentTarget`, set the failure cooldown, release the hop keys and
-   fall through to normal walking this tick.
-3. **Drive** — `turnTowardWalk` at the ledge heading, then once
-   `WalkMath.facingHeading(...)` passes: `forwardKey` held, `jumpKey` held while
-   `mc.player.isOnGround()`, and `sneakKey` released for the duration. Left/right/back stay
-   released.
+1. **Done** — feet Y `>=` `ascentTarget.getY()`, horizontal distance to the ledge centre `< 0.6`,
+   **and `mc.player.isOnGround()`**: clear `ascentTarget`, stamp `ascentSettleUntil`
+   (`ASCENT_SETTLE_MS` ahead, §4.6) so `computeDescendNow()` gives the new layer a beat before the
+   floor unlocks again, set the success cooldown, release the hop keys, and **fall through to the
+   normal `tickWalking` body** for this tick. It is deliberately *not* a direct `setState(MINING)`:
+   the existing `mineBeatsWalk` / `hasMineableCandidate` logic a few lines down already picks MINING
+   vs WALKING vs IDLE correctly, and short-circuiting it could enter MINING with nothing to mine from
+   the new elevation. `isOnGround()` matters because crossing the ledge's Y mid-jump is not a
+   landing, and counting it would stamp the settle window and success cooldown for a hop that may
+   still fall short.
+2. **Abandon** — `--ascentDeadline <= 0`, or the horizontal distance from player centre to ledge
+   centre, squared, exceeds `6.25` (a staleness bound, not a geometry bound — see §5 — that catches a
+   target gone stale while the module was standing down mid-hop), or the ledge is no longer
+   `isSafeToStandAt` (it got mined or the world changed): clear `ascentTarget`, set the failure
+   cooldown, release the hop keys and fall through to normal walking this tick. `standDown()` also
+   calls `endAscent(ASCENT_RETRY_MS)` directly whenever a hop is armed, so a committed hop never
+   survives a failsafe pause / GUI / stand-down and resumes against a stale world.
+3. **Drive** — `turnTowardWalk` at the ledge heading, then once `WalkMath.facingHeading(...)` passes:
+   `forwardKey` held; `jumpKey` held only while the feet are still **below** the ledge's Y (not
+   simply "while on ground") **and** `mc.player.isOnGround()`; `sneakKey` released for the duration.
+   Left/right/back stay released. Jump is gated on feet-below-ledge because once the feet reach the
+   ledge's own level the climb is done and only the walk to centre remains — a jump there is both
+   useless (the hitbox lets the player stand ~0.8 from a block centre, outside the 0.6 arrival ring)
+   and harmful: a vanilla jump apex floors to feet+1, which would raise `cycleTopY` by one for the
+   rest of the cycle and permanently widen the max-descent-depth band.
 
-**Why not reuse `moveToward`.** Its obstacle branch (`SuperMiner.java:3747`) releases `forwardKey`
-and strafes sideways as soon as `horizontalCollision` is true — which is exactly the moment the body
-touches the ledge. The bot would slide along the face instead of climbing it. Its jump is also
-conditioned on `!frontState.isAir()` at *feet* level, which is true for a ledge but the accompanying
-strafe defeats it. A ~20-line dedicated driver is simpler than making `moveToward` conditional, and
-keeps the walk path untouched.
+**Why not reuse `moveToward`.** Its obstacle branch releases `forwardKey` and strafes sideways as
+soon as `horizontalCollision` is true — which is exactly the moment the body touches the ledge. The
+bot would slide along the face instead of climbing it. Its jump is also conditioned on
+`!frontState.isAir()` at *feet* level, which is true for a ledge but the accompanying strafe defeats
+it. A ~20-line dedicated driver is simpler than making `moveToward` conditional, and keeps the walk
+path untouched.
 
 `ascentDeadline` starts at **40 ticks** (2 s) — generous for a one-block hop over ≤1.5 blocks of
 ground, tight enough that a wedge is abandoned quickly.
@@ -204,12 +220,22 @@ if AscentPolicy.shouldAscend(...) -> arm:  ascentTarget = ledge
 else                              -> ascentCooldownUntil = nowMs() + ASCENT_RETRY_MS
 ```
 
-`computeDescendNow()` gains one guard, placed **after** the depth-cap check so the cap keeps
+`computeDescendNow()` gains two guards, placed **after** the depth-cap check so the cap keeps
 absolute priority:
 
 ```java
-if (ascentTarget != null) return false;   // committed to going up, stop eating the floor
+if (ascentTarget != null) return false;         // committed to going up, stop eating the floor
+if (nowMs() < ascentSettleUntil) return false;   // just landed — give the new layer a beat first
 ```
+
+The second guard exists because "worth climbing to" and "layer spent" are not the same population:
+`ascentUpperMass` counts raw scan entries (no accessibility, no LOS), while `computeDescendNow`'s own
+upper count is reachability-gated. A ledge can pass the first test and still leave `descendNow()`
+`true` the instant the hop lands, with the column under the ledge — starting with the block just
+climbed onto — supplying the floor mass. Without the settle window the bot digs straight back down
+through the block it just stepped on: visible up-down repetition at one spot, the worst kind of tell.
+`ascentSettleUntil` is stamped only on a completed hop (§4.4), so this guard is inert in every
+configuration where the ascent cannot arm.
 
 The apparent circularity (`maybeArmAscent` reads `descendNow()`, which reads `ascentTarget`) is
 resolved by ordering: `ascentTarget` is still `null` when `descendNow()` is consulted, and the
@@ -229,18 +255,26 @@ settings), only the probability is user-facing.
 | `ASCENT_MIN_UPPER_MASS` | 8 | enough blocks above the ledge that standing there pays for the hop |
 | `ASCENT_DEADLINE_TICKS` | 40 | 2 s budget for a one-block hop |
 | `ASCENT_COOLDOWN_MS` | 4000 | after a **successful** climb — stops back-to-back staircase hops |
-| `ASCENT_RETRY_MS` | 1500 | after a rejected roll / missing ledge — stops per-tick re-evaluation |
+| `ASCENT_RETRY_MS` | 1500 | after a rejected roll / missing ledge / abandoned hop — stops per-tick re-evaluation |
+| `ASCENT_SETTLE_MS` | 1500 | after **landing** on a ledge — suppresses `descendNow()` (§4.5) so the freshly-climbed layer gets worked before the floor unlocks again |
 
 One new setting in `sgPathfinder`, placed directly after `max-descent-depth`:
 
 ```java
 ascend-chance   IntSetting, default 35, 0..100, slider 0..100
   visible: mineMode == Sweep && !useArea && usePathfinder && autoWalk && allowJump
-  description: "Chance, in percent, that a finished layer is left by climbing ONE layer up onto an
-  adjacent ledge instead of digging down — when a standable ledge is next to you and there is
-  still mass above it. 0 disables (always dig down, current behaviour). Never climbs above the
-  height the current mine cycle started at. Sweep mode, no fixed area."
+  description: "Chance, in percent, that a finished layer is left by climbing ONE layer UP onto an
+  adjacent ledge instead of digging down — when a standable ledge is right next to you and there is
+  still mass above it. This is the chance PER ROLL, and the roll repeats about every 1.5s for as
+  long as the layer stays finished — so the realised rate over a several-second episode is much
+  higher than the number (at 35 it is ~58% after 3s, ~82% after 6s). It is not a per-layer
+  probability. 0 disables (always dig down, the old behaviour). Never climbs above the height the
+  current mine cycle started at. Sweep mode, no fixed area."
 ```
+
+The re-roll cadence is `ASCENT_RETRY_MS` (1500 ms): a rejected roll's short cooldown is exactly what
+makes the fork re-evaluate again a beat later, which is why the per-roll percentage compounds over a
+sustained "layer done" episode instead of being spent once.
 
 The visibility predicate mirrors `allow-jump`'s own (`usePathfinder && autoWalk`) so the knob never
 appears in a configuration where jumping is off.
@@ -264,7 +298,7 @@ every other counter there.
 | Ledge mined away mid-hop | `isSafeToStandAt` re-checked every tick → abandon + cooldown |
 | Body wedges against the ledge and never rises | 40-tick deadline → abandon + cooldown |
 | Bot climbs a staircase layer after layer | `ASCENT_COOLDOWN_MS` between successes, plus the `cycleTopY` ceiling |
-| Reset teleports the player mid-hop, or the module stands down mid-hop | Cleared by the horizontal-distance bound in `tickAscentHop` (`horizSq > 4.0` — a real ledge is at most √2 away), and by `standDown()` calling `endAscent(ASCENT_RETRY_MS)` so a hop never survives a failsafe pause / GUI / stand-down and resumes against a stale world. **Not** by `isSafeToStandAt`: it tests an absolute position and never looks at the player, so a teleport cannot invalidate a ledge that is still standable. This case is live in practice — `failsafe-teleport` ships OFF precisely so the mine's own reset teleport does not trip the failsafe |
+| Reset teleports the player mid-hop, or the module stands down mid-hop | Cleared by the horizontal-distance bound in `tickAscentHop` (`horizSq > 6.25` — player-centre to ledge-centre, squared; this is a staleness bound, not a geometry bound, since a legitimate arm can already measure ~4.5 on a diagonal ledge), and by `standDown()` calling `endAscent(ASCENT_RETRY_MS)` so a hop never survives a failsafe pause / GUI / stand-down and resumes against a stale world. **Not** by `isSafeToStandAt`: it tests an absolute position and never looks at the player, so a teleport cannot invalidate a ledge that is still standable. This case is live in practice — `failsafe-teleport` ships OFF precisely so the mine's own reset teleport does not trip the failsafe |
 | No ledge anywhere (open floor) | `findAscentLedge` returns `null` → short cooldown, descend as today |
 | Player disabled `allow-jump` mid-session | `maybeArmAscent` returns early; an in-flight hop still finishes via its deadline (bounded, ≤2 s) |
 

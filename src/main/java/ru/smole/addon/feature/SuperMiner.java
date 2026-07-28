@@ -2184,8 +2184,14 @@ public class SuperMiner extends Module {
                 if (dx != 0 && dz != 0) {
                     BlockPos sideX = new BlockPos(feet.getX() + dx, ledgeY, feet.getZ());
                     BlockPos sideZ = new BlockPos(feet.getX(), ledgeY, feet.getZ() + dz);
-                    if (!ru.smole.addon.pathfinder.MovementHelper.canWalkThrough(mc.world, sideX)
-                            && !ru.smole.addon.pathfinder.MovementHelper.canWalkThrough(mc.world, sideZ)) {
+                    // canFitAt, not canWalkThrough: the latter tests only the body
+                    // cell, so a side that is clear at ledgeY but solid at
+                    // ledgeY + 1 would pass — exactly the head-clip case cited below
+                    // as the reason canWalkTo's own (body+head) corner test is not
+                    // reused as-is. canFitAt is that same body+head pair, just
+                    // probed at the ledge's Y instead of the feet's.
+                    if (!ru.smole.addon.pathfinder.MovementHelper.canFitAt(mc.world, sideX)
+                            && !ru.smole.addon.pathfinder.MovementHelper.canFitAt(mc.world, sideZ)) {
                         continue;
                     }
                 }
@@ -2318,12 +2324,14 @@ public class SuperMiner extends Module {
         // Timed out, the ledge was mined / changed under us, or we are nowhere near
         // it any more: hand back to the normal walk path rather than mashing forward
         // at a spot that is gone. The distance bound catches a target that went stale
-        // while the module was standing down mid-hop (a failsafe pause, a GUI): a
-        // legitimate ledge is at most sqrt(2) away, so >2 blocks means the world
-        // moved under the plan and driving forward+jump at that bearing is exactly
-        // what must not happen.
+        // while the module was standing down mid-hop (a failsafe pause, a GUI). This
+        // is player-centre to ledge-centre, squared — NOT block-to-block — and a
+        // legitimate arm can already measure ~4.5 at arming time (the player standing
+        // in the far corner of their own block, diagonal ledge). It is a staleness
+        // bound, not a geometry bound: 6.25 still catches teleport-scale
+        // displacement while never clipping a legitimate arm.
         if (--ascentDeadline <= 0
-                || horizSq > 4.0
+                || horizSq > 6.25
                 || !ru.smole.addon.pathfinder.MovementHelper.isSafeToStandAt(mc.world, ascentTarget)) {
             endAscent(ASCENT_RETRY_MS);
             return false;
