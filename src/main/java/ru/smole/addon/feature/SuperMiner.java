@@ -228,6 +228,17 @@ public class SuperMiner extends Module {
     // After a rejected roll / missing ledge / abandoned hop: stops per-tick
     // re-evaluation of the same fork.
     private static final long ASCENT_RETRY_MS = 1500L;
+    // After LANDING on a ledge: descent is suppressed for this long. The two
+    // metrics either side of the fork are not the same population — a ledge
+    // qualifies on ASCENT_MIN_UPPER_MASS raw scan entries (no accessibility, no
+    // LOS), while computeDescendNow counts only accessible + reachable ones — so
+    // a mass with few exposed faces can pass the first test and still leave
+    // descendNow() true on arrival, with the column under the ledge (starting
+    // with the block just climbed onto) supplying the floor mass. Without this
+    // window the bot digs straight back down through the block it just stepped
+    // on: visible up-down repetition at one spot, the worst kind of tell. A
+    // beat of working the new layer first is enough to break that.
+    private static final long ASCENT_SETTLE_MS = 1500L;
     // Unbreakable-block escape: a wanted block that sits under the crosshair while
     // the attack key is held for this many consecutive ticks WITHOUT breaking is
     // treated as un-mineable-in-practice (server-protected / occluding / wrong
@@ -615,7 +626,7 @@ public class SuperMiner extends Module {
 
     private final Setting<Integer> ascendChance = sgPathfinder.add(new IntSetting.Builder()
         .name("ascend-chance")
-        .description("Chance, in percent, that a finished layer is left by climbing ONE layer UP onto an adjacent ledge instead of digging down - when a standable ledge is right next to you and there is still mass above it. 0 disables (always dig down, the old behaviour). Never climbs above the height the current mine cycle started at. Sweep mode, no fixed area.")
+        .description("Chance, in percent, that a finished layer is left by climbing ONE layer UP onto an adjacent ledge instead of digging down - when a standable ledge is right next to you and there is still mass above it. This is the chance PER ROLL, and the roll repeats about every 1.5s for as long as the layer stays finished - so the realised rate over a several-second episode is much higher than the number (at 35 it is ~58% after 3s, ~82% after 6s). It is not a per-layer probability. 0 disables (always dig down, the old behaviour). Never climbs above the height the current mine cycle started at. Sweep mode, no fixed area.")
         .defaultValue(35)
         .min(0).max(100).sliderRange(0, 100)
         .visible(() -> mineMode.get() == MineMode.Sweep && !useArea.get()
@@ -1089,6 +1100,11 @@ public class SuperMiner extends Module {
     private BlockPos ascentTarget = null;
     private int ascentDeadline = 0;
     private long ascentCooldownUntil = 0L;
+    // Post-landing settle window (nowMs stamp): while it runs, descent is
+    // suppressed so the freshly-climbed layer gets worked instead of being dug
+    // back through immediately. Only ever stamped by a completed hop, so it
+    // stays 0 in every configuration where the ascent cannot arm.
+    private long ascentSettleUntil = 0L;
 
     // Target
     private BlockPos targetBlock = null;
@@ -1379,6 +1395,7 @@ public class SuperMiner extends Module {
         ascentTarget = null;
         ascentDeadline = 0;
         ascentCooldownUntil = 0L;
+        ascentSettleUntil = 0L;
         standSpotTarget = null;
         standSpotCache = null;
         walkTargetCached = null;
@@ -2155,6 +2172,23 @@ public class SuperMiner extends Module {
                 if (dx == 0 && dz == 0) continue;
                 BlockPos ledge = new BlockPos(feet.getX() + dx, ledgeY, feet.getZ() + dz);
                 if (!ru.smole.addon.pathfinder.MovementHelper.isSafeToStandAt(mc.world, ledge)) continue;
+                // Diagonals only: a standable corner ledge with both orthogonal
+                // cells blocked cannot be walked into — the body would wedge and
+                // burn the whole deadline jumping at a corner, then re-arm on the
+                // same ledge a moment later. The step-up travels through the
+                // orthogonal cells at the LEDGE's Y, not the feet's, so the check
+                // is made there. (MovementHelper.canWalkTo has exactly this corner
+                // test but probes the sides at from.getY(), i.e. feet level and one
+                // above — the wrong pair of cells for a +1 step — so it is not
+                // reused here.)
+                if (dx != 0 && dz != 0) {
+                    BlockPos sideX = new BlockPos(feet.getX() + dx, ledgeY, feet.getZ());
+                    BlockPos sideZ = new BlockPos(feet.getX(), ledgeY, feet.getZ() + dz);
+                    if (!ru.smole.addon.pathfinder.MovementHelper.canWalkThrough(mc.world, sideX)
+                            && !ru.smole.addon.pathfinder.MovementHelper.canWalkThrough(mc.world, sideZ)) {
+                        continue;
+                    }
+                }
                 int mass = ascentUpperMass(ledge);
                 if (mass > bestMass) {
                     bestMass = mass;
@@ -2254,8 +2288,12 @@ public class SuperMiner extends Module {
      */
     private boolean tickAscentHop() {
         if (mc.player == null || mc.world == null || mc.options == null) {
-            ascentTarget = null;
-            ascentDeadline = 0;
+            // Same exit as the two real ones, cooldown included. A bare clear here
+            // leaves the fork immediately re-armable, and the arm path re-enters
+            // this method in the same tick (maybeArmAscent -> tickWalking ->
+            // tickAscentHop -> ... -> tickMining -> maybeArmAscent), which with no
+            // cooldown to break it is unbounded mutual recursion.
+            endAscent(ASCENT_RETRY_MS);
             return false;
         }
 
@@ -2263,16 +2301,29 @@ public class SuperMiner extends Module {
         double dz = ascentTarget.getZ() + 0.5 - mc.player.getZ();
         double horizSq = dx * dx + dz * dz;
 
-        // Arrived: standing at (or above) the ledge level, over its column.
-        if (mc.player.getBlockPos().getY() >= ascentTarget.getY() && horizSq < 0.36) {
+        // Arrived: STANDING at (or above) the ledge level, over its column. On the
+        // ground is part of it — crossing the ledge's Y mid-jump is not a landing,
+        // and counting it would stamp the long success cooldown (and the diag
+        // counter) for a hop that may still fall short.
+        if (mc.player.getBlockPos().getY() >= ascentTarget.getY() && horizSq < 0.36
+                && mc.player.isOnGround()) {
             if (diagnostics.get()) diagWinAscents++;
+            // Work the new layer for a beat before the floor unlocks again; see
+            // ASCENT_SETTLE_MS. Arrival only — an abandoned hop earned no settle.
+            ascentSettleUntil = nowMs() + ASCENT_SETTLE_MS;
             endAscent(ASCENT_COOLDOWN_MS);
             return false;
         }
 
-        // Timed out, or the ledge was mined / changed under us: hand back to the
-        // normal walk path rather than mashing forward at a spot that is gone.
+        // Timed out, the ledge was mined / changed under us, or we are nowhere near
+        // it any more: hand back to the normal walk path rather than mashing forward
+        // at a spot that is gone. The distance bound catches a target that went stale
+        // while the module was standing down mid-hop (a failsafe pause, a GUI): a
+        // legitimate ledge is at most sqrt(2) away, so >2 blocks means the world
+        // moved under the plan and driving forward+jump at that bearing is exactly
+        // what must not happen.
         if (--ascentDeadline <= 0
+                || horizSq > 4.0
                 || !ru.smole.addon.pathfinder.MovementHelper.isSafeToStandAt(mc.world, ascentTarget)) {
             endAscent(ASCENT_RETRY_MS);
             return false;
@@ -2290,9 +2341,16 @@ public class SuperMiner extends Module {
         mc.options.sneakKey.setPressed(false);
 
         // Face first, then walk into the ledge with jump held. No strafe.
+        // Jump ONLY while the feet are still below the ledge: once at its level the
+        // climb is done and only the walk to the centre remains (the hitbox lets the
+        // player stand ~0.8 from a block centre, i.e. outside the 0.6 arrival ring,
+        // so a jump here is both useless and harmful). A vanilla jump is 1.25 blocks,
+        // so its apex floors to feet+1 and would raise cycleTopY by one for the rest
+        // of the cycle, permanently widening the max-descent-depth band.
         boolean facing = WalkMath.facingHeading(mc.player.getYaw(), targetYaw, 30f);
+        boolean belowLedge = mc.player.getBlockPos().getY() < ascentTarget.getY();
         mc.options.forwardKey.setPressed(facing);
-        mc.options.jumpKey.setPressed(facing && mc.player.isOnGround());
+        mc.options.jumpKey.setPressed(facing && belowLedge && mc.player.isOnGround());
         return true;
     }
 
@@ -2333,6 +2391,13 @@ public class SuperMiner extends Module {
         // Placed AFTER the depth cap deliberately — the cap keeps absolute priority,
         // and when it is suppressing descent this fork is never reached anyway.
         if (ascentTarget != null) return false;
+
+        // Just landed on a ledge: give the new layer a beat before the floor
+        // unlocks, or the bot digs straight back down through the block it just
+        // climbed onto (see ASCENT_SETTLE_MS). Also after the depth cap, for the
+        // same reason as the guard above. Only a completed hop ever stamps this,
+        // so it is inert wherever the ascent cannot arm.
+        if (nowMs() < ascentSettleUntil) return false;
 
         // Thin upper layer? Only reachable at/above-feet blocks count (occluded /
         // behind-a-wall blocks are not "this layer"). Early-out past the threshold
@@ -5420,6 +5485,17 @@ public class SuperMiner extends Module {
     private void standDown() {
         releaseAllKeys();
         if (pathExecutor != null) pathExecutor.releaseAllKeys();
+        // A committed hop is only ever ticked from tickWalking, and every caller of
+        // this method returns before reaching it — so the deadline stops counting
+        // down while we are stood down. Left armed, the hop would resume with its
+        // full 2 s budget after an unbounded pause (the failsafe hold alone is 30 s
+        // by default) and drive forward+jump at a bearing from another era. Clearing
+        // it here, on the short retry cooldown, means control coming back simply
+        // re-evaluates the fork against the world as it is now. Guarded on an armed
+        // hop so that with the ascent off (area mode, allow-jump off, chance 0) this
+        // method is byte-for-byte what it was — it would otherwise stamp a cooldown
+        // nothing reads except the diag line.
+        if (ascentTarget != null) endAscent(ASCENT_RETRY_MS);
     }
 
     /** Resolve the failsafe settings for this tick. */

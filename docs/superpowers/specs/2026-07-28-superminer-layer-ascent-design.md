@@ -130,9 +130,12 @@ cost class as `bandHasMass`.
 Among accepted candidates, pick the one with the **highest `upperMass`**, ties broken by the lower
 index (deterministic). Return that ledge and its mass; return `null` when none qualifies.
 
-Diagonal neighbours are included because the mine face is rarely axis-aligned, but no diagonal
-corner-cutting check is needed: the hop is driven by holding forward toward the ledge centre, and
-the deadline in §4.4 abandons anything that does not work out.
+Diagonal neighbours are included because the mine face is rarely axis-aligned. They carry one extra
+check: at least one of the two orthogonal cells between the player and the ledge must be passable at
+the *ledge's* Y, which is where the body travels on a step-up. Without it a corner-blocked ledge can
+rank highest, and the hop then wedges for the full deadline and re-arms 1.5 s later — a repeating
+jump-into-a-corner. (`MovementHelper.canWalkTo` has the same corner test but probes the sides at
+`from.getY()`, the wrong pair of cells for a +1 step, so it is not reused.)
 
 ### 4.3 Height ceiling
 
@@ -261,7 +264,7 @@ every other counter there.
 | Ledge mined away mid-hop | `isSafeToStandAt` re-checked every tick → abandon + cooldown |
 | Body wedges against the ledge and never rises | 40-tick deadline → abandon + cooldown |
 | Bot climbs a staircase layer after layer | `ASCENT_COOLDOWN_MS` between successes, plus the `cycleTopY` ceiling |
-| Reset teleports the player mid-hop | `ascentTarget` no longer `isSafeToStandAt` from the new position, or the deadline fires; either way it clears |
+| Reset teleports the player mid-hop, or the module stands down mid-hop | Cleared by the horizontal-distance bound in `tickAscentHop` (`horizSq > 4.0` — a real ledge is at most √2 away), and by `standDown()` calling `endAscent(ASCENT_RETRY_MS)` so a hop never survives a failsafe pause / GUI / stand-down and resumes against a stale world. **Not** by `isSafeToStandAt`: it tests an absolute position and never looks at the player, so a teleport cannot invalidate a ledge that is still standable. This case is live in practice — `failsafe-teleport` ships OFF precisely so the mine's own reset teleport does not trip the failsafe |
 | No ledge anywhere (open floor) | `findAscentLedge` returns `null` → short cooldown, descend as today |
 | Player disabled `allow-jump` mid-session | `maybeArmAscent` returns early; an in-flight hop still finishes via its deadline (bounded, ≤2 s) |
 
