@@ -1108,6 +1108,7 @@ public class SuperMiner extends Module {
     private int diagWinStuckExcluded = 0;   // unbreakable blocks excluded this window (STUCK_BREAK_TICKS)
     private int diagWinFrontDrillTicks = 0; // MINING ticks the front-drill preemption supplied the aim
     private int diagWinReseeds = 0;          // mid-episode sweep-face re-seeds this window (stale-face re-aims)
+    private int diagWinAscents = 0;
     private long bpsWatchId = Long.MIN_VALUE; // block under the crosshair we're breaking (accurate BPS count)
     private MinerState diagLastState = null;
 
@@ -2118,6 +2119,130 @@ public class SuperMiner extends Module {
             if (pos.getY() > capY) return true;
         }
         return false;
+    }
+
+    /**
+     * The best standable ledge exactly one block above the feet among the eight
+     * horizontal neighbours, or null when none qualifies.
+     *
+     * <p>"Standable" is {@code isSafeToStandAt} at {@code (nx, feetY + 1, nz)}:
+     * two blocks of clearance with solid ground below. Because the candidate sits
+     * at {@code feetY + 1}, that solid ground <em>is</em> the step-up block, so no
+     * separate step check is needed.
+     *
+     * <p>Candidates are ranked by how much wanted mass standing there would put in
+     * reach ({@link #ascentUpperMass}); ties keep the first, so the choice is
+     * deterministic. The {@code cycleTopY} ceiling is applied here as well as in
+     * {@link AscentPolicy}, so a candidate above it never even gets counted.
+     */
+    private BlockPos findAscentLedge() {
+        if (mc.player == null || mc.world == null) return null;
+        if (cycleTopY == Integer.MIN_VALUE) return null;   // unanchored: fail closed
+
+        BlockPos feet = mc.player.getBlockPos();
+        int ledgeY = feet.getY() + 1;
+        if (ledgeY > cycleTopY) return null;               // ceiling
+
+        BlockPos best = null;
+        int bestMass = 0;
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                if (dx == 0 && dz == 0) continue;
+                BlockPos ledge = new BlockPos(feet.getX() + dx, ledgeY, feet.getZ() + dz);
+                if (!ru.smole.addon.pathfinder.MovementHelper.isSafeToStandAt(mc.world, ledge)) continue;
+                int mass = ascentUpperMass(ledge);
+                if (mass > bestMass) {
+                    bestMass = mass;
+                    best = ledge;
+                }
+            }
+        }
+        return best;
+    }
+
+    /** Wanted blocks at or above {@code ledge} that would be in reach from standing
+     *  on it — the "is the layer above worth climbing to" input. Eye height on the
+     *  ledge is {@code ledgeY + 1.62}, the same stand-spot eye probe
+     *  {@link #findMiningPosition} uses. Counting stops at {@link #ASCENT_RANK_CAP}
+     *  so the ranking pass stays bounded on a dense scan set. */
+    private int ascentUpperMass(BlockPos ledge) {
+        double rangeSq = range.get() * range.get();
+        Vec3d ledgeEye = new Vec3d(ledge.getX() + 0.5, ledge.getY() + 1.62, ledge.getZ() + 0.5);
+        int mass = 0;
+        for (BlockPos pos : blocksToMine) {
+            if (pos.getY() < ledge.getY()) continue;
+            if (ledgeEye.squaredDistanceTo(Vec3d.ofCenter(pos)) > rangeSq) continue;
+            if (++mass >= ASCENT_RANK_CAP) break;
+        }
+        return mass;
+    }
+
+    /**
+     * Drive a committed one-layer hop onto {@link #ascentTarget}.
+     *
+     * <p>Returns true when this tick was fully handled. False means the ascent just
+     * ended — arrived, expired, or the ledge is gone — and the caller should fall
+     * through to the normal walking body, which then re-decides MINING vs WALKING
+     * vs IDLE from the new elevation with the existing rules.
+     *
+     * <p>Deliberately <em>not</em> {@link #moveToward}: its obstacle branch releases
+     * forwardKey and strafes sideways the moment {@code horizontalCollision} goes
+     * true — which is exactly when the body touches the ledge — so the bot would
+     * slide along the face instead of climbing it.
+     */
+    private boolean tickAscentHop() {
+        if (mc.player == null || mc.world == null || mc.options == null) {
+            ascentTarget = null;
+            ascentDeadline = 0;
+            return false;
+        }
+
+        double dx = ascentTarget.getX() + 0.5 - mc.player.getX();
+        double dz = ascentTarget.getZ() + 0.5 - mc.player.getZ();
+        double horizSq = dx * dx + dz * dz;
+
+        // Arrived: standing at (or above) the ledge level, over its column.
+        if (mc.player.getBlockPos().getY() >= ascentTarget.getY() && horizSq < 0.36) {
+            if (diagnostics.get()) diagWinAscents++;
+            endAscent(ASCENT_COOLDOWN_MS);
+            return false;
+        }
+
+        // Timed out, or the ledge was mined / changed under us: hand back to the
+        // normal walk path rather than mashing forward at a spot that is gone.
+        if (--ascentDeadline <= 0
+                || !ru.smole.addon.pathfinder.MovementHelper.isSafeToStandAt(mc.world, ascentTarget)) {
+            endAscent(ASCENT_RETRY_MS);
+            return false;
+        }
+
+        float targetYaw = (float) Math.toDegrees(Math.atan2(dz, dx)) - 90f;
+        turnTowardWalk(targetYaw, WalkMath.computeWalkPitch(
+            mc.player.getEyeY(), ascentTarget.getY() + 1.0, Math.sqrt(horizSq)));
+
+        mc.options.leftKey.setPressed(false);
+        mc.options.rightKey.setPressed(false);
+        mc.options.backKey.setPressed(false);
+        mc.options.sprintKey.setPressed(false);
+        // Sneak would refuse to walk off the current edge, which is half of a hop.
+        mc.options.sneakKey.setPressed(false);
+
+        // Face first, then walk into the ledge with jump held. No strafe.
+        boolean facing = WalkMath.facingHeading(mc.player.getYaw(), targetYaw, 30f);
+        mc.options.forwardKey.setPressed(facing);
+        mc.options.jumpKey.setPressed(facing && mc.player.isOnGround());
+        return true;
+    }
+
+    /** End a committed ascent, release its keys and start the given cooldown. */
+    private void endAscent(long cooldownMs) {
+        ascentTarget = null;
+        ascentDeadline = 0;
+        ascentCooldownUntil = nowMs() + cooldownMs;
+        if (mc.options != null) {
+            mc.options.forwardKey.setPressed(false);
+            mc.options.jumpKey.setPressed(false);
+        }
     }
 
     private boolean computeDescendNow() {
@@ -3243,6 +3368,10 @@ public class SuperMiner extends Module {
 
     private void tickWalking() {
         if (mc.player == null || mc.world == null) return;
+
+        // A committed layer hop owns the movement until it lands or expires; when
+        // it ends it falls through to the normal walk decision below.
+        if (ascentTarget != null && tickAscentHop()) return;
 
         BlockPos walkTarget = findWalkTarget();
         if (walkTarget == null) {
