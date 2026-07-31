@@ -210,10 +210,12 @@ public class SuperMiner extends Module {
     private static final int DESCEND_UPPER_THIN_MAX = 3;
     private static final int DESCEND_FLOOR_SOLID_MIN = 5;
     // Layer ascent (see AscentPolicy /
-    // docs/superpowers/specs/2026-07-28-superminer-layer-ascent-design.md): at the
-    // same "layer done -> descend" fork the miner may instead hop ONE layer up onto
-    // an adjacent ledge, when a standable ledge sits beside it and at least
-    // ASCENT_MIN_UPPER_MASS wanted blocks remain at or above that ledge in reach.
+    // docs/superpowers/specs/2026-07-28-superminer-layer-ascent-design.md): the
+    // miner may hop ONE layer up onto an adjacent ledge, when a standable ledge
+    // sits beside it and at least ASCENT_MIN_UPPER_MASS wanted blocks are at or
+    // above that ledge in reach from it (and strictly more than from where it
+    // stands now). This floor is an absolute "worth the hop at all" bar; the
+    // comparison against the current spot is what protects throughput.
     private static final int ASCENT_MIN_UPPER_MASS = 8;
     // Ledge candidates are ranked by that mass; stop counting once a candidate is
     // comfortably past the threshold. Bounds the ranking pass over blocksToMine
@@ -626,7 +628,7 @@ public class SuperMiner extends Module {
 
     private final Setting<Integer> ascendChance = sgPathfinder.add(new IntSetting.Builder()
         .name("ascend-chance")
-        .description("Chance, in percent, that a finished layer is left by climbing ONE layer UP onto an adjacent ledge instead of digging down - when a standable ledge is right next to you and there is still mass above it. This is the chance PER ROLL, and the roll repeats about every 1.5s for as long as the layer stays finished - so the realised rate over a several-second episode is much higher than the number (at 35 it is ~58% after 3s, ~82% after 6s). It is not a per-layer probability. 0 disables (always dig down, the old behaviour). Never climbs above the height the current mine cycle started at. Sweep mode, no fixed area.")
+        .description("Chance, in percent, of climbing ONE layer UP onto an adjacent ledge - offered when a standable ledge is right next to you AND standing on it would put more mineable mass in reach than staying where you are. This is the chance PER ROLL, and the roll repeats about every 1.5s for as long as such a ledge is beside you - so the realised rate over a several-second episode is much higher than the number (at 35 it is ~58% after 3s, ~82% after 6s). 0 disables (never climb, the old behaviour). Never climbs above the height the current mine cycle started at. Sweep mode, no fixed area.")
         .defaultValue(35)
         .min(0).max(100).sliderRange(0, 100)
         .visible(() -> mineMode.get() == MineMode.Sweep && !useArea.get()
@@ -1125,6 +1127,16 @@ public class SuperMiner extends Module {
     private int diagWinFrontDrillTicks = 0; // MINING ticks the front-drill preemption supplied the aim
     private int diagWinReseeds = 0;          // mid-episode sweep-face re-seeds this window (stale-face re-aims)
     private int diagWinAscents = 0;
+    // Arming funnel, each stage a subset of the one before it: how often the fork
+    // was evaluated at all, of those how often a standable ledge existed, of those
+    // how often it carried enough NEW mass to be worth a hop, and of those how
+    // often the dice said go. A zero at any stage names the gate that is starving
+    // the feature — the readout that was missing when the descendNow()-gated
+    // version shipped and silently never fired.
+    private int diagWinAscEvals = 0;
+    private int diagWinAscLedges = 0;
+    private int diagWinAscMass = 0;
+    private int diagWinAscRolls = 0;
     private long bpsWatchId = Long.MIN_VALUE; // block under the crosshair we're breaking (accurate BPS count)
     private MinerState diagLastState = null;
 
@@ -1917,17 +1929,22 @@ public class SuperMiner extends Module {
         String depthStr = (capOn && cycleTopY != Integer.MIN_VALUE && mc.player != null)
             ? (cycleTopY - mc.player.getBlockPos().getY()) + "/" + maxDescentDepth.get()
             : "off";
-        // Layer-ascent readout: successful climbs this window, plus what the fork is
+        // Layer-ascent readout: successful climbs this window, then what the fork is
         // doing right now — "on" while a hop is committed, "cd" while cooling down
-        // after one, "-" when it is free to fire.
+        // after one, "-" when it is free to fire — then the arming funnel
+        // (evaluated / ledge found / mass qualified / roll passed). The funnel is
+        // what makes a non-firing ascent diagnosable from one session: the stage
+        // where the numbers stop is the gate that is starving it.
         String ascState = ascentTarget != null ? "on"
             : (nowMs() < ascentCooldownUntil ? "cd" : "-");
         ChatUtils.info("[SM diag %.1fs] %.1f BPS (down %d / flat %d) | eases/blk %.1f snap %d/%d | "
-                + "stall %d | state M%d W%d I%d flips %d | fwd %d%% front %d%% reseed %d depth %s asc %d/%s | cand~%.1f | stuck %d/%d",
+                + "stall %d | state M%d W%d I%d flips %d | fwd %d%% front %d%% reseed %d depth %s "
+                + "asc %d/%s ev %d led %d mass %d roll %d | cand~%.1f | stuck %d/%d",
             elapsed / 1000.0, bps, diagWinBrokeDown, diagWinBrokeFlat, easesPerBlock,
             diagWinSnaps, diagWinTransitions,
             diagWinStallTicks, diagWinMiningTicks, diagWinWalkingTicks, diagWinIdleTicks,
             diagWinStateFlips, fwdPct, frontPct, diagWinReseeds, depthStr, diagWinAscents, ascState,
+            diagWinAscEvals, diagWinAscLedges, diagWinAscMass, diagWinAscRolls,
             avgCand, diagWinStuckExcluded, stuckBlocks.size());
 
         diagWinStartMs = now;
@@ -1936,6 +1953,7 @@ public class SuperMiner extends Module {
         diagWinStateFlips = diagWinStallTicks = diagWinTransitions = diagWinSnaps = 0;
         diagWinCandSum = diagWinWalkPastReachable = diagWinFwdTicks = 0;
         diagWinStuckExcluded = diagWinFrontDrillTicks = diagWinReseeds = diagWinAscents = 0;
+        diagWinAscEvals = diagWinAscLedges = diagWinAscMass = diagWinAscRolls = 0;
     }
 
     /**
@@ -2206,14 +2224,20 @@ public class SuperMiner extends Module {
     }
 
     /**
-     * Layer-ascent fork. At the moment {@link #descendNow()} says "this layer is
-     * spent, dig down", roll instead for a ONE-layer hop onto an adjacent ledge
-     * (see {@link AscentPolicy}). Reachable only at that fork, so a dense wall face
-     * is never interrupted to go climbing — the property that keeps BPS intact.
+     * Layer ascent: roll for a ONE-layer hop onto an adjacent standable ledge
+     * (see {@link AscentPolicy}).
      *
-     * <p>Free-Sweep only: {@code computeDescendNow} already returns false outside
-     * Sweep, so {@code descendNow()} below is the mode gate; {@code useArea} and
-     * {@code allowJump} are checked explicitly.
+     * <p>This used to fire only where {@link #descendNow()} said "this layer is
+     * spent", which made a BPS cost impossible by construction. It also made the
+     * feature impossible: that gate wants the reachable at-or-above-feet blocks
+     * down to three, and a miner on a real face keeps thirty-plus in range, so it
+     * never once became true in a measured session. Throughput is now protected by
+     * the mass comparison below instead — a hop must put strictly more of the mass
+     * above the ledge in reach than standing still already does.
+     *
+     * <p>Free-Sweep only. {@code descendNow()} used to supply the mode gate for
+     * free (it is Sweep-only itself); with it gone the mode must be checked here,
+     * or the fork would leak into Adaptive/Hold/Click.
      *
      * @return true when a hop was armed and this tick was handed to
      *         {@link #tickWalking()}; the caller must return immediately.
@@ -2221,36 +2245,58 @@ public class SuperMiner extends Module {
     private boolean maybeArmAscent() {
         if (ascentTarget != null) return false;                    // already climbing
         if (ascendChance.get() <= 0) return false;                 // feature off
+        if (mineMode.get() != MineMode.Sweep) return false;        // see javadoc
         if (useArea.get() || !allowJump.get()) return false;
         if (mc.player == null || mc.world == null) return false;
 
         long now = nowMs();
         if (now < ascentCooldownUntil) return false;
-        if (!descendNow()) return false;                           // not at the fork
+
+        boolean diag = diagnostics.get();
+        if (diag) diagWinAscEvals++;
 
         BlockPos ledge = findAscentLedge();
+        if (ledge != null && diag) diagWinAscLedges++;
+
+        // One population (wanted blocks at or above the ledge's feet Y), two
+        // vantage points: what the hop would put in reach against what already is.
+        // Uncapped deliberately — ASCENT_RANK_CAP saturates both counts in a dense
+        // mine, and a comparison of two saturated counts is vacuous, which is the
+        // same shape of bug as the descendNow() gate this replaced. Costs one pass
+        // over the scan set per vantage point, and every rejection below stamps
+        // ASCENT_RETRY_MS, so it runs at most once per 1.5s.
+        int ledgeMass = 0, hereMass = 0;
+        if (ledge != null) {
+            ledgeMass = upperMassFrom(ledge, ledge.getY(), Integer.MAX_VALUE);
+            hereMass = upperMassFrom(mc.player.getBlockPos(), ledge.getY(), Integer.MAX_VALUE);
+        }
+        if (diag && ledge != null
+                && AscentPolicy.massQualifies(ledgeMass, hereMass, ASCENT_MIN_UPPER_MASS)) {
+            diagWinAscMass++;
+        }
+
         boolean ascend = AscentPolicy.shouldAscend(
-            true,                                                  // descendNow() above
             ledge != null,
-            ledge == null ? 0 : ascentUpperMass(ledge),
-            ASCENT_MIN_UPPER_MASS,
+            ledgeMass, hereMass, ASCENT_MIN_UPPER_MASS,
             ledge == null ? 0 : ledge.getY(),
             cycleTopY,
             true,                                                  // cooldown checked above
             ThreadLocalRandom.current().nextInt(100),
             ascendChance.get());
+        if (ascend && diag) diagWinAscRolls++;
 
         if (!ascend) {
-            // Rejected: back off briefly so the fork is not re-rolled every tick,
-            // and let descendNow() stay true — the bot digs down, as before.
+            // Rejected: back off briefly so this is not re-evaluated every tick.
+            // Nothing else changes — mining carries on exactly as it would have.
             ascentCooldownUntil = now + ASCENT_RETRY_MS;
             return false;
         }
 
         ascentTarget = ledge;
         ascentDeadline = ASCENT_DEADLINE_TICKS;
-        // The memoized descendNow() == true above is now stale: we go UP, not down.
-        // Every later reader this tick must see the guard added to computeDescendNow.
+        // Anything that already read descendNow() this tick holds a value computed
+        // before the hop was committed; computeDescendNow now answers false on the
+        // ascentTarget guard, so drop the memo and make later readers recompute.
         descendNowValid = false;
         releaseCreepForward();
         targetBlock = null;
@@ -2259,22 +2305,36 @@ public class SuperMiner extends Module {
         return true;
     }
 
-    /** Wanted blocks at or above {@code ledge} that would be in reach from standing
-     *  on it — the "is the layer above worth climbing to" input. Eye height on the
-     *  ledge is {@code ledgeY + 1.62}, the same stand-spot eye probe
-     *  {@link #findMiningPosition} uses. Counting stops at {@link #ASCENT_RANK_CAP}
-     *  so the ranking pass stays bounded on a dense scan set. */
+    /** Wanted blocks at or above {@code ledge} in reach from standing on it, capped
+     *  at {@link #ASCENT_RANK_CAP} — the cheap ranking key for
+     *  {@link #findAscentLedge}. The cap keeps the ranking pass bounded on a dense
+     *  scan set; the arming comparison in {@link #maybeArmAscent} deliberately does
+     *  NOT use it, since a cap that both sides hit makes a comparison meaningless. */
     private int ascentUpperMass(BlockPos ledge) {
+        return upperMassFrom(ledge, ledge.getY(), ASCENT_RANK_CAP);
+    }
+
+    /**
+     * Wanted blocks at or above {@code floorY} that an eye standing on
+     * {@code stand} would have in mining range, counted up to {@code cap}.
+     *
+     * <p>Eye height is {@code stand.getY() + 1.62} over the block centre, the same
+     * stand-spot eye probe {@link #findMiningPosition} uses. Both vantage points of
+     * the arming comparison are modelled this way rather than reading the player's
+     * live eye for one of them: the two counts only mean something against each
+     * other if they are measured identically.
+     */
+    private int upperMassFrom(BlockPos stand, int floorY, int cap) {
         double rangeSq = range.get() * range.get();
-        double ledgeEyeX = ledge.getX() + 0.5, ledgeEyeY = ledge.getY() + 1.62, ledgeEyeZ = ledge.getZ() + 0.5;
+        double eyeX = stand.getX() + 0.5, eyeY = stand.getY() + 1.62, eyeZ = stand.getZ() + 0.5;
         int mass = 0;
         for (BlockPos pos : blocksToMine) {
-            double dx = pos.getX() + 0.5 - ledgeEyeX;
-            double dy = pos.getY() + 0.5 - ledgeEyeY;
-            double dz = pos.getZ() + 0.5 - ledgeEyeZ;
-            if (!AscentPolicy.countsAsUpperMass(pos.getY(), ledge.getY(),
+            double dx = pos.getX() + 0.5 - eyeX;
+            double dy = pos.getY() + 0.5 - eyeY;
+            double dz = pos.getZ() + 0.5 - eyeZ;
+            if (!AscentPolicy.countsAsUpperMass(pos.getY(), floorY,
                     dx * dx + dy * dy + dz * dz, rangeSq)) continue;
-            if (++mass >= ASCENT_RANK_CAP) break;
+            if (++mass >= cap) break;
         }
         return mass;
     }
@@ -2672,10 +2732,12 @@ public class SuperMiner extends Module {
                 return;
             }
 
-            // Layer ascent fork: where the layer-done decision would dig down, it
-            // may instead hop one layer UP onto an adjacent ledge. Placed before the
-            // straggler check so a thinning layer resolves as "climb" or "descend"
-            // before it can resolve as "trek somewhere else".
+            // Layer ascent: may hop one layer UP onto an adjacent ledge instead of
+            // working on where it stands. Rate-limited inside (a ledge has to exist
+            // and offer new reach, then a dice roll, then a cooldown), so this costs
+            // one cheap early-out on the ticks it does not fire. Placed before the
+            // straggler check so a thinning layer resolves as "climb" before it can
+            // resolve as "trek somewhere else".
             if (maybeArmAscent()) return;
 
             // Speed-first straggler abandonment: tickMining otherwise only leaves
