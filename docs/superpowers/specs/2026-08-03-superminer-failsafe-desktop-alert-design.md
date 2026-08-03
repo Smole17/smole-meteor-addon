@@ -69,7 +69,7 @@ Add-Type -AssemblyName System.Windows.Forms,System.Drawing;
 $n=New-Object System.Windows.Forms.NotifyIcon;
 $n.Icon=[System.Drawing.SystemIcons]::Warning;
 $n.Visible=$true;
-$n.ShowBalloonTip(10000,'SuperMiner','BODY',[System.Windows.Forms.ToolTipIcon]::Warning);
+$n.ShowBalloonTip(10000,'SuperMiner failsafe','BODY',[System.Windows.Forms.ToolTipIcon]::Warning);
 Start-Sleep -Seconds 6;
 $n.Dispose()
 ```
@@ -80,7 +80,7 @@ WinRT path does. `-NoProfile` keeps a user profile from printing to the pipe or 
 the spawn. PowerShell's execution policy governs script *files*, not `-Command`, so this
 runs on a default machine without configuration.
 
-**Linux** (`os.name` contains `Linux`) — `notify-send -u critical "SuperMiner" "BODY"`.
+**Linux** (`os.name` contains `Linux`) — `notify-send -u critical "SuperMiner failsafe" "BODY"`.
 Included because it costs one branch; not a target platform and not verified.
 
 **Anything else** — empty argv, and the notifier launches nothing.
