@@ -178,8 +178,9 @@ check produce one toast.
 
 ## 6. Failure handling
 
-- `redirectOutput(DISCARD)` and `redirectErrorStream(DISCARD)`. Without them PowerShell
-  fills a pipe nobody reads and blocks forever.
+- `redirectOutput(Redirect.DISCARD)` and `redirectError(Redirect.DISCARD)`. Without them
+  PowerShell fills a pipe nobody reads and blocks forever. (Note `redirectError`, not
+  `redirectErrorStream` — the latter is a `boolean` merge switch and does not discard.)
 - No `waitFor()`. The game tick never waits on a process.
 - A single-threaded daemon executor with a bounded queue, so a burst cannot spawn fifty
   PowerShells.
