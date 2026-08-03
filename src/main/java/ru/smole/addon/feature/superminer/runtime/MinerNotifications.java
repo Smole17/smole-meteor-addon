@@ -6,6 +6,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.LongPredicate;
+import java.util.function.LongUnaryOperator;
 
 import meteordevelopment.meteorclient.systems.modules.Modules;
 import meteordevelopment.meteorclient.utils.network.MeteorExecutor;
@@ -14,6 +15,7 @@ import ru.smole.addon.SmoleAddon;
 import ru.smole.addon.desktop.DesktopNotifier;
 import ru.smole.addon.feature.SmoleBot;
 import ru.smole.addon.feature.superminer.BreakGatePolicy;
+import ru.smole.addon.feature.superminer.failsafe.FailsafeReaction;
 import ru.smole.addon.feature.superminer.failsafe.FailsafeType;
 import ru.smole.addon.feature.superminer.notify.AlertDispatcher;
 import ru.smole.addon.feature.superminer.notify.AlertNotifier;
@@ -70,16 +72,27 @@ public final class MinerNotifications {
      */
     private final DesktopNotifier desktop = DesktopNotifier.createDefault();
 
+    /** Session time spent, on the miner's own clock, for the status row. A function of
+     *  {@code nowMs} rather than a plain supplier so it stays on the clock the caller is
+     *  already holding. */
+    private final LongUnaryOperator sessionElapsedMs;
+
     private AlertNotifier notifier;
     /** The source the notifier was built against, so a bot restart rebuilds it
      *  rather than keeping a capture machine nobody ticks any more. */
     private ScreenshotSource notifierSource;
     private long lastStatusMs;
 
-    public MinerNotifications(MinerSettings cfg, int[] blockedSinceBreak, LongPredicate standingDown) {
+    /** Why this session is about to end, when it is not simply being switched off.
+     *  One-shot: consumed and cleared by {@link #endSession}. */
+    private String endReason;
+
+    public MinerNotifications(MinerSettings cfg, int[] blockedSinceBreak,
+                              LongPredicate standingDown, LongUnaryOperator sessionElapsedMs) {
         this.cfg = cfg;
         this.blockedSinceBreak = blockedSinceBreak;
         this.standingDown = standingDown;
+        this.sessionElapsedMs = sessionElapsedMs;
     }
 
     // ------------------------------------------------------------------ session
@@ -104,11 +117,21 @@ public final class MinerNotifications {
     }
 
     public void endSession(long nowMs) {
+        String reason = endReason != null ? endReason : "The session has ended.";
+        // Cleared even when nobody is listening, so a later ordinary stop cannot inherit
+        // the reason of a session that ended hours ago.
+        endReason = null;
         if (!cfg.notify.sessionEnabled()) return;
-        notify(NotifyEvent.of(NotifyKind.SESSION_END, "SuperMiner stopped",
-                "The session has ended.")
+        notify(NotifyEvent.of(NotifyKind.SESSION_END, "SuperMiner stopped", reason)
             .withoutScreenshot()
             .withFields(sessionFields(nowMs)));
+    }
+
+    /** The hours budget ran out. Rides on the existing SESSION_END alert rather than a
+     *  new NotifyKind: the embed already carries uptime, blocks, BPS and position, and a
+     *  second kind would need its own rate-limit window to say one extra sentence. */
+    public void noteSessionLimit(double hours) {
+        endReason = String.format(Locale.ROOT, "Session limit reached (%.1f h).", hours);
     }
 
     public void recordPosition(double x, double y, double z) {
@@ -125,18 +148,25 @@ public final class MinerNotifications {
      * A failsafe fired. A failsafe that ends the session outranks one that
      * pauses it: the first needs someone at the keyboard, the second recovers
      * alone.
+     *
+     * <p>{@code effective} is the reaction the failsafe layer actually applied, NOT
+     * {@code cfg.failsafeReaction.get()}. Once {@code EscalationPolicy} has promoted
+     * a configured Pause to a Disable, the setting still reads "Pause" — reporting
+     * that would tell the operator, at CRITICAL severity, that the module merely
+     * paused when it in fact switched itself off.
      */
-    public void failsafeTripped(FailsafeType tripped, boolean disabling, long nowMs) {
+    public void failsafeTripped(FailsafeType tripped, FailsafeReaction effective,
+                                boolean disabling, long nowMs) {
         // Before notify(), and outside it: that path returns early without a delivering
         // bot, and this alert has to reach someone sitting at the machine regardless.
         if (cfg.failsafeDesktopAlert.get()) {
             desktop.fire("SuperMiner failsafe",
-                tripped.label() + " — " + cfg.failsafeReaction.get(), nowMs);
+                tripped.label() + " — " + effective, nowMs);
         }
 
         notify(NotifyEvent.of(NotifyKind.FAILSAFE,
                 "Failsafe: " + tripped.label(),
-                "Reaction: " + cfg.failsafeReaction.get())
+                "Reaction: " + effective)
             .withSeverity(disabling ? Severity.CRITICAL : Severity.WARN)
             .withFields(sessionFields(nowMs)));
     }
@@ -243,15 +273,24 @@ public final class MinerNotifications {
      *  builds the same embed for a {@code /status} typed by hand. */
     public List<NotifyEvent.Field> sessionFields(long nowMs) {
         long uptime = sessionStats.uptimeMs(nowMs);
-        return List.of(
-            new NotifyEvent.Field("Uptime",
-                String.format(Locale.ROOT, "%d min", uptime / 60_000L), true),
-            new NotifyEvent.Field("Blocks", Integer.toString(sessionStats.blocksBroken()), true),
-            new NotifyEvent.Field("BPS",
-                String.format(Locale.ROOT, "%.1f", sessionStats.bps(nowMs)), true),
-            new NotifyEvent.Field("Position",
-                String.format(Locale.ROOT, "%.0f %.0f %.0f",
-                    sessionStats.lastX(), sessionStats.lastY(), sessionStats.lastZ()), true));
+        List<NotifyEvent.Field> fields = new ArrayList<>(5);
+        fields.add(new NotifyEvent.Field("Uptime",
+            String.format(Locale.ROOT, "%d min", uptime / 60_000L), true));
+        fields.add(new NotifyEvent.Field("Blocks",
+            Integer.toString(sessionStats.blocksBroken()), true));
+        fields.add(new NotifyEvent.Field("BPS",
+            String.format(Locale.ROOT, "%.1f", sessionStats.bps(nowMs)), true));
+        fields.add(new NotifyEvent.Field("Position",
+            String.format(Locale.ROOT, "%.0f %.0f %.0f",
+                sessionStats.lastX(), sessionStats.lastY(), sessionStats.lastZ()), true));
+        // Only when a limit is set: "1.4/0.0 h" would be noise on every other session.
+        double limitHours = cfg.sessionLimitHours.get();
+        if (limitHours > 0) {
+            fields.add(new NotifyEvent.Field("Session",
+                String.format(Locale.ROOT, "%.1f/%.1f h",
+                    sessionElapsedMs.applyAsLong(nowMs) / 3_600_000.0, limitHours), true));
+        }
+        return List.copyOf(fields);
     }
 
     // --------------------------------------------------------------- delivery

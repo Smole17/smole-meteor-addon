@@ -41,6 +41,7 @@ import ru.smole.addon.feature.superminer.runtime.MinerClock;
 import ru.smole.addon.feature.superminer.runtime.MinerDiagnostics;
 import ru.smole.addon.feature.superminer.runtime.MinerNotifications;
 import ru.smole.addon.feature.superminer.runtime.MinerSettings;
+import ru.smole.addon.feature.superminer.runtime.SessionLimiter;
 
 public class SuperMiner extends Module {
 
@@ -90,6 +91,10 @@ public class SuperMiner extends Module {
     // broadcast that happens to contain your name.
     private static final int FS_CHAT_NOISE_TRIPS = 3;
     private static final long FS_CHAT_NOISE_WINDOW_MS = 300_000L;
+    // One full commit window: a chat suspicion inside this many ms of the last one
+    // that counted is the SAME burst (three lines typed in a few seconds), not a
+    // separate occurrence — see ChatNoisePolicy.
+    private static final long FS_CHAT_NOISE_SPACING_MS = FS_REACT_DELAY_MS + FS_REACT_DELAY_RANDOM_MS;
 
     // =========================================================================
     // Settings
@@ -104,6 +109,11 @@ public class SuperMiner extends Module {
     // =========================================================================
     // Runtime State
     // =========================================================================
+
+    /** The hours budget and the end-of-session commands. Declared first among the
+     *  runtime state because the notifier below is handed a lambda over it, and a field
+     *  initialiser may not read a field declared later. @see SessionLimiter */
+    final SessionLimiter sessionLimiter = new SessionLimiter(cfg);
 
     /** Where the mine is and which band of it is being worked. Declared before
      *  the scanner because the scanner needs it at construction. */
@@ -146,7 +156,8 @@ public class SuperMiner extends Module {
 
     private final MinerNotifications notifications = new MinerNotifications(
         cfg, diag.blockedSinceBreak,
-        now -> failsafeLayer != null && failsafeLayer.holdsControl(now));
+        now -> failsafeLayer != null && failsafeLayer.holdsControl(now),
+        sessionLimiter::elapsedMs);
 
     /** The attack key and its cadence. @see BreakDriver */
     final BreakDriver breaker = new BreakDriver(cfg, scanner,
@@ -235,7 +246,19 @@ public class SuperMiner extends Module {
         head.reset();
         if (failsafeLayer == null) {
             failsafeLayer = new SuperMinerFailsafe(mc, new Random(), ChatUtils::warning,
-                (x, y, z) -> area.contains(BlockPos.ofFloored(x, y, z)));
+                // The mine reset lifts the player 10-60 blocks straight up, in the
+                // same world, every cycle — vertical displacement IS the reset's
+                // signature, not a staff /tp. MiningArea.contains tests all three
+                // axes, so handing it the real Y would read every reset as "left
+                // the area" and make TeleportScopePolicy hand back the 10-block
+                // escape bar instead of the 100-block in-area one — tripping the
+                // failsafe on the reset itself. Substituting the area's own
+                // vertical midpoint (always inside the box, by construction) makes
+                // this test deliberately horizontal: X and Z decide "inside my
+                // mine", Y never can. A staff /tp that matters moves you sideways.
+                // Do not "fix" this back into a 3D test.
+                (x, y, z) -> area.contains(BlockPos.ofFloored(
+                    x, (area.minY() + area.maxY()) / 2.0, z)));
         }
         failsafeLayer.reset();
 
@@ -246,6 +269,7 @@ public class SuperMiner extends Module {
 
         layers.reset();
 
+        sessionLimiter.onActivate(nowMs());
         notifications.startSession(nowMs());
         // Last, so the line reports the config the freshly-reset runtime is about
         // to run under rather than whatever the previous session left behind.
@@ -265,6 +289,7 @@ public class SuperMiner extends Module {
         // the same pass and SmoleBot would tear the source down a moment after this
         // method queued the SESSION_END capture into it. If that flag ever goes, this
         // guarantee goes with it and the cancel() belongs back here.
+        sessionLimiter.onDeactivate(nowMs());
         notifications.endSession(nowMs());
 
         stateMachine.shutdown();
@@ -317,10 +342,19 @@ public class SuperMiner extends Module {
         FailsafeType tripped = failsafeLayer == null ? null
             : failsafeLayer.tick(failsafeConfig(), failsafeNow);
         diag.failsafeToken = failsafeLayer == null ? "off" : failsafeLayer.diagToken(failsafeNow);
+        // Ahead of the tripped/disabling block below: toggle() there runs
+        // onDeactivate() synchronously, which calls failsafeLayer.reset() and clears
+        // chatDisarmed along with everything else. A commit that escalates to
+        // Disable on the very same tick the chat valve closed must not lose the
+        // report of that closure to the reset that follows it.
+        if (failsafeLayer != null && failsafeLayer.pollChatDisarmed()) {
+            ChatUtils.warning("SuperMiner: chat failsafe disarmed — too many matches. Narrow failsafe-chat-keywords.");
+            notifications.chatTriggerDisarmed(failsafeNow);
+        }
         if (tripped != null) {
             boolean disabling = cfg.failsafe.get()
                 && failsafeLayer.effectiveReaction() == FailsafeReaction.Disable;
-            notifications.failsafeTripped(tripped, disabling, failsafeNow);
+            notifications.failsafeTripped(tripped, failsafeLayer.effectiveReaction(), disabling, failsafeNow);
             if (disabling) {
                 standDown();
                 // toggle() runs onDeactivate() synchronously, which unsubscribes this
@@ -333,13 +367,30 @@ public class SuperMiner extends Module {
                 return;
             }
         }
-        if (failsafeLayer != null && failsafeLayer.pollChatDisarmed()) {
-            ChatUtils.warning("SuperMiner: chat failsafe disarmed — too many matches. Narrow failsafe-chat-keywords.");
-            notifications.chatTriggerDisarmed(failsafeNow);
-        }
         if (failsafeLayer != null && failsafeLayer.holdsControl(failsafeNow)) {
             standDown();
             return;
+        }
+
+        // The hours budget. Placed after the failsafe on purpose: while a Pause holds
+        // control somebody is standing over the player, and that is the one moment these
+        // commands must not be typed — the shutdown waits for the pause to lift. Placed
+        // before the screen gate for the mirror reason: the operator's own inventory must
+        // not park the module in a shutdown that never completes.
+        switch (sessionLimiter.tick(failsafeNow)) {
+            case RUNNING -> { }
+            case SHUTTING_DOWN -> {
+                standDown();
+                return;
+            }
+            case FINISHED -> {
+                standDown();
+                notifications.noteSessionLimit(cfg.sessionLimitHours.get());
+                // toggle() runs onDeactivate() synchronously, which posts the SESSION_END
+                // alert carrying the reason noted above.
+                toggle();
+                return;
+            }
         }
 
         // A screen is open. Vanilla cannot turn the head or hold a key here — the
@@ -489,7 +540,8 @@ public class SuperMiner extends Module {
             FS_ESCALATE_TRIPS,
             FS_ESCALATE_WINDOW_MS,
             FS_CHAT_NOISE_TRIPS,
-            FS_CHAT_NOISE_WINDOW_MS
+            FS_CHAT_NOISE_WINDOW_MS,
+            FS_CHAT_NOISE_SPACING_MS
         );
     }
 
