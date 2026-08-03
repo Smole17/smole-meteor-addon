@@ -12,11 +12,13 @@ import meteordevelopment.meteorclient.settings.IntSetting;
 import meteordevelopment.meteorclient.settings.Setting;
 import meteordevelopment.meteorclient.settings.SettingGroup;
 import meteordevelopment.meteorclient.settings.Settings;
+import meteordevelopment.meteorclient.settings.StringListSetting;
 import net.minecraft.block.Block;
 import net.minecraft.util.math.BlockPos;
 import ru.smole.addon.feature.superminer.ListMode;
 import ru.smole.addon.feature.superminer.MineMode;
 import ru.smole.addon.feature.superminer.failsafe.FailsafeReaction;
+import ru.smole.addon.feature.superminer.notify.ChatKeywords;
 import ru.smole.addon.feature.superminer.notify.NotifySettings;
 
 /**
@@ -111,6 +113,15 @@ public final class MinerSettings {
     public final Setting<Boolean> failsafeProximityCheck;
     public final Setting<Boolean> failsafeWorldChangeCheck;
     public final Setting<Boolean> failsafeDesktopAlert;
+    public final Setting<Boolean> failsafeServerScreenCheck;
+    public final Setting<Boolean> failsafeChatCheck;
+    public final Setting<List<String>> failsafeChatKeywordList;
+
+    /** Compiled from {@link #failsafeChatKeywordList}, recompiled only when the
+     *  operator edits it. Deliberately NOT the notify list: an over-broad entry
+     *  there merely swallows alerts, whereas the same entry here would pause the
+     *  module on every chat line. */
+    private ChatKeywords compiledFailsafeKeywords = ChatKeywords.NONE;
 
     // --- Render ---
 
@@ -479,8 +490,8 @@ public final class MinerSettings {
 
         failsafeTeleportCheck = sgFailsafe.add(new BoolSetting.Builder()
             .name("failsafe-teleport")
-            .description("Trip when the server moves you and you are still displaced afterwards. OFF by default because a mine that RESETS teleports you every cycle, and that is not an intervention — turn this on only if your mine does not, or raise the distance past whatever the reset moves you.")
-            .defaultValue(false)
+            .description("Trip when the server moves you WITHIN THE SAME WORLD and you are still displaced afterwards. A move to another world is handled by failsafe-world-change instead, because coordinates in two worlds cannot be compared. Two distances apply: a teleport that leaves you inside your mining area has to be a long one (a mine that resets by teleporting you must not read as an intervention), while one that throws you out of the area counts at a much shorter distance, because a reset never does that.")
+            .defaultValue(true)
             .visible(failsafe::get)
             .build()
         );
@@ -495,7 +506,7 @@ public final class MinerSettings {
 
         failsafeWorldChangeCheck = sgFailsafe.add(new BoolSetting.Builder()
             .name("failsafe-world-change")
-            .description("Trip when the world goes away under you — a warp, a dimension change, a server move.")
+            .description("Trip when the world under you changes — a warp to another world of the same server, a dimension change, a proxy hop to another backend, a full rejoin. This is also what catches a teleport ACROSS worlds; the teleport check above only sees moves inside one.")
             .defaultValue(true)
             .visible(failsafe::get)
             .build()
@@ -506,6 +517,30 @@ public final class MinerSettings {
             .description("Pop a native OS notification with a sound when a failsafe trips — macOS Notification Center, Windows toast. Fires whatever the reaction is, and independently of the Discord notifications, so it works with no bot configured. This is the one that reaches you when the game is minimised.")
             .defaultValue(false)
             .visible(failsafe::get)
+            .build()
+        );
+
+        failsafeServerScreenCheck = sgFailsafe.add(new BoolSetting.Builder()
+            .name("failsafe-server-screen")
+            .description("Trip when the SERVER opens a container on you — a captcha, a check panel, a verify menu. Your own inventory sends no such packet, so this only ever fires on something somebody opened.")
+            .defaultValue(true)
+            .visible(failsafe::get)
+            .build()
+        );
+
+        failsafeChatCheck = sgFailsafe.add(new BoolSetting.Builder()
+            .name("failsafe-chat")
+            .description("Trip when a chat line names you, or matches one of the keywords below. On a live server this is the FIRST thing that happens — somebody types your name long before anybody turns your head. OFF by default because the false positives are server-specific: an auto-sell plugin broadcasting your name every minute would wedge the module. If that happens the trigger disarms itself for the session and says so.")
+            .defaultValue(false)
+            .visible(failsafe::get)
+            .build()
+        );
+
+        failsafeChatKeywordList = sgFailsafe.add(new StringListSetting.Builder()
+            .name("failsafe-chat-keywords")
+            .description("Extra triggers for the check above, each a Java regular expression matched anywhere in a line, ignoring case. Your own name always counts and does not need listing. Keep these NARROW — this list stops the module, unlike the notify list which only sends a message.")
+            .defaultValue(List.of())
+            .visible(() -> failsafe.get() && failsafeChatCheck.get())
             .build()
         );
 
@@ -576,5 +611,12 @@ public final class MinerSettings {
      */
     public double nearMassGate() {
         return Math.max(2.5, range.get() * 0.6);
+    }
+
+    /** The failsafe chat triggers, compiled. Mirrors NotifySettings' cache: chat is
+     *  spammy and a Pattern.compile per entry per line is work this does not need. */
+    public ChatKeywords failsafeChatKeywords() {
+        compiledFailsafeKeywords = compiledFailsafeKeywords.updatedFor(failsafeChatKeywordList.get());
+        return compiledFailsafeKeywords;
     }
 }
