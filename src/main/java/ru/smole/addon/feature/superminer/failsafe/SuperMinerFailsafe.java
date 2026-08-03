@@ -371,13 +371,10 @@ public final class SuperMinerFailsafe {
         lastCommitMs = nowMs;
         commits.record(nowMs);
 
-        // AlertOnly is exempt on purpose: it exists so the operator can watch the
-        // thresholds against a live server WITHOUT the module reacting, and quietly
-        // turning it into a shutdown would defeat the only reason to select it.
-        FailsafeReaction reaction = cfg.reaction();
-        boolean escalated = reaction == FailsafeReaction.Pause
-            && commits.countWithin(cfg.escalateWindowMs(), nowMs) >= cfg.escalateTrips();
-        if (escalated) reaction = FailsafeReaction.Disable;
+        int commitsInWindow = commits.countWithin(cfg.escalateWindowMs(), nowMs);
+        FailsafeReaction configured = cfg.reaction();
+        FailsafeReaction reaction = EscalationPolicy.decide(configured, commitsInWindow, cfg.escalateTrips());
+        boolean escalated = reaction != configured;
         effectiveReaction = reaction;
 
         if (reaction == FailsafeReaction.Pause) resumeAtMs = nowMs + cfg.pauseMs();
