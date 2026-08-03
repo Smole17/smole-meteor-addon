@@ -15,6 +15,11 @@ public enum FailsafeType {
      *  Ranked first because every other symptom is downstream of it. */
     WORLD_CHANGE(2, "world change"),
 
+    /** The server opened a container on us — a captcha, a check panel, a verify
+     *  menu. Ranked just below a world change because it has no benign reading:
+     *  the client's own screens send no such packet, so somebody did this. */
+    SERVER_SCREEN(3, "server screen"),
+
     /** The server pointed our head somewhere we did not. The classic staff probe:
      *  a bot snaps straight back, a human takes 200-400 ms and lands elsewhere. */
     FORCED_ROTATION(4, "forced rotation"),
@@ -24,7 +29,13 @@ public enum FailsafeType {
     TELEPORT(5, "teleport"),
 
     /** Another player has been standing on top of us. */
-    PLAYER_NEARBY(6, "player nearby");
+    PLAYER_NEARBY(6, "player nearby"),
+
+    /** Somebody said our name, or matched a keyword we armed. Ranked last on
+     *  purpose: it is the loosest signal in the layer, and a staff member who both
+     *  wrote to us and turned our head has told us something more specific than the
+     *  message did. */
+    CHAT_MENTION(7, "chat mention");
 
     private final int priority;
     private final String label;

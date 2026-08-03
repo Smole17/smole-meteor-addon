@@ -137,4 +137,43 @@ class FailsafeArbiterTest {
         assertFalse(a.pending(0L));
         assertNull(a.poll(BASE + JITTER + 1));
     }
+
+    @Test
+    void a_server_opened_screen_outranks_a_forced_rotation() {
+        // A menu opened on you has no benign reading; a rotation might still be a
+        // resync. Report the cause with the narrower explanation.
+        FailsafeArbiter a = arbiter();
+        a.suspect(FailsafeType.FORCED_ROTATION, 0L, BASE, JITTER);
+        a.suspect(FailsafeType.SERVER_SCREEN, 0L, BASE, JITTER);
+        assertEquals(FailsafeType.SERVER_SCREEN, a.poll(BASE + JITTER));
+    }
+
+    @Test
+    void a_world_change_still_outranks_a_server_screen() {
+        FailsafeArbiter a = arbiter();
+        a.suspect(FailsafeType.SERVER_SCREEN, 0L, BASE, JITTER);
+        a.suspect(FailsafeType.WORLD_CHANGE, 0L, BASE, JITTER);
+        assertEquals(FailsafeType.WORLD_CHANGE, a.poll(BASE + JITTER));
+    }
+
+    @Test
+    void a_chat_mention_loses_to_everything_else() {
+        // The loosest signal in the layer. If staff both wrote to you and turned
+        // your head, the head is the fact worth reporting.
+        for (FailsafeType other : FailsafeType.values()) {
+            if (other == FailsafeType.CHAT_MENTION) continue;
+            FailsafeArbiter a = arbiter();
+            a.suspect(FailsafeType.CHAT_MENTION, 0L, BASE, JITTER);
+            a.suspect(other, 0L, BASE, JITTER);
+            assertEquals(other, a.poll(BASE + JITTER),
+                other + " should outrank a chat mention");
+        }
+    }
+
+    @Test
+    void a_chat_mention_alone_still_commits() {
+        FailsafeArbiter a = arbiter();
+        a.suspect(FailsafeType.CHAT_MENTION, 0L, BASE, JITTER);
+        assertEquals(FailsafeType.CHAT_MENTION, a.poll(BASE + JITTER));
+    }
 }
