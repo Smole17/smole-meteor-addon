@@ -316,6 +316,7 @@ public class SuperMiner extends Module {
         long failsafeNow = nowMs();
         FailsafeType tripped = failsafeLayer == null ? null
             : failsafeLayer.tick(failsafeConfig(), failsafeNow);
+        diag.failsafeToken = failsafeLayer == null ? "off" : failsafeLayer.diagToken(failsafeNow);
         if (tripped != null) {
             boolean disabling = cfg.failsafe.get()
                 && failsafeLayer.effectiveReaction() == FailsafeReaction.Disable;

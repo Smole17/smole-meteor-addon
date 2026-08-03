@@ -144,6 +144,9 @@ public final class SuperMinerFailsafe {
     private FailsafeReaction effectiveReaction = FailsafeReaction.Pause;
     /** When the last commit happened, for the diagnostics token. */
     private long lastCommitMs = NEVER;
+    /** The escalation window from the last config seen, so the diagnostics token can
+     *  report the same count the promotion rule uses. */
+    private long lastEscalateWindowMs = 900_000L;
 
     private final FailsafeHistory chatSuspicions = new FailsafeHistory();
     private boolean chatDisarmed;
@@ -264,6 +267,7 @@ public final class SuperMinerFailsafe {
      */
     public FailsafeType tick(Config cfg, long nowMs) {
         lastReaction = cfg.reaction();
+        lastEscalateWindowMs = cfg.escalateWindowMs();
 
         ClientPlayerEntity player = mc.player;
         if (player == null) {
@@ -495,6 +499,27 @@ public final class SuperMinerFailsafe {
     /** The last committed failsafe, for diagnostics. */
     public FailsafeType committed() {
         return committed;
+    }
+
+    /**
+     * One diag-line token: what committed last, how long ago, and the two pieces of
+     * state that are otherwise invisible — whether the chat detector disarmed itself
+     * and how close the escalation is to promoting the reaction.
+     *
+     * <p>Silence is the correct behaviour of every detector here, which is also what
+     * a dead one looks like. This token is the difference.
+     */
+    public String diagToken(long nowMs) {
+        StringBuilder sb = new StringBuilder();
+        if (committed == null) {
+            sb.append("none");
+        } else {
+            sb.append(committed.label().replace(' ', '-'))
+              .append('@').append((nowMs - lastCommitMs) / 1000L).append('s');
+        }
+        if (chatDisarmed) sb.append(" chat:off");
+        sb.append(" esc:").append(commits.countWithin(lastEscalateWindowMs, nowMs));
+        return sb.toString();
     }
 
     /** The reaction actually in force for the last commit. Not the same as the
