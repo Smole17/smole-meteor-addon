@@ -16,6 +16,7 @@ import meteordevelopment.orbit.EventHandler;
 import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.BlockPos;
 import ru.smole.addon.SmoleAddon;
+import ru.smole.addon.event.inventory.InventoryOpenEvent;
 import ru.smole.addon.event.network.DisconnectEvent;
 import ru.smole.addon.feature.superminer.MinerState;
 import ru.smole.addon.feature.superminer.failsafe.FailsafeReaction;
@@ -462,6 +463,7 @@ public class SuperMiner extends Module {
             cfg.failsafeTeleportCheck.get(),
             cfg.failsafeProximityCheck.get(),
             cfg.failsafeWorldChangeCheck.get(),
+            cfg.failsafeServerScreenCheck.get(),
             cfg.respectServerRotation.get(),
             FS_ROTATION_DEG,
             FS_ROTATION_ECHO_MS,
@@ -490,6 +492,16 @@ public class SuperMiner extends Module {
     private void onPacketReceive(PacketEvent.Receive event) {
         SuperMinerFailsafe f = failsafeLayer;
         if (f != null) f.onPacket(event.packet);
+    }
+
+    /** Netty thread, like {@link #onPacketReceive}: the mixin posts this at the HEAD
+     *  of {@code onOpenScreen}, before the packet is handed to the main thread. The
+     *  layer only stamps a field here. MinerClock is nanoTime-based and safe to call
+     *  from any thread. */
+    @EventHandler
+    private void onInventoryOpen(InventoryOpenEvent event) {
+        SuperMinerFailsafe f = failsafeLayer;
+        if (f != null) f.onServerScreen(MinerClock.nowMs());
     }
 
     /** A world arrived while we were mining in another one: a warp, a dimension

@@ -55,6 +55,7 @@ public final class SuperMinerFailsafe {
         boolean teleportCheck,
         boolean proximityCheck,
         boolean worldChangeCheck,
+        boolean serverScreenCheck,
         /** Independent of {@link #enabled}: never fight a server-imposed look. */
         boolean respectServerRotation,
         float rotationThresholdDeg,
@@ -143,6 +144,11 @@ public final class SuperMinerFailsafe {
     private float prevYaw, prevPitch;
     private double prevX, prevY, prevZ;
 
+    /** Set on the netty thread by {@link #onServerScreen}, consumed on the client
+     *  thread by {@link #tick}. volatile for the same reason the packet queue is
+     *  concurrent: the two threads are genuinely different. */
+    private volatile long pendingScreenAtMs = NEVER;
+
     /**
      * @param chat user-visible reporting (a chat line)
      */
@@ -164,6 +170,17 @@ public final class SuperMinerFailsafe {
         if (move == null) return;
         if (inbox.size() >= MAX_QUEUED) inbox.poll();
         inbox.add(move);
+    }
+
+    /**
+     * The server opened a container on us. Netty thread — the mixin behind
+     * {@code InventoryOpenEvent} injects at the HEAD of {@code onOpenScreen}, before
+     * {@code NetworkThreadUtils.forceMainThread}, so this must touch nothing but a
+     * field. A later stamp simply overwrites an unconsumed earlier one; a burst of
+     * menus is one intervention.
+     */
+    public void onServerScreen(long nowMs) {
+        pendingScreenAtMs = nowMs;
     }
 
     private static ServerMove translate(Packet<?> packet) {
@@ -211,6 +228,7 @@ public final class SuperMinerFailsafe {
             rotationHistory.reset();
             worldProbe.reset();
             primed = false;
+            pendingScreenAtMs = NEVER;
             return null;
         }
 
@@ -247,6 +265,14 @@ public final class SuperMinerFailsafe {
             snapshot(curYaw, curPitch, curX, curY, curZ, nowMs);
             inbox.clear();
             return null;
+        }
+
+        if (pendingScreenAtMs != NEVER) {
+            pendingScreenAtMs = NEVER;
+            if (cfg.enabled() && cfg.serverScreenCheck()) {
+                arbiter.suspect(FailsafeType.SERVER_SCREEN, nowMs,
+                    cfg.reactDelayMs(), cfg.reactDelayRandomMs());
+            }
         }
 
         drainInbox(cfg, nowMs);
@@ -448,5 +474,6 @@ public final class SuperMinerFailsafe {
         commits.reset();
         effectiveReaction = FailsafeReaction.Pause;
         lastCommitMs = NEVER;
+        pendingScreenAtMs = NEVER;
     }
 }
