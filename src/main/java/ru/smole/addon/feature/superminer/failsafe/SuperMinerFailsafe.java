@@ -81,7 +81,12 @@ public final class SuperMinerFailsafe {
         /** Chat suspicions inside {@link #chatNoiseWindowMs} that disarm the chat
          *  detector for the session. */
         int chatNoiseTrips,
-        long chatNoiseWindowMs
+        long chatNoiseWindowMs,
+        /** How far apart two chat suspicions must be to count as separate
+         *  occurrences toward {@link #chatNoiseTrips} rather than the same burst —
+         *  see {@link ChatNoisePolicy}. One full commit window, so a burst of lines
+         *  typed in the same few seconds is one occurrence. */
+        long chatNoiseSpacingMs
     ) {}
 
     /** A server-imposed move or look, flattened out of the two packet types that
@@ -147,10 +152,20 @@ public final class SuperMinerFailsafe {
     /** The escalation window from the last config seen, so the diagnostics token can
      *  report the same count the promotion rule uses. */
     private long lastEscalateWindowMs = 900_000L;
+    /** The escalation trip count from the last config seen, so the diagnostics token
+     *  can print the denominator of the spec's {@code esc:n/3} even though
+     *  {@code FS_ESCALATE_TRIPS} is private to the module. Mirrors
+     *  {@link #lastEscalateWindowMs}'s pattern; initialised to the same value the
+     *  constant holds. */
+    private int lastEscalateTrips = 3;
 
     private final FailsafeHistory chatSuspicions = new FailsafeHistory();
     private boolean chatDisarmed;
     private boolean chatDisarmReported;
+    /** When the last chat suspicion that COUNTED toward the noise valve happened —
+     *  see {@link ChatNoisePolicy}. Not every suspicion moves this; only ones the
+     *  policy judged distinct from the last counted one. */
+    private long lastChatSuspicionCountedMs = ChatNoisePolicy.NEVER;
 
     private boolean primed;
     private float prevYaw, prevPitch;
@@ -237,16 +252,31 @@ public final class SuperMinerFailsafe {
      * "it mysteriously stopped mining". Counting SUSPICIONS rather than commits lets
      * the valve close before the escalation in {@link #commit} turns the noise into
      * a shutdown.
+     *
+     * <p>The valve itself must never cancel the reaction it exists to permit.
+     * {@link FailsafeArbiter#suspect} already collapses a burst of lines into one
+     * queued commit, so counting every mention — rather than every DISTINCT
+     * occurrence, per {@link ChatNoisePolicy} — closed the valve on the third line
+     * of the canonical staff burst, at the exact moment a commit was already armed
+     * for it, and withdrawing at that point emptied the arbiter and erased the
+     * commit outright. This method no longer withdraws: {@link #chatDisarmed}
+     * already stops all FUTURE suspicions, which is what disarming means; a
+     * suspicion already queued is left to commit like any other.
      */
     public void onChatMention(Config cfg, long nowMs) {
         if (!cfg.enabled() || !cfg.chatCheck() || chatDisarmed) return;
 
-        chatSuspicions.record(nowMs);
-        if (chatSuspicions.countWithin(cfg.chatNoiseWindowMs(), nowMs) >= cfg.chatNoiseTrips()) {
-            chatDisarmed = true;
-            arbiter.withdraw(FailsafeType.CHAT_MENTION);
-            return;
+        if (ChatNoisePolicy.countsAsDistinct(lastChatSuspicionCountedMs, nowMs, cfg.chatNoiseSpacingMs())) {
+            lastChatSuspicionCountedMs = nowMs;
+            chatSuspicions.record(nowMs);
+            if (chatSuspicions.countWithin(cfg.chatNoiseWindowMs(), nowMs) >= cfg.chatNoiseTrips()) {
+                chatDisarmed = true;
+            }
         }
+        // Raised on every mention regardless of whether it counted toward the valve:
+        // the arbiter's own de-duplication (one queued suspicion per type) is exactly
+        // what makes a burst commit once, and that has nothing to do with the noise
+        // valve's separate judgement about whether to keep the detector armed.
         arbiter.suspect(FailsafeType.CHAT_MENTION, nowMs,
             cfg.reactDelayMs(), cfg.reactDelayRandomMs());
     }
@@ -268,6 +298,7 @@ public final class SuperMinerFailsafe {
     public FailsafeType tick(Config cfg, long nowMs) {
         lastReaction = cfg.reaction();
         lastEscalateWindowMs = cfg.escalateWindowMs();
+        lastEscalateTrips = cfg.escalateTrips();
 
         ClientPlayerEntity player = mc.player;
         if (player == null) {
@@ -445,7 +476,12 @@ public final class SuperMinerFailsafe {
                         double x, double y, double z) {
         committed = type;
         lastCommitMs = nowMs;
-        commits.record(nowMs);
+        // AlertOnly is exempt from PROMOTION (see EscalationPolicy), but that
+        // exemption is hollow if its commits still fill the ledger the promotion
+        // rule reads: fifteen minutes of tuning thresholds in AlertOnly at or above
+        // the trip count would auto-promote the very next Pause commit straight to
+        // Disable. Only reactions that can themselves be escalated get counted.
+        if (cfg.reaction() != FailsafeReaction.AlertOnly) commits.record(nowMs);
 
         int commitsInWindow = commits.countWithin(cfg.escalateWindowMs(), nowMs);
         FailsafeReaction configured = cfg.reaction();
@@ -518,7 +554,8 @@ public final class SuperMinerFailsafe {
               .append('@').append((nowMs - lastCommitMs) / 1000L).append('s');
         }
         if (chatDisarmed) sb.append(" chat:off");
-        sb.append(" esc:").append(commits.countWithin(lastEscalateWindowMs, nowMs));
+        sb.append(" esc:").append(commits.countWithin(lastEscalateWindowMs, nowMs))
+          .append('/').append(lastEscalateTrips);
         return sb.toString();
     }
 
@@ -549,5 +586,6 @@ public final class SuperMinerFailsafe {
         chatSuspicions.reset();
         chatDisarmed = false;
         chatDisarmReported = false;
+        lastChatSuspicionCountedMs = ChatNoisePolicy.NEVER;
     }
 }

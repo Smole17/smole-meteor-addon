@@ -16,6 +16,11 @@ package ru.smole.addon.feature.superminer.failsafe;
  *       already an answer.</li>
  * </ul>
  *
+ * <p>"Inside" is tested horizontally only — the caller compares X and Z and
+ * substitutes a Y that is always in range, because the reset's signature IS a
+ * vertical lift and a 3D test would read that lift as leaving the area every
+ * cycle. A staff {@code /tp} that matters moves you sideways, not up.
+ *
  * <p>A cross-world move is not represented here. Coordinates in two different worlds
  * are not commensurable, so the caller resolves the world verdict first and never
  * reaches this class on a tick the world changed.
