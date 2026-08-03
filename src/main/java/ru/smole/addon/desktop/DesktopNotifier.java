@@ -21,8 +21,13 @@ public final class DesktopNotifier {
      * One staff check, one toast. {@code FailsafeArbiter.poll} clears its queue on
      * commit but arms no cooldown, and under {@code AlertOnly} the miner keeps mining —
      * so a persisting condition, someone standing on you, re-commits indefinitely.
+     *
+     * <p>Matches {@code NotifyKind.FAILSAFE}'s {@code minIntervalMs} (60 000 ms)
+     * deliberately: the desktop toast and the Discord alert report the same underlying
+     * event, so they should report it at the same rate rather than the desktop channel
+     * replaying a sound six times for every one Discord message.
      */
-    public static final long DEBOUNCE_MS = 10_000L;
+    public static final long DEBOUNCE_MS = 60_000L;
 
     /**
      * Bounded and discarding: a burst must never be able to leave fifty PowerShell

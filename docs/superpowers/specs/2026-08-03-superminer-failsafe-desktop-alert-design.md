@@ -50,7 +50,7 @@ AppleScript being the single argument to `-e`:
 ```
 ["osascript",
  "-e",
- "display notification \"BODY\" with title \"SuperMiner\" sound name \"Sosumi\""]
+ "display notification \"BODY\" with title \"SuperMiner failsafe\" sound name \"Sosumi\""]
 ```
 
 Notification Center entry plus the system sound in a single call.
@@ -167,7 +167,7 @@ module decided to do about it.
 
 ## 5. Debounce
 
-10 seconds, owned by `DesktopNotifier`, cleared in `MinerNotifications.startSession()`
+60 seconds, owned by `DesktopNotifier`, cleared in `MinerNotifications.startSession()`
 alongside `healthWatch.reset()`.
 
 Read from the code rather than assumed: `FailsafeArbiter.poll()` clears the suspicion
@@ -175,6 +175,11 @@ queue on commit but arms no post-commit cooldown, and under `AlertOnly` the mine
 mining, so a *persisting* condition — a player standing on you, satisfying
 `ProximityProbe`'s hold every tick — can commit repeatedly. The debounce makes one staff
 check produce one toast.
+
+The window matches `NotifyKind.FAILSAFE`'s `minIntervalMs` (60 000 ms) deliberately: the
+desktop toast and the Discord alert report the same underlying failsafe commit, so they
+should report it at the same rate rather than the desktop channel replaying a sound
+several times for every one Discord message.
 
 ## 6. Failure handling
 
@@ -200,7 +205,7 @@ A failed spawn is never allowed to disturb mining.
 `DesktopNotifierTest`, driving a capturing launcher
 
 - one `fire` → one launch, carrying the sanitised body
-- two `fire`s within 10 s → one launch
+- two `fire`s within 60 s → one launch
 - a `fire` after the window → a second launch
 - `reset()` re-opens the window immediately
 - `Os.UNKNOWN` → no launch at all, whatever the timing

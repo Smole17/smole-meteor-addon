@@ -28,7 +28,7 @@ the alert body is built from `tripped.label()` and covers whatever the enum grow
 - **Nothing to register.** Only mixins go in `src/main/resources/smole-addon.json`, and only modules go in `SmoleAddon.onInitialize()`. This feature adds neither, so both files stay untouched.
 - **Logging is `SmoleAddon.LOG` at `warn`, never `debug`.** A Minecraft client logs at INFO, so a swallowed error logged at `debug` is an invisible error.
 - **Sanitised body charset, exactly:** ASCII letters, ASCII digits, and the characters `` -_.,:()+ `` plus the em dash `—`. Everything else is dropped. Cap 200 characters. The em dash is a literal `—` in the source, not an escape — `build.gradle:48-50` sets `options.encoding("UTF-8")` on every `JavaCompile`, so it round-trips. Do not "fix" it into a hyphen; the failsafe body reads `label() + " — " + reaction`.
-- **Debounce: 10 000 ms.**
+- **Debounce: 60 000 ms.**
 - **Fixed title string: `SuperMiner failsafe`. Fixed macOS sound: `Sosumi`.**
 - Test naming follows the repo convention — lowercase `snake_case` sentences, e.g. `someone_walking_past_never_trips_it`, and a comment stating *why* the behaviour matters where it is not obvious.
 
@@ -293,7 +293,7 @@ git commit -m "feat(desktop): argv builder for native OS notifications"
 **Interfaces:**
 - Consumes from Task 1: `DesktopCommand.Os`, `DesktopCommand.argv(Os, String, String)`.
 - Produces, on the final class `DesktopNotifier`:
-  - `public static final long DEBOUNCE_MS` — value `10_000L`
+  - `public static final long DEBOUNCE_MS` — value `60_000L`
   - `public DesktopNotifier(DesktopCommand.Os os, java.util.function.Consumer<java.util.List<String>> launcher)`
   - `public static DesktopNotifier createDefault()` — detects the OS from `System.getProperty("os.name")` and uses the `ProcessBuilder` launcher
   - `public void fire(String title, String body, long nowMs)`
@@ -419,7 +419,7 @@ public final class DesktopNotifier {
      * commit but arms no cooldown, and under {@code AlertOnly} the miner keeps mining —
      * so a persisting condition, someone standing on you, re-commits indefinitely.
      */
-    public static final long DEBOUNCE_MS = 10_000L;
+    public static final long DEBOUNCE_MS = 60_000L;
 
     /**
      * Bounded and discarding: a burst must never be able to leave fifty PowerShell
@@ -670,6 +670,6 @@ JAVA_HOME=$(/usr/libexec/java_home -v 21) ./gradlew runClient
    trigger a teleport. Expect: the existing chat line **and** a native banner with sound.
 3. Minimise the game and trip it again — the banner and sound must still arrive. This is
    the case the whole feature exists for.
-4. Trip it twice inside 10 seconds — exactly one banner.
+4. Trip it twice inside 60 seconds — exactly one banner.
 5. Turn `failsafe-desktop-alert` off and trip it again — chat line only, no banner.
 6. Check `run/logs/latest.log` for `desktop notification failed`. Its absence is the pass.
