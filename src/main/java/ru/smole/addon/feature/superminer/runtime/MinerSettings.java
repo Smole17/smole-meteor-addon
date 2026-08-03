@@ -51,6 +51,7 @@ public final class MinerSettings {
     private final SettingGroup sgFailsafe;
     private final SettingGroup sgNotify;
     private final SettingGroup sgRender;
+    private final SettingGroup sgSession;
 
     // --- General ---
 
@@ -132,6 +133,11 @@ public final class MinerSettings {
     public final Setting<Boolean> renderArea;
     public final Setting<ShapeMode> shapeMode;
 
+    // --- Session ---
+
+    public final Setting<Double> sessionLimitHours;
+    public final Setting<List<String>> sessionEndCommands;
+
     // --- Notifications ---
 
     public final NotifySettings notify;
@@ -146,6 +152,7 @@ public final class MinerSettings {
         sgFailsafe = settings.createGroup("Failsafe");
         sgNotify = settings.createGroup("Notifications");
         sgRender = settings.createGroup("Render");
+        sgSession = settings.createGroup("Session");
 
         // --- General ---
 
@@ -490,7 +497,7 @@ public final class MinerSettings {
 
         failsafeTeleportCheck = sgFailsafe.add(new BoolSetting.Builder()
             .name("failsafe-teleport")
-            .description("Trip when the server moves you WITHIN THE SAME WORLD and you are still displaced afterwards. A move to another world is handled by failsafe-world-change instead, because coordinates in two worlds cannot be compared. Two distances apply: a teleport that leaves you inside your mining area has to be a long one (a mine that resets by teleporting you must not read as an intervention), while one that throws you out of the area counts at a much shorter distance, because a reset never does that.")
+            .description("Trip when the server moves you WITHIN THE SAME WORLD and you are still displaced afterwards. A move to another world is handled by failsafe-world-change instead, because coordinates in two worlds cannot be compared. Two distances apply: a teleport that leaves you inside your mining area has to be a long one (a mine that resets by teleporting you must not read as an intervention), while one that throws you out of the area counts at a much shorter distance. \"Inside the area\" is tested horizontally only (X/Z) — the reset's vertical lift is never treated as leaving, but a staff /tp that moves you sideways is.")
             .defaultValue(true)
             .visible(failsafe::get)
             .build()
@@ -590,6 +597,28 @@ public final class MinerSettings {
             .description("How the shapes are rendered.")
             .defaultValue(ShapeMode.Both)
             .visible(render::get)
+            .build()
+        );
+
+        // --- Session ---
+        //
+        // A budget, not a stopwatch. See SessionLimitPolicy for why it has to survive a
+        // toggle: /pause from Discord, a failsafe Pause and a reconnect all stop and
+        // start this module, and a per-activation timer would never reach the limit.
+
+        sessionLimitHours = sgSession.add(new DoubleSetting.Builder()
+            .name("session-limit-hours")
+            .description("Stop after this many hours of module uptime: the miner stands down, runs session-end-commands and switches itself off. Fractions work - 0.5 is half an hour. The budget ACCUMULATES across toggles (a /pause from Discord, a failsafe pause, a reconnect) and only resets once the limit has fired, so stopping and starting is not a way to get a fresh session. 0 = no limit.")
+            .defaultValue(0.0)
+            .min(0).max(24).sliderRange(0, 12)
+            .build()
+        );
+
+        sessionEndCommands = sgSession.add(new StringListSetting.Builder()
+            .name("session-end-commands")
+            .description("What to run when the hours above run out, one line per second, before the module switches off. A line starting with / is a server command, a line starting with . is a Meteor command (.disconnect, .toggle <module>), anything else is said in chat. ONLY the time limit runs these - a manual toggle, /stop from Discord and a failsafe Disable do not.")
+            .defaultValue(List.of())
+            .visible(() -> sessionLimitHours.get() > 0)
             .build()
         );
 
