@@ -12,7 +12,9 @@ public enum FailsafeReaction {
      *  the client — but an AFK grind ends here. */
     Disable,
 
-    /** Report only: chat line, sound, Discord notification. Mining continues. For tuning the
-     *  thresholds against a live server before trusting the reaction. */
+    /** Report only: chat line, Discord notification, and — with
+     *  {@code failsafe-desktop-alert} on — a native OS notification with a sound.
+     *  Mining continues. For tuning the thresholds against a live server before
+     *  trusting the reaction. */
     AlertOnly
 }
