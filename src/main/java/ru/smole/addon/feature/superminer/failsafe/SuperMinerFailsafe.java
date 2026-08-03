@@ -70,7 +70,12 @@ public final class SuperMinerFailsafe {
         long confirmMs,
         long reactDelayMs,
         long reactDelayRandomMs,
-        long pauseMs
+        long pauseMs,
+        /** Commits inside {@link #escalateWindowMs} that promote a Pause to a
+         *  Disable. Answering repeated probes with identical pauses is a stronger
+         *  signal than the one the arbiter's jitter exists to hide. */
+        int escalateTrips,
+        long escalateWindowMs
     ) {}
 
     /** A server-imposed move or look, flattened out of the two packet types that
@@ -126,6 +131,13 @@ public final class SuperMinerFailsafe {
      *  the caller asks without passing the config — knows whether standing still is
      *  even wanted. */
     private FailsafeReaction lastReaction = FailsafeReaction.Pause;
+
+    private final FailsafeHistory commits = new FailsafeHistory();
+    /** The reaction {@link #commit} actually applied, which is not the configured
+     *  one once escalation has promoted it. */
+    private FailsafeReaction effectiveReaction = FailsafeReaction.Pause;
+    /** When the last commit happened, for the diagnostics token. */
+    private long lastCommitMs = NEVER;
 
     private boolean primed;
     private float prevYaw, prevPitch;
@@ -356,10 +368,23 @@ public final class SuperMinerFailsafe {
     private void commit(Config cfg, long nowMs, FailsafeType type,
                         double x, double y, double z) {
         committed = type;
-        if (cfg.reaction() == FailsafeReaction.Pause) resumeAtMs = nowMs + cfg.pauseMs();
+        lastCommitMs = nowMs;
+        commits.record(nowMs);
+
+        // AlertOnly is exempt on purpose: it exists so the operator can watch the
+        // thresholds against a live server WITHOUT the module reacting, and quietly
+        // turning it into a shutdown would defeat the only reason to select it.
+        FailsafeReaction reaction = cfg.reaction();
+        boolean escalated = reaction == FailsafeReaction.Pause
+            && commits.countWithin(cfg.escalateWindowMs(), nowMs) >= cfg.escalateTrips();
+        if (escalated) reaction = FailsafeReaction.Disable;
+        effectiveReaction = reaction;
+
+        if (reaction == FailsafeReaction.Pause) resumeAtMs = nowMs + cfg.pauseMs();
 
         String where = String.format(java.util.Locale.ROOT, "%.0f %.0f %.0f", x, y, z);
-        chat.accept("SuperMiner failsafe: " + type.label() + " (" + cfg.reaction() + ") at " + where);
+        chat.accept("SuperMiner failsafe: " + type.label()
+            + " (" + reaction + (escalated ? ", escalated" : "") + ") at " + where);
     }
 
     private void snapshot(float yaw, float pitch, double x, double y, double z, long nowMs) {
@@ -403,6 +428,14 @@ public final class SuperMinerFailsafe {
         return committed;
     }
 
+    /** The reaction actually in force for the last commit. Not the same as the
+     *  setting once repeats have promoted a Pause to a Disable — the caller must ask
+     *  here rather than reading the setting, or it will pause when the layer already
+     *  decided to stop. */
+    public FailsafeReaction effectiveReaction() {
+        return effectiveReaction;
+    }
+
     public void reset() {
         inbox.clear();
         arbiter.reset();
@@ -415,5 +448,8 @@ public final class SuperMinerFailsafe {
         resumeAtMs = NEVER;
         cameraFreeUntilMs = NEVER;
         primed = false;
+        commits.reset();
+        effectiveReaction = FailsafeReaction.Pause;
+        lastCommitMs = NEVER;
     }
 }

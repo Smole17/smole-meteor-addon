@@ -79,6 +79,11 @@ public class SuperMiner extends Module {
     private static final int FS_REACT_DELAY_MS = 2000;
     private static final int FS_REACT_DELAY_RANDOM_MS = 1500;
     private static final int FS_PAUSE_SECONDS = 30;
+    // Three interventions in a quarter of an hour is not a warp pad somebody walked
+    // past; it is a person working on this client, and answering that with a fourth
+    // identical 30-second pause is the tell.
+    private static final int FS_ESCALATE_TRIPS = 3;
+    private static final long FS_ESCALATE_WINDOW_MS = 900_000L;
 
     // =========================================================================
     // Settings
@@ -306,7 +311,8 @@ public class SuperMiner extends Module {
         FailsafeType tripped = failsafeLayer == null ? null
             : failsafeLayer.tick(failsafeConfig(), failsafeNow);
         if (tripped != null) {
-            boolean disabling = cfg.failsafe.get() && cfg.failsafeReaction.get() == FailsafeReaction.Disable;
+            boolean disabling = cfg.failsafe.get()
+                && failsafeLayer.effectiveReaction() == FailsafeReaction.Disable;
             notifications.failsafeTripped(tripped, disabling, failsafeNow);
             if (disabling) {
                 standDown();
@@ -466,7 +472,9 @@ public class SuperMiner extends Module {
             FS_CONFIRM_MS,
             FS_REACT_DELAY_MS,
             FS_REACT_DELAY_RANDOM_MS,
-            FS_PAUSE_SECONDS * 1000L
+            FS_PAUSE_SECONDS * 1000L,
+            FS_ESCALATE_TRIPS,
+            FS_ESCALATE_WINDOW_MS
         );
     }
 
