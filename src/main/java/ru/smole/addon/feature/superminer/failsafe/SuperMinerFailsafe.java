@@ -62,6 +62,9 @@ public final class SuperMinerFailsafe {
          *  {@link RotationHistory}. 0 disables echo suppression. */
         long rotationEchoWindowMs,
         double teleportThresholdBlocks,
+        /** Bar for a same-world teleport whose destination is OUTSIDE the mining
+         *  area. Lower than the in-area bar: a mine reset never puts you there. */
+        double teleportEscapeBlocks,
         double proximityRadius,
         long proximityHoldMs,
         long confirmMs,
@@ -80,6 +83,14 @@ public final class SuperMinerFailsafe {
         boolean hasRot, float yaw, float pitch,
         boolean relYaw, boolean relPitch
     ) {}
+
+    /** "Is this destination inside the configured mining area?" — asked of the
+     *  module, because {@code MiningArea} is a runtime type and this class must not
+     *  reach into it. Always true when {@code use-area} is off. */
+    @FunctionalInterface
+    public interface AreaTest {
+        boolean insideArea(double x, double y, double z);
+    }
 
     private static final long NEVER = Long.MIN_VALUE;
     /** Cap on the queue, so a disconnect storm cannot grow it without bound while
@@ -103,6 +114,8 @@ public final class SuperMinerFailsafe {
     private final RotationHistory rotationHistory = new RotationHistory();
     private final TeleportProbe teleportProbe = new TeleportProbe();
     private final ProximityProbe proximityProbe = new ProximityProbe();
+    private final WorldChangeProbe worldProbe = new WorldChangeProbe();
+    private final AreaTest areaTest;
     private final Consumer<String> chat;
     private final Queue<ServerMove> inbox = new ConcurrentLinkedQueue<>();
 
@@ -121,10 +134,12 @@ public final class SuperMinerFailsafe {
     /**
      * @param chat user-visible reporting (a chat line)
      */
-    public SuperMinerFailsafe(MinecraftClient mc, Random random, Consumer<String> chat) {
+    public SuperMinerFailsafe(MinecraftClient mc, Random random, Consumer<String> chat,
+                              AreaTest areaTest) {
         this.mc = mc;
         this.arbiter = new FailsafeArbiter(random);
         this.chat = chat;
+        this.areaTest = areaTest;
     }
 
     // =========================================================================
@@ -182,6 +197,7 @@ public final class SuperMinerFailsafe {
             // look like a teleport across half the world.
             inbox.clear();
             rotationHistory.reset();
+            worldProbe.reset();
             primed = false;
             return null;
         }
@@ -189,6 +205,31 @@ public final class SuperMinerFailsafe {
         float curYaw = player.getYaw();
         float curPitch = player.getPitch();
         double curX = player.getX(), curY = player.getY(), curZ = player.getZ();
+
+        // The world is resolved before anything else, and a change ends the tick.
+        // Every downstream comparison in this class is against the previous tick's
+        // position or rotation, and neither survives a world boundary: coordinates
+        // in two worlds are not commensurable, and the rotation arriving with a
+        // spawn is part of arriving, not somebody turning your head. Taking the
+        // same exit as an unprimed tick re-bases both against the world we are
+        // actually in now.
+        String worldKey = mc.world == null ? null : mc.world.getRegistryKey().getValue().toString();
+        if (worldProbe.observe(worldKey) == WorldChangeProbe.Verdict.CHANGED) {
+            // Cleared, not drained: the queue holds the transition itself. Netty can
+            // push the arrival packet a moment after this line, which is exactly why
+            // the snapshot below has to happen too — next tick compares that packet
+            // against a base taken in the NEW world and correctly finds no jump.
+            inbox.clear();
+            teleportProbe.reset();
+            rotationProbe.reset();
+            rotationHistory.reset();
+            if (cfg.enabled() && cfg.worldChangeCheck()) {
+                arbiter.suspect(FailsafeType.WORLD_CHANGE, nowMs,
+                    cfg.reactDelayMs(), cfg.reactDelayRandomMs());
+            }
+            snapshot(curYaw, curPitch, curX, curY, curZ, nowMs);
+            return null;
+        }
 
         if (!primed) {                       // nothing to compare against yet
             snapshot(curYaw, curPitch, curX, curY, curZ, nowMs);
@@ -258,9 +299,15 @@ public final class SuperMinerFailsafe {
                 }
             }
 
-            if (m.hasPos() && cfg.enabled() && cfg.teleportCheck()) {
-                teleportProbe.onServerPosition(ax, ay, az, prevX, prevY, prevZ, nowMs,
-                    cfg.teleportThresholdBlocks(), cfg.confirmMs());
+            if (m.hasPos()) {
+                TeleportScopePolicy.Decision scope = TeleportScopePolicy.decide(
+                    cfg.enabled() && cfg.teleportCheck(),
+                    areaTest.insideArea(ax, ay, az),
+                    cfg.teleportThresholdBlocks(), cfg.teleportEscapeBlocks());
+                if (scope.arm()) {
+                    teleportProbe.onServerPosition(ax, ay, az, prevX, prevY, prevZ, nowMs,
+                        scope.thresholdBlocks(), cfg.confirmMs());
+                }
             }
         }
     }
@@ -363,6 +410,7 @@ public final class SuperMinerFailsafe {
         rotationHistory.reset();
         teleportProbe.reset();
         proximityProbe.reset();
+        worldProbe.reset();
         committed = null;
         resumeAtMs = NEVER;
         cameraFreeUntilMs = NEVER;
