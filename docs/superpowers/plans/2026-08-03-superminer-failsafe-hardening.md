@@ -36,6 +36,10 @@ Spec: `docs/superpowers/specs/2026-08-03-superminer-failsafe-hardening-design.md
   That covers `SuperMinerFailsafe.onPacket` and the new
   `SuperMinerFailsafe.onServerScreen`. They queue or set a volatile; the client
   tick consumes.
+- **Line numbers in this plan are indicative, not authoritative.** A parallel effort
+  is committing into the same files, and each task shifts the next one's anchors.
+  Re-verify every `file:line` reference against the working tree immediately before
+  editing, and stop rather than guess if a file has moved.
 - **Baseline: 758 tests in 72 classes, all green** (measured 2026-08-03). Verify
   before starting and after every task. Note that piping gradle into `tail`/`grep`
   masks its exit code — read the `BUILD SUCCESSFUL` line, do not trust `$?`.
@@ -628,15 +632,19 @@ class TeleportScopePolicyTest {
         assertEquals(ESCAPE, d.thresholdBlocks());
     }
 
-    @Test
-    void with_no_area_configured_only_the_high_bar_exists() {
-        // MiningArea.contains returns true unconditionally when use-area is off, so
-        // free-Sweep sessions always take the in-area branch. Asserted so that
-        // behaviour is a decision and not an accident of a helper's default.
-        assertEquals(NORMAL, decide(true, true).thresholdBlocks());
-    }
 }
 ```
+
+> **Corrected during execution.** This test originally carried a fourth case,
+> `with_no_area_configured_only_the_high_bar_exists()`, asserting
+> `decide(true, true).thresholdBlocks() == NORMAL`. Review caught that its inputs
+> are byte-identical to `inside_the_mine_the_bar_is_the_high_one` and its
+> assertions a strict subset, so it could not fail independently under any
+> implementation — while its name promised coverage of a scenario (`use-area`
+> off) that the test never touched, since `MiningArea` does not appear in a pure
+> class. The human ruled the finding governs; the case was deleted. The real
+> `MiningArea.contains` interaction is exercised in Task 7, where an actual area
+> predicate exists.
 
 - [ ] **Step 2: Run it and watch it fail**
 
@@ -700,7 +708,7 @@ public final class TeleportScopePolicy {
 - [ ] **Step 4: Run the test and watch it pass**
 
 Run: `JAVA_HOME=$(/usr/libexec/java_home -v 21) ./gradlew test --tests "*TeleportScopePolicyTest"`
-Expected: `BUILD SUCCESSFUL`, 4 tests.
+Expected: `BUILD SUCCESSFUL`, 3 tests (see the correction note above).
 
 - [ ] **Step 5: Commit**
 
@@ -845,7 +853,12 @@ or reorder.**
 
 **Files:**
 - Modify: `src/main/java/ru/smole/addon/feature/superminer/runtime/MinerSettings.java`
-  (field block near `:104-112`, imports at `:1-20`, declarations at `:479-501`)
+  (field block `:106-113`, imports at `:1-20`, Failsafe declarations `:449-510`)
+
+> **Line numbers re-verified 2026-08-03 after a parallel commit (4490ed7) added a
+> `failsafe-desktop-alert` setting to this same group.** That setting is now the
+> LAST one in the Failsafe group (declared `:504-510`, field at `:113`). Everything
+> this task appends goes **after it**, not after `failsafe-world-change`.
 
 **Interfaces:**
 - Produces: `cfg.failsafeServerScreenCheck` (`Setting<Boolean>`),
@@ -864,7 +877,8 @@ import ru.smole.addon.feature.superminer.notify.ChatKeywords;
 
 - [ ] **Step 2: Declare the fields**
 
-After `public final Setting<Boolean> failsafeWorldChangeCheck;` (`:112`):
+After `public final Setting<Boolean> failsafeDesktopAlert;` (`:113`, the last
+field in the Failsafe block):
 
 ```java
     public final Setting<Boolean> failsafeServerScreenCheck;
@@ -880,7 +894,7 @@ After `public final Setting<Boolean> failsafeWorldChangeCheck;` (`:112`):
 
 - [ ] **Step 3: Flip the teleport default and rewrite its description**
 
-Replace the `failsafeTeleportCheck` block (`:479-485`) with:
+Replace the `failsafeTeleportCheck` block (`:480-486`) with:
 
 ```java
         failsafeTeleportCheck = sgFailsafe.add(new BoolSetting.Builder()
@@ -894,7 +908,7 @@ Replace the `failsafeTeleportCheck` block (`:479-485`) with:
 
 - [ ] **Step 4: Rewrite the world-change description**
 
-Replace the `failsafeWorldChangeCheck` description string (`:497`) with:
+Replace the `failsafeWorldChangeCheck` description string (`:498`) with:
 
 ```java
             .description("Trip when the world under you changes — a warp to another world of the same server, a dimension change, a proxy hop to another backend, a full rejoin. This is also what catches a teleport ACROSS worlds; the teleport check above only sees moves inside one.")
@@ -902,8 +916,9 @@ Replace the `failsafeWorldChangeCheck` description string (`:497`) with:
 
 - [ ] **Step 5: Append the three new settings**
 
-Immediately after the `failsafeWorldChangeCheck` block (`:501`), before the
-`// --- Render ---` comment:
+Immediately after the `failsafeDesktopAlert` block (which ends at `:510`), before
+the `// --- Render ---` comment at `:512`. Appending after the LAST existing
+setting in the group is what keeps every saved config intact:
 
 ```java
         failsafeServerScreenCheck = sgFailsafe.add(new BoolSetting.Builder()
@@ -981,8 +996,7 @@ across a world boundary.
 
 **Files:**
 - Modify: `src/main/java/ru/smole/addon/feature/superminer/failsafe/SuperMinerFailsafe.java`
-  (`Config` at `:51-71`, fields `:100-119`, `tick` `:175-208`, `drainInbox` `:210-266`,
-  `reset` `:359-370`)
+  (anchors move as tasks land — re-verify before editing)
 - Modify: `src/main/java/ru/smole/addon/feature/SuperMiner.java`
   (constants `:66-76`, constructor call `:221`, `failsafeConfig()` `:441-461`)
 
@@ -1158,7 +1172,7 @@ EOF
 **Files:**
 - Modify: `src/main/java/ru/smole/addon/feature/superminer/failsafe/SuperMinerFailsafe.java`
   (`Config`, fields, `commit` `:309-316`, `reset`)
-- Modify: `src/main/java/ru/smole/addon/feature/SuperMiner.java:296-313`, `failsafeConfig()`
+- Modify: `src/main/java/ru/smole/addon/feature/SuperMiner.java` (the `tripped` block, `failsafeConfig()`)
 
 **Interfaces:**
 - Consumes: `FailsafeHistory` (Task 1).
@@ -1263,7 +1277,7 @@ At the end of `failsafeConfig()`'s argument list, after `FS_PAUSE_SECONDS * 1000
             FS_ESCALATE_WINDOW_MS
 ```
 
-Replace `SuperMiner.java:300`:
+Replace the `disabling` line in the `tripped` block:
 
 ```java
             boolean disabling = cfg.failsafe.get()
@@ -1342,8 +1356,8 @@ Beside `onPacket`, under the "Netty thread" heading:
 
 - [ ] **Step 3: Consume it in `tick`**
 
-Add `pendingScreenAtMs = NEVER;` to the `player == null` branch, then insert this
-after the world-change block from Task 7 and before `drainInbox`:
+Add `pendingScreenAtMs = NEVER;` to the `player == null` branch (currently at `:206`),
+then insert this after the world-change block from Task 7 and before `drainInbox`:
 
 ```java
         if (pendingScreenAtMs != NEVER) {
@@ -1416,7 +1430,7 @@ EOF
 **Files:**
 - Modify: `src/main/java/ru/smole/addon/feature/superminer/failsafe/SuperMinerFailsafe.java`
 - Modify: `src/main/java/ru/smole/addon/feature/superminer/runtime/MinerNotifications.java`
-- Modify: `src/main/java/ru/smole/addon/feature/SuperMiner.java:296-317`, `:485-488`
+- Modify: `src/main/java/ru/smole/addon/feature/SuperMiner.java` (the `tripped` block, `onReceiveMessage`)
 
 **Interfaces:**
 - Consumes: `FailsafeHistory` (Task 1), `FailsafeType.CHAT_MENTION` (Task 5),
@@ -1507,7 +1521,7 @@ In `reset()`:
 
 - [ ] **Step 3: Add the alert**
 
-In `MinerNotifications.java`, beside `failsafeTripped`:
+In `MinerNotifications.java`, beside `failsafeTripped` (currently at `:129`):
 
 ```java
     /**
@@ -1536,7 +1550,7 @@ In `SuperMiner.java`, add the import:
 import ru.smole.addon.feature.superminer.notify.ChatWatch;
 ```
 
-Replace `onReceiveMessage` (`:485-488`):
+Replace `onReceiveMessage` (currently at `:503-508`):
 
 ```java
     /** Client thread. Every line is remembered; only some are worth reporting, and
@@ -1578,8 +1592,8 @@ Add to `failsafeConfig()`: `cfg.failsafeChatCheck.get(),` immediately after
             FS_CHAT_NOISE_WINDOW_MS
 ```
 
-Report the valve in `onTick`, immediately after the `tripped` block (`:313`) and
-before the `holdsControl` gate:
+Report the valve in `onTick`, immediately after the `tripped` block and before the
+`holdsControl` gate:
 
 ```java
         if (failsafeLayer != null && failsafeLayer.pollChatDisarmed()) {
@@ -1622,8 +1636,8 @@ weeks for want of exactly this.
 
 **Files:**
 - Modify: `src/main/java/ru/smole/addon/feature/superminer/failsafe/SuperMinerFailsafe.java`
-- Modify: `src/main/java/ru/smole/addon/feature/superminer/runtime/MinerDiagnostics.java:306-316`
-- Modify: `src/main/java/ru/smole/addon/feature/SuperMiner.java:296-298`
+- Modify: `src/main/java/ru/smole/addon/feature/superminer/runtime/MinerDiagnostics.java` (the `ChatUtils.info` diag line, currently `:306-316`)
+- Modify: `src/main/java/ru/smole/addon/feature/SuperMiner.java` (right after the failsafe tick, currently `:311-312`)
 
 **Interfaces:**
 - Consumes: `SuperMinerFailsafe` state from Tasks 7-10.
@@ -1667,7 +1681,8 @@ Add, under "Queries":
               .append('@').append((nowMs - lastCommitMs) / 1000L).append('s');
         }
         if (chatDisarmed) sb.append(" chat:off");
-        sb.append(" esc:").append(commits.countWithin(lastEscalateWindowMs, nowMs));
+        sb.append(" esc:").append(commits.countWithin(lastEscalateWindowMs, nowMs))
+          .append('/').append(lastEscalateTrips);
         return sb.toString();
     }
 ```
@@ -1696,7 +1711,7 @@ and add `failsafeToken` as the final argument, after `pinStr`.
 
 - [ ] **Step 3: Feed it from the module**
 
-In `SuperMiner.onTick`, right after the failsafe tick (`:298`):
+In `SuperMiner.onTick`, right after the failsafe tick (currently `:311-312`):
 
 ```java
         diag.failsafeToken = failsafeLayer == null ? "off" : failsafeLayer.diagToken(failsafeNow);
@@ -1749,7 +1764,7 @@ launch, enable `diagnostics` in the module's General group, and start mining.
 - [ ] **Step 2: Confirm the baseline is quiet**
 
 Watch the diag line for at least five mine-reset cycles.
-Expected: `fs none esc:0` throughout — the reset must not reach either teleport bar.
+Expected: `fs none esc:0/3` throughout — the reset must not reach either teleport bar.
 If a reset trips `TELEPORT`, `FS_TELEPORT_BLOCKS` is too low for this mine; raise it.
 
 - [ ] **Step 3: Confirm the world signal fires**

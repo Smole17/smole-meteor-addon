@@ -102,7 +102,21 @@ public final class SuperMinerFailsafe {
 
     /** "Is this destination inside the configured mining area?" — asked of the
      *  module, because {@code MiningArea} is a runtime type and this class must not
-     *  reach into it. Always true when {@code use-area} is off. */
+     *  reach into it. Always true when {@code use-area} is off.
+     *
+     *  <p>Implementations MUST ignore {@code y}. The operator's mine resets by
+     *  teleporting them 10-60 blocks straight up, in the same world, every cycle —
+     *  vertical displacement IS the reset's own signature, not a staff {@code /tp}.
+     *  A 3D containment test would read every reset as "left the area" and hand
+     *  {@link TeleportScopePolicy} its short escape bar on the reset itself,
+     *  tripping the failsafe on the very thing it must stay quiet for. So this test
+     *  is horizontal on purpose: X and Z decide whether a destination is inside the
+     *  mine, Y never does. A staff {@code /tp} worth reacting to moves a player
+     *  sideways, so the horizontal-only test still catches it; a cross-world
+     *  {@code /tp} is caught by the world-change detector before this test is ever
+     *  reached, so it never has to answer for one either. The parameter stays even
+     *  though the only implementation ignores it — dropping it would make the call
+     *  site read like a 2D test by accident rather than a deliberate one. */
     @FunctionalInterface
     public interface AreaTest {
         boolean insideArea(double x, double y, double z);
@@ -260,8 +274,14 @@ public final class SuperMinerFailsafe {
      * of the canonical staff burst, at the exact moment a commit was already armed
      * for it, and withdrawing at that point emptied the arbiter and erased the
      * commit outright. This method no longer withdraws: {@link #chatDisarmed}
-     * already stops all FUTURE suspicions, which is what disarming means; a
-     * suspicion already queued is left to commit like any other.
+     * stops all FUTURE mentions at the guard above, and the mention that closes
+     * the valve returns immediately below instead of reaching
+     * {@link FailsafeArbiter#suspect} — arming a suspicion here would be exactly
+     * the next commit {@link EscalationPolicy} needs to promote a Pause into a
+     * Disable, turning the valve's own closure into the shutdown it exists to
+     * prevent. Neither of those touches a suspicion an EARLIER, still-pending
+     * mention already queued in the arbiter; that one is left to commit like any
+     * other, which is what keeps a real staff burst intact.
      */
     public void onChatMention(Config cfg, long nowMs) {
         if (!cfg.enabled() || !cfg.chatCheck() || chatDisarmed) return;
@@ -271,6 +291,15 @@ public final class SuperMinerFailsafe {
             chatSuspicions.record(nowMs);
             if (chatSuspicions.countWithin(cfg.chatNoiseWindowMs(), nowMs) >= cfg.chatNoiseTrips()) {
                 chatDisarmed = true;
+                // Return, don't fall through to arbiter.suspect below. The valve
+                // must close ONE COMMIT BEFORE escalation, not after: this is the
+                // mention that would otherwise arm the next commit, and that next
+                // commit is exactly the one EscalationPolicy promotes to Disable.
+                // Do NOT withdraw instead of returning — FailsafeArbiter#suspect
+                // already dedups by type, so a genuine staff burst is a single
+                // queued suspicion by the time it gets here, and withdrawing would
+                // erase the very reaction this valve exists to let through.
+                return;
             }
         }
         // Raised on every mention regardless of whether it counted toward the valve:
