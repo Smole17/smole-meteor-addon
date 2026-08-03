@@ -136,9 +136,13 @@ escape teleport as `REVERTED`. The probe gains an `armedThreshold` field set in
 
 ```java
 record Decision(boolean arm, double thresholdBlocks) { }
-static Decision decide(boolean worldChanged, boolean sameWorldEnabled,
-                       boolean insideArea, double normalBlocks, double escapeBlocks)
+static Decision decide(boolean sameWorldEnabled, boolean insideArea,
+                       double normalBlocks, double escapeBlocks)
 ```
+
+No `worldChanged` parameter: the cross-world suppression in b.1 is structural —
+`tick` exits before `drainInbox` is reached — so the flag would be a dead constant
+at the only call site.
 
 `SuperMinerFailsafe` stays plumbing; the matrix is unit-tested.
 
@@ -190,7 +194,7 @@ stopped mining".
 
 "The rest of the session" means until `SuperMinerFailsafe.reset()`, which
 `SuperMiner.onActivate` and `onDeactivate` already call
-(`SuperMiner.java:223`, `:254`). Toggling the module off and on re-arms it — the
+(`SuperMiner.java:223`, `:257`). Toggling the module off and on re-arms it — the
 operator's natural response after fixing the keyword list.
 
 ---
@@ -243,17 +247,17 @@ often it has fired.
 
 ### Fix
 
-**`FailsafeHistory`** — a pure sliding-window ledger of `(FailsafeType, long ms)`
-entries, with two queries:
+**`FailsafeHistory`** — a pure sliding-window ledger of event timestamps:
 
 ```java
-void record(FailsafeType type, long nowMs)
-int countWithin(long windowMs, long nowMs)                     // any type
-int countWithin(FailsafeType type, long windowMs, long nowMs)  // one type
+void record(long nowMs)
+int countWithin(long windowMs, long nowMs)
 void reset()
 ```
 
-One class, two consumers: the escalation here and the chat-noise valve in §3.
+Deliberately type-free. One class, two *instances*: committed trips drive the
+escalation here, chat suspicions drive the valve in §3. A `FailsafeType` field
+would be constant in both.
 
 **Rule: 3 commits within 15 minutes promote the effective reaction to `Disable`,**
 even when the setting says `Pause`. Three interventions in a quarter of an hour is
@@ -270,9 +274,13 @@ boolean disabling = cfg.failsafe.get() && cfg.failsafeReaction.get() == Failsafe
 
 That must become `failsafeLayer.effectiveReaction()`: the reaction `commit()`
 actually applied, held as a field alongside `committed` and recomputed on every
-commit. `holdsControl` reads the same field, replacing today's `lastReaction`
-branch (`SuperMinerFailsafe.java:350`) — a promoted reaction has to be visible to
-both, or the module would sit in a pause while the layer believed it had disabled.
+commit.
+
+`holdsControl` needs no change. Its `lastReaction` branch
+(`SuperMinerFailsafe.java:350`) only distinguishes `AlertOnly`, which escalation
+never promotes, and a promotion to `Disable` toggles the module off inside the same
+tick — so the configured reaction and the effective one can never disagree at that
+branch.
 
 The promotion is evaluated inside `commit()`, after `FailsafeHistory.record`, so
 the trip that *reaches* the threshold is itself the one that disables. Escalation
@@ -356,8 +364,8 @@ New:
 - `WorldChangeProbeTest` — first key does not trip; repeat does not trip; a
   different key trips exactly once; blank/null never trips; `reset` re-primes.
 - `TeleportScopePolicyTest` — the full matrix of
-  `worldChanged × sameWorldEnabled × insideArea`, and that the escape threshold is
-  returned only for the outside-area case.
+  `sameWorldEnabled × insideArea`, and that the escape threshold is returned only
+  for the outside-area case.
 - `FailsafeHistoryTest` — window eviction, per-type counting, total counting, that
   an entry exactly at the window edge is handled consistently, `reset`.
 
@@ -368,8 +376,9 @@ Extended:
 - `FailsafeArbiterTest` — `SERVER_SCREEN` outranks `FORCED_ROTATION`;
   `CHAT_MENTION` loses to everything.
 
-All 202 existing tests stay green. Build on JDK 21 (`./gradlew test`) — the
-default JDK 25 breaks Lombok.
+All 758 existing tests (72 classes) stay green. Build on JDK 21
+(`JAVA_HOME=$(/usr/libexec/java_home -v 21) ./gradlew test`) — the default JDK 25
+breaks Lombok.
 
 ---
 
