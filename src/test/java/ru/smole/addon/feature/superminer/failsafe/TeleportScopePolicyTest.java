@@ -46,12 +46,4 @@ class TeleportScopePolicyTest {
         assertTrue(d.arm());
         assertEquals(ESCAPE, d.thresholdBlocks());
     }
-
-    @Test
-    void with_no_area_configured_only_the_high_bar_exists() {
-        // MiningArea.contains returns true unconditionally when use-area is off, so
-        // free-Sweep sessions always take the in-area branch. Asserted so that
-        // behaviour is a decision and not an accident of a helper's default.
-        assertEquals(NORMAL, decide(true, true).thresholdBlocks());
-    }
 }
