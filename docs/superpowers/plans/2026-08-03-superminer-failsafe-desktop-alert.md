@@ -10,6 +10,16 @@
 
 **Spec:** `docs/superpowers/specs/2026-08-03-superminer-failsafe-desktop-alert-design.md`
 
+**Coordinate with the failsafe hardening pass.** `87dc8d3` landed a second, independent
+spec — `2026-08-03-superminer-failsafe-hardening-design.md` — that adds failsafe triggers
+(chat, server-opened GUI), rescopes the teleport check, and escalates `Pause` to `Disable`
+on repeated trips. It is documentation only so far, but when it is implemented it lands in
+two of the same places as Task 3: new settings in `sgFailsafe` (same insertion region as
+`failsafe-desktop-alert`) and, for the escalation, `FailsafeReaction.java` (the file whose
+javadoc Step 6 corrects). Land these in either order, but expect to merge those two hunks
+by hand. Nothing else overlaps — new `FailsafeType` values need no change here, because
+the alert body is built from `tripped.label()` and covers whatever the enum grows.
+
 ## Global Constraints
 
 - **Build with JDK 21.** The machine's default is JDK 25, which breaks Lombok. Every Gradle command in this plan is prefixed `JAVA_HOME=$(/usr/libexec/java_home -v 21)`.
