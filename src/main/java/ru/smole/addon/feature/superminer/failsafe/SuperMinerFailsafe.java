@@ -280,7 +280,7 @@ public final class SuperMinerFailsafe {
             }
         }
 
-        TeleportProbe.Verdict tp = teleportProbe.poll(nowMs, curX, curY, curZ, cfg.teleportThresholdBlocks());
+        TeleportProbe.Verdict tp = teleportProbe.poll(nowMs, curX, curY, curZ);
         if (cfg.enabled() && cfg.teleportCheck()) {
             switch (tp) {
                 case PERSISTED -> arbiter.suspect(FailsafeType.TELEPORT, nowMs,

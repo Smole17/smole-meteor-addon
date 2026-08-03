@@ -19,6 +19,7 @@ public final class TeleportProbe {
     private boolean armed;
     private long dueMs;
     private double snapX, snapY, snapZ;
+    private double armedThreshold;
 
     /**
      * Feed a server-imposed position.
@@ -38,18 +39,24 @@ public final class TeleportProbe {
             snapY = curY;
             snapZ = curZ;
         }
+        // Across a burst the LOOSEST bar wins. The two bars mean "inside the mine"
+        // and "thrown out of it"; if either qualified, the displacement is real, and
+        // judging persistence by the stricter one would discard the very case the
+        // looser bar exists to catch.
+        armedThreshold = armed ? Math.min(armedThreshold, thresholdBlocks) : thresholdBlocks;
         armed = true;
         dueMs = nowMs + Math.max(0L, confirmMs);
         return true;
     }
 
     /** Verdict for this instant, given where we actually are now. Terminal verdicts
-     *  disarm, so each is delivered exactly once. */
-    public Verdict poll(long nowMs, double curX, double curY, double curZ, double thresholdBlocks) {
+     *  disarm, so each is delivered exactly once. Judged against the threshold this
+     *  probe armed with, not whatever the caller would use today. */
+    public Verdict poll(long nowMs, double curX, double curY, double curZ) {
         if (!armed) return Verdict.NONE;
         if (nowMs < dueMs) return Verdict.PENDING;
         armed = false;
-        return distance(snapX, snapY, snapZ, curX, curY, curZ) >= thresholdBlocks
+        return distance(snapX, snapY, snapZ, curX, curY, curZ) >= armedThreshold
             ? Verdict.PERSISTED : Verdict.REVERTED;
     }
 
