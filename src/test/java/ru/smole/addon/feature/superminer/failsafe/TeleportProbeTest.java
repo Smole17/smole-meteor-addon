@@ -92,4 +92,15 @@ class TeleportProbeTest {
         assertEquals(Verdict.PERSISTED, p.poll(CONFIRM + 10L, 25, 64, 10),
             "15 blocks from the original spot clears the 10 bar it first armed at");
     }
+
+    @Test
+    void the_loosest_bar_wins_whichever_order_it_arrives_in() {
+        // Strict first, loose second. Under a "first arming wins" rule the bar
+        // would stay at 100 and this would read REVERTED; Math.min lowers it to 10,
+        // which is what the two-bar caller depends on.
+        TeleportProbe p = new TeleportProbe();
+        assertTrue(p.onServerPosition(200, 64, 10, 10, 64, 10, 0L, 100.0, CONFIRM));
+        assertTrue(p.onServerPosition(25, 64, 10, 10, 64, 10, 10L, 10.0, CONFIRM));
+        assertEquals(Verdict.PERSISTED, p.poll(CONFIRM + 10L, 25, 64, 10));
+    }
 }
