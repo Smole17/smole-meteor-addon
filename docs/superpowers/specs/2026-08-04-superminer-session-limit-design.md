@@ -54,13 +54,13 @@ void onActivate(long nowMs);          // starts a span
 void onDeactivate(long nowMs);        // folds the open span into spentMs
 long elapsedMs(long nowMs);           // spentMs + the open span, if any
 boolean expired(long nowMs, long limitMs);   // limitMs <= 0 -> always false
-void reset();                         // spentMs = 0, span restarted if active
+void reset(long nowMs);               // spentMs = 0, open span restarted from nowMs
 ```
 
 `expired` is a question, not a trigger: it has no side effects, so the caller decides
-when the budget is actually consumed. `reset()` restarting the open span matters — the
-budget is reset the instant expiry is detected, while the module is still active, and
-the shutdown seconds that follow must not be charged to the next session.
+when the budget is actually consumed. `reset` takes `nowMs` because it may be called
+while a span is open and must not carry that span's elapsed part into the fresh
+budget.
 
 `nowMs` is `MinerClock.nowMs()`: monotonic, arbitrary origin. Only differences are
 taken here, which is exactly what that clock is safe for.
@@ -102,7 +102,8 @@ tested; the judgement it drives is in the two pure classes above.
 enum Status { RUNNING, SHUTTING_DOWN, FINISHED }
 
 void onActivate(long nowMs);
-void onDeactivate(long nowMs);   // folds the span, discards any live sequence
+void onDeactivate(long nowMs);   // folds the span, discards any live sequence,
+                                 // forfeits the budget if the limit fired
 long elapsedMs(long nowMs);
 Status tick(long nowMs);
 ```
@@ -110,21 +111,28 @@ Status tick(long nowMs);
 `tick`:
 
 - no sequence and not expired → `RUNNING`;
-- no sequence and expired → resets the budget and opens a sequence at `nowMs`, then
-  falls through to the branch below. The reset happens **here**, at detection, so a
-  shutdown interrupted by a kick or a manual toggle does not re-fire the moment the
-  module comes back. Falling through is what lets an empty command list finish in the
-  detection tick itself;
+- no sequence and expired → raises a `spent` flag and opens a sequence at `nowMs`, then
+  falls through to the branch below. Falling through is what lets an empty command list
+  finish in the detection tick itself;
 - a sequence exists → sends whatever `next(nowMs)` returns, then `FINISHED` if
   `done()`, else `SHUTTING_DOWN`.
+
+The budget is **not** zeroed at detection, it is zeroed in `onDeactivate` while the
+`spent` flag is up. Two reasons. A shutdown interrupted by a kick or a manual toggle
+still forfeits the budget, so it cannot re-fire the moment the module comes back — that
+is what the flag buys. And the elapsed time stays truthful for the seconds the shutdown
+sequence is running, so the `SESSION_END` alert that the shutdown itself produces
+reports `3.0/3.0 h` rather than a freshly zeroed `0.0/3.0 h`.
 
 ### 5.1 How a line is sent
 
 A private method, mirroring what the client does with the same text typed by hand:
 
-- leading `.` → `Commands.dispatch(line.substring(1))`, wrapped in
-  `try/catch (CommandSyntaxException)` with a `ChatUtils.warning` on failure. This is
-  what makes `.disconnect` and `.toggle <module>` available;
+- leading `.` → `Commands.dispatch(line.substring(1))`, wrapped in `try/catch
+  (Exception)` with a `ChatUtils.warning` on failure — broader than the declared
+  `CommandSyntaxException` on purpose, because a Meteor command can also throw at
+  execution time, and nothing a user types into this list may take down the tick. This
+  is what makes `.disconnect` and `.toggle <module>` available;
 - everything else → `ChatUtils.sendPlayerMsg(line)`, which itself routes a leading `/`
   to `sendChatCommand` and the rest to `sendChatMessage`.
 
@@ -192,7 +200,7 @@ about the limiter.
 | Limit lowered below the time already spent | Fires on the next tick. Intended: it is how the operator ends a session early. |
 | Budget runs out while disconnected | The module is already deactivated, so nothing runs. The span was folded at `onDeactivate`, so it fires shortly after the next activation. |
 | Budget runs out during a failsafe `Pause` | Deferred until the pause lifts (§6). |
-| Kick or manual toggle mid-sequence | `onDeactivate` discards the sequence. The budget was already reset at detection, so the next activation gets a full N hours rather than firing at once. |
+| Kick or manual toggle mid-sequence | `onDeactivate` discards the sequence and, with the `spent` flag up, zeroes the budget — so the next activation gets a full N hours rather than firing at once. |
 | Failsafe `Disable` fires in the same tick | The failsafe branch returns first and wins. The budget is untouched and the shutdown commands do not run — matching the decision that only the timer triggers them. |
 | Commands configured, limit off | Nothing ever runs; the list is invisible in the GUI. |
 | A `.` command that does not parse | Warned in chat, sequence continues to the next line. |
