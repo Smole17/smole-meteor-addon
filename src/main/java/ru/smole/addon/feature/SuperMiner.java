@@ -22,6 +22,7 @@ import ru.smole.addon.feature.superminer.MinerState;
 import ru.smole.addon.feature.superminer.failsafe.FailsafeReaction;
 import ru.smole.addon.feature.superminer.failsafe.FailsafeType;
 import ru.smole.addon.feature.superminer.failsafe.SuperMinerFailsafe;
+import ru.smole.addon.feature.superminer.notify.ChatWatch;
 import ru.smole.addon.feature.superminer.notify.NotifyEvent;
 import ru.smole.addon.feature.superminer.runtime.BlockScanner;
 import ru.smole.addon.feature.superminer.runtime.BreakDriver;
@@ -85,6 +86,10 @@ public class SuperMiner extends Module {
     // identical 30-second pause is the tell.
     private static final int FS_ESCALATE_TRIPS = 3;
     private static final long FS_ESCALATE_WINDOW_MS = 900_000L;
+    // Three matches in five minutes is not staff typing at you, it is a plugin
+    // broadcast that happens to contain your name.
+    private static final int FS_CHAT_NOISE_TRIPS = 3;
+    private static final long FS_CHAT_NOISE_WINDOW_MS = 300_000L;
 
     // =========================================================================
     // Settings
@@ -327,6 +332,10 @@ public class SuperMiner extends Module {
                 return;
             }
         }
+        if (failsafeLayer != null && failsafeLayer.pollChatDisarmed()) {
+            ChatUtils.warning("SuperMiner: chat failsafe disarmed — too many matches. Narrow failsafe-chat-keywords.");
+            notifications.chatTriggerDisarmed(failsafeNow);
+        }
         if (failsafeLayer != null && failsafeLayer.holdsControl(failsafeNow)) {
             standDown();
             return;
@@ -464,6 +473,7 @@ public class SuperMiner extends Module {
             cfg.failsafeProximityCheck.get(),
             cfg.failsafeWorldChangeCheck.get(),
             cfg.failsafeServerScreenCheck.get(),
+            cfg.failsafeChatCheck.get(),
             cfg.respectServerRotation.get(),
             FS_ROTATION_DEG,
             FS_ROTATION_ECHO_MS,
@@ -476,7 +486,9 @@ public class SuperMiner extends Module {
             FS_REACT_DELAY_RANDOM_MS,
             FS_PAUSE_SECONDS * 1000L,
             FS_ESCALATE_TRIPS,
-            FS_ESCALATE_WINDOW_MS
+            FS_ESCALATE_WINDOW_MS,
+            FS_CHAT_NOISE_TRIPS,
+            FS_CHAT_NOISE_WINDOW_MS
         );
     }
 
@@ -511,10 +523,23 @@ public class SuperMiner extends Module {
         if (failsafeLayer != null) failsafeLayer.onWorldChange(failsafeConfig(), nowMs());
     }
 
-    /** Client thread. Every line is remembered; only some are worth reporting. */
+    /** Client thread. Every line is remembered; only some are worth reporting, and
+     *  fewer still are worth reacting to.
+     *
+     *  <p>The failsafe branch deliberately does NOT go through
+     *  {@code notifications.onChatLine}: that method returns early unless the Discord
+     *  bot is configured, and the failsafe must work on a client that has never been
+     *  paired. */
     @EventHandler
     private void onReceiveMessage(ReceiveMessageEvent event) {
-        notifications.onChatLine(event.getMessage().getString());
+        String line = event.getMessage().getString();
+        notifications.onChatLine(line);
+
+        SuperMinerFailsafe f = failsafeLayer;
+        if (f == null || mc.player == null) return;
+        if (ChatWatch.isAboutMe(line, mc.player.getGameProfile().name(), cfg.failsafeChatKeywords())) {
+            f.onChatMention(failsafeConfig(), nowMs());
+        }
     }
 
     /** Main client thread, not netty: {@code ClientConnection} only stores the

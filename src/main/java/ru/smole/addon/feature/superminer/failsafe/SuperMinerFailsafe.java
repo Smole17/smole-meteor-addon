@@ -56,6 +56,7 @@ public final class SuperMinerFailsafe {
         boolean proximityCheck,
         boolean worldChangeCheck,
         boolean serverScreenCheck,
+        boolean chatCheck,
         /** Independent of {@link #enabled}: never fight a server-imposed look. */
         boolean respectServerRotation,
         float rotationThresholdDeg,
@@ -76,7 +77,11 @@ public final class SuperMinerFailsafe {
          *  Disable. Answering repeated probes with identical pauses is a stronger
          *  signal than the one the arbiter's jitter exists to hide. */
         int escalateTrips,
-        long escalateWindowMs
+        long escalateWindowMs,
+        /** Chat suspicions inside {@link #chatNoiseWindowMs} that disarm the chat
+         *  detector for the session. */
+        int chatNoiseTrips,
+        long chatNoiseWindowMs
     ) {}
 
     /** A server-imposed move or look, flattened out of the two packet types that
@@ -139,6 +144,10 @@ public final class SuperMinerFailsafe {
     private FailsafeReaction effectiveReaction = FailsafeReaction.Pause;
     /** When the last commit happened, for the diagnostics token. */
     private long lastCommitMs = NEVER;
+
+    private final FailsafeHistory chatSuspicions = new FailsafeHistory();
+    private boolean chatDisarmed;
+    private boolean chatDisarmReported;
 
     private boolean primed;
     private float prevYaw, prevPitch;
@@ -209,6 +218,43 @@ public final class SuperMinerFailsafe {
     public void onWorldChange(Config cfg, long nowMs) {
         if (!cfg.enabled() || !cfg.worldChangeCheck()) return;
         arbiter.suspect(FailsafeType.WORLD_CHANGE, nowMs, cfg.reactDelayMs(), cfg.reactDelayRandomMs());
+    }
+
+    /**
+     * A chat line was aimed at us. Client thread — Meteor posts
+     * {@code ReceiveMessageEvent} from the chat HUD, so unlike the packet and screen
+     * paths this one needs no queue.
+     *
+     * <p>The valve is the reason this trigger is safe to offer at all. Whether a
+     * line "names you" is decided by a rule this addon cannot audit against an
+     * unknown server: an auto-sell plugin broadcasting {@code <you> sold 1000$} once
+     * a minute contains your name, and {@code ChatWatch} documents that a custom
+     * chat format reads your own outgoing messages back as mentions. Either would
+     * wedge the module permanently, and the failure would present to the operator as
+     * "it mysteriously stopped mining". Counting SUSPICIONS rather than commits lets
+     * the valve close before the escalation in {@link #commit} turns the noise into
+     * a shutdown.
+     */
+    public void onChatMention(Config cfg, long nowMs) {
+        if (!cfg.enabled() || !cfg.chatCheck() || chatDisarmed) return;
+
+        chatSuspicions.record(nowMs);
+        if (chatSuspicions.countWithin(cfg.chatNoiseWindowMs(), nowMs) >= cfg.chatNoiseTrips()) {
+            chatDisarmed = true;
+            arbiter.withdraw(FailsafeType.CHAT_MENTION);
+            return;
+        }
+        arbiter.suspect(FailsafeType.CHAT_MENTION, nowMs,
+            cfg.reactDelayMs(), cfg.reactDelayRandomMs());
+    }
+
+    /** True exactly once, on the first tick after the valve closed, so the caller can
+     *  report it. Silence here would be the worst possible outcome: a disarmed
+     *  detector that nobody knows is disarmed. */
+    public boolean pollChatDisarmed() {
+        if (!chatDisarmed || chatDisarmReported) return false;
+        chatDisarmReported = true;
+        return true;
     }
 
     /**
@@ -475,5 +521,8 @@ public final class SuperMinerFailsafe {
         effectiveReaction = FailsafeReaction.Pause;
         lastCommitMs = NEVER;
         pendingScreenAtMs = NEVER;
+        chatSuspicions.reset();
+        chatDisarmed = false;
+        chatDisarmReported = false;
     }
 }

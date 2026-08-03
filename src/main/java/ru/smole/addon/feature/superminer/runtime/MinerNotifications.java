@@ -141,6 +141,20 @@ public final class MinerNotifications {
             .withFields(sessionFields(nowMs)));
     }
 
+    /**
+     * The chat trigger matched so often it must be matching routine server traffic,
+     * so it disarmed itself. CRITICAL because the operator has to act: a silently
+     * disabled detector is worse than one that was never enabled.
+     */
+    public void chatTriggerDisarmed(long nowMs) {
+        notify(NotifyEvent.of(NotifyKind.FAILSAFE, "Chat failsafe disarmed",
+                "Too many chat matches in a short window — it is matching routine "
+                    + "server traffic, not staff. Narrow failsafe-chat-keywords, then "
+                    + "re-toggle the module to re-arm it.")
+            .withSeverity(Severity.CRITICAL)
+            .withFields(sessionFields(nowMs)));
+    }
+
     /** Client thread. Every line is remembered; only some are worth reporting. */
     public void onChatLine(String line) {
         chatWatch.record(line);
