@@ -13,12 +13,14 @@ import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.meteorclient.systems.modules.Modules;
 import meteordevelopment.meteorclient.utils.player.ChatUtils;
 import meteordevelopment.orbit.EventHandler;
+import net.minecraft.network.packet.s2c.play.PlayerPositionLookS2CPacket;
 import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.BlockPos;
 import ru.smole.addon.SmoleAddon;
 import ru.smole.addon.event.inventory.InventoryOpenEvent;
 import ru.smole.addon.event.network.DisconnectEvent;
 import ru.smole.addon.feature.superminer.MinerState;
+import ru.smole.addon.feature.superminer.RelocationWatch;
 import ru.smole.addon.feature.superminer.failsafe.FailsafeReaction;
 import ru.smole.addon.feature.superminer.failsafe.FailsafeType;
 import ru.smole.addon.feature.superminer.failsafe.SuperMinerFailsafe;
@@ -164,7 +166,7 @@ public class SuperMiner extends Module {
         () -> this.stateMachine.targetBlock(), () -> this.stateMachine.crosshairOnTarget());
 
     /** The routeless walker: octant steering, one-block climbs, key writes. @see Walker */
-    final Walker walker = new Walker(cfg, head);
+    final Walker walker = new Walker(cfg, head, diag);
 
     /** What to mine and where to walk. @see TargetSelector */
     final TargetSelector selector = new TargetSelector(cfg, scanner, descent, exclusions, head, diag);
@@ -176,13 +178,24 @@ public class SuperMiner extends Module {
      *  unbreakable-block escape above. */
     private int stuckWatchTicks = 0;
 
+    /** "The server just moved me." @see RelocationWatch */
+    private final RelocationWatch relocation = new RelocationWatch();
+    /** Set by the watch as early in the tick as possible, acted on once the tick's
+     *  stand-down gates have all passed. Kept as a field and not a local because
+     *  those gates {@code return}, and a relocation that arrives while a screen is
+     *  open is still a relocation when the screen closes. */
+    private boolean relocated = false;
+
     /** When to drop to the next band. @see LayerPlanner */
     final LayerPlanner layers = new LayerPlanner(cfg, area, scanner, exclusions, selector, path,
         () -> this.stateMachine.state());
 
     /** The IDLE/MINING/WALKING/RETURNING machine; see {@link MinerStateMachine}. */
     private final MinerStateMachine stateMachine = new MinerStateMachine(
-        cfg, area, scanner, descent, selector, head, walker, breaker, path, diag);
+        cfg, area, scanner, descent, selector, head, walker, breaker, path, diag,
+        // Safe as a method reference and not a lambda: `layers` is declared above
+        // this field, so it is already constructed by the time this runs.
+        layers::exhausted);
 
     // =========================================================================
     // Constructor
@@ -235,6 +248,8 @@ public class SuperMiner extends Module {
         diag.reset();
         bpsWatchId = Long.MIN_VALUE;
         stuckWatchTicks = 0;
+        relocation.reset();
+        relocated = false;
 
         walker.reset();
         manualObserver.reset();
@@ -318,6 +333,12 @@ public class SuperMiner extends Module {
         long notifyNow = nowMs();
 
         if (mc.player == null || mc.world == null) return;
+
+        // Polled here, before every gate below that can return: the watch measures
+        // against the previous tick's position, so skipping ticks would let the
+        // anchor go stale and read an ordinary walk as a teleport later. Acting on
+        // it waits until those gates have passed — see onRelocated.
+        if (relocation.poll(mc.player.getX(), mc.player.getY(), mc.player.getZ())) relocated = true;
 
         notifications.recordPosition(mc.player.getX(), mc.player.getY(), mc.player.getZ());
         notifications.poll(notifyNow);
@@ -404,6 +425,15 @@ public class SuperMiner extends Module {
 
         if (mc.player.getAbilities().creativeMode) return;
         if (cfg.onlyPickaxe.get() && !isHoldingPickaxe()) return;
+
+        // Answered here and not where it is detected: everything it touches is
+        // mining state, and there is no point re-deciding it on a tick that is
+        // standing down anyway. It runs BEFORE the break watch below, which is
+        // keyed to a block the crosshair was on in the old location.
+        if (relocated) {
+            relocated = false;
+            onRelocated();
+        }
 
         // The scanner drops whatever the world has invalidated since last tick and
         // reports the block that finished breaking, if one did.
@@ -500,6 +530,49 @@ public class SuperMiner extends Module {
     // Gates and glue
     // =========================================================================
 
+    /**
+     * The server relocated us — on the operator's mine, the reset lifting the player
+     * onto the roof of a freshly regenerated mine.
+     *
+     * <p>Free-Sweep had no such event, and the cost of not having one was the
+     * reported "thinks for a couple of seconds after a reset, then starts digging".
+     * Nothing was broken; everything was simply still describing where the body used
+     * to be, and each belief expired on its own timer instead of on the move:
+     *
+     * <ul>
+     *   <li>the scan set, centred on the old position, so nothing read as reachable
+     *       and the machine sat in IDLE with the camera released (that is the "stands
+     *       still, head does not move" half of the report) — now invalidated by
+     *       distance in {@code BlockScanner.tickScan};
+     *   <li>the layer dwell, whose hard gap the teleport's own change of feet Y had
+     *       just armed, refusing the floor — which on a mine roof is the only mass
+     *       there is (see {@code DescentGovernor.onRelocated});
+     *   <li>the sweep latches, the walk target and the route search
+     *       ({@code MinerStateMachine.onRelocated});
+     *   <li>the exclusion sets, scored against a mine that no longer exists: after a
+     *       regeneration a block that would not break before is simply a new block;
+     *   <li>the committed aim reference, which {@code AimReferencePolicy} tests
+     *       horizontally and so cannot notice a purely vertical lift at all.
+     * </ul>
+     *
+     * <p>Area mode has done this for its own layers all along
+     * ({@code LayerPlanner.recalculateLayerIfNeeded}, "mine reset teleports, falls");
+     * this is the same event for the mode that never had one.
+     */
+    private void onRelocated() {
+        stateMachine.onRelocated();
+        descent.onRelocated(mc.player.getBlockPos().getY());
+        exclusions.reset();
+        selector.reset();
+        head.aimRefValid = false;
+        // The scan set is what every decision later in this tick reads, so refresh it
+        // here rather than leaving it to tickScan's own move trigger further down:
+        // both would fire, and doing it now keeps the ordering obvious.
+        scanner.rescan();
+        bpsWatchId = Long.MIN_VALUE;
+        stuckWatchTicks = 0;
+    }
+
     private boolean isHoldingPickaxe() {
         if (mc.player == null) return false;
         String itemName = mc.player.getMainHandStack().getItem().getName().getString().toLowerCase();
@@ -555,6 +628,12 @@ public class SuperMiner extends Module {
      *  or the player off the client thread is a data race. */
     @EventHandler
     private void onPacketReceive(PacketEvent.Receive event) {
+        // Stamp only — the watch measures the displacement on the client thread,
+        // where reading the player is legal. Deliberately independent of the
+        // failsafe below: the invalidation this drives has to happen whether or not
+        // the operator has any failsafe detector switched on.
+        if (event.packet instanceof PlayerPositionLookS2CPacket) relocation.onServerPosition();
+
         SuperMinerFailsafe f = failsafeLayer;
         if (f != null) f.onPacket(event.packet);
     }
