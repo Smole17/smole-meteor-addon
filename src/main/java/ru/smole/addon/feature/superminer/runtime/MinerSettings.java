@@ -74,6 +74,7 @@ public final class MinerSettings {
     public final Setting<Boolean> layerMining;
     public final Setting<Integer> layerHeight;
     public final Setting<Boolean> topToBottom;
+    public final Setting<Integer> layerClearPercent;
 
     // --- Rotation ---
 
@@ -290,6 +291,15 @@ public final class MinerSettings {
             .name("top-to-bottom")
             .description("Mine from top to bottom (ON) or bottom to top (OFF).")
             .defaultValue(true)
+            .visible(() -> useArea.get() && layerMining.get())
+            .build()
+        );
+
+        layerClearPercent = sgArea.add(new IntSetting.Builder()
+            .name("layer-clear-percent")
+            .description("How much of the current layer has to be gone before the bot may drop to the next one. It does not drop the instant the threshold is met: it drops once the threshold is met AND there is nothing left to mine within reach, so it finishes the face around it and falls, instead of trekking across the mine picking off the last scattered blocks one at a time - the slowest and least human part of every layer. Mining a layer perfectly is not the goal; ~20 blocks a second is, and grazing the layer below on the way down is fine. A layer left with a remnant is written off and never returned to (the bot cannot climb back up), and when there is no layer left below it, the bot stands still and waits for the mine to reset rather than scavenging the last three blocks. 100 = mine every layer clean, exactly as before. 0 = mine what is in reach, then drop.")
+            .defaultValue(75)
+            .min(0).max(100).sliderRange(0, 100)
             .visible(() -> useArea.get() && layerMining.get())
             .build()
         );
