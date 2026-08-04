@@ -135,7 +135,8 @@ public class SuperMiner extends Module {
 
     /** The per-second throughput/stall readout and its counters. @see MinerDiagnostics */
     final MinerDiagnostics diag = new MinerDiagnostics(cfg, descent, exclusions,
-        () -> this.stateMachine.state(), () -> this.layers.layerTrekTicks());
+        () -> this.stateMachine.state(), () -> this.layers.layerTrekTicks(),
+        () -> this.layers.statusToken());
     private long bpsWatchId = Long.MIN_VALUE; // block under the crosshair we're breaking (accurate BPS count)
 
     // --- Manual-mining observation (debug-observe-manual) ---

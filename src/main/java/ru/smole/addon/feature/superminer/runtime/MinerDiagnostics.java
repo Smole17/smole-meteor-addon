@@ -47,6 +47,8 @@ public final class MinerDiagnostics {
     private final MinerExclusions exclusions;
     private final Supplier<MinerState> state;
     private final IntSupplier layerTrekTicks;
+    /** The band readout, formatted by its owner. @see LayerPlanner#statusToken */
+    private final Supplier<String> layerStatus;
 
     private long winStartMs = 0;
     private MinerState lastState = null;
@@ -71,6 +73,18 @@ public final class MinerDiagnostics {
     /** Failsafe readout, written by the module each tick rather than derived here:
      *  the layer is constructed after this class and is nullable. */
     public String failsafeToken = "off";
+
+    /** Step-up hops actually taken this window, and ticks a hop was wanted at a face
+     *  too tall to mount. Both halves are needed: "0 refused" alone cannot tell a
+     *  bot that stopped attempting the impossible climb from one that stopped
+     *  walking into faces at all, and "hops taken 0" alone cannot tell a fix from a
+     *  jump that got gated off entirely. The offender names the face — the report
+     *  this token exists for is "it tries to jump onto 2 blocks", and the honest
+     *  answer to it is a rise, printed. */
+    public int hopsTaken = 0;
+    public int hopsRefused = 0;
+    public String hopBlockId = null;
+    public int hopDx, hopDy, hopDz;
 
     public int pinFires = 0;                   // body-pin watchdog fires this window
     /** The block the body was last pinned against, and where it sits relative to the
@@ -118,12 +132,14 @@ public final class MinerDiagnostics {
     public final int[] blockedSinceBreak = new int[BreakBlocker.values().length];
 
     public MinerDiagnostics(MinerSettings cfg, DescentGovernor descent, MinerExclusions exclusions,
-                            Supplier<MinerState> state, IntSupplier layerTrekTicks) {
+                            Supplier<MinerState> state, IntSupplier layerTrekTicks,
+                            Supplier<String> layerStatus) {
         this.cfg = cfg;
         this.descent = descent;
         this.exclusions = exclusions;
         this.state = state;
         this.layerTrekTicks = layerTrekTicks;
+        this.layerStatus = layerStatus;
     }
 
     public void reset() {
@@ -161,12 +177,12 @@ public final class MinerDiagnostics {
      */
     public void logConfig() {
         String line = String.format(
-            "[SM cfg] mode %s | area %s (layer %s h%d t2b %s) | range %.1f near %.1f | "
+            "[SM cfg] mode %s | area %s (layer %s h%d t2b %s clear %d%%) | range %.1f near %.1f | "
                 + "maxDepth %d dwell %d | rotate %s pitch %.0f..%.0f | "
                 + "path %s autoWalk %s jump %s sprint %s | pauseWhileMoving %s creep %s sneak %s | "
                 + "list %s (wl %d bl %d) | onlyPickaxe %s | returnToArea %s",
             cfg.mineMode.get(), cfg.useArea.get(), cfg.layerMining.get(), cfg.layerHeight.get(),
-            cfg.topToBottom.get(), cfg.range.get(), cfg.nearMassGate(),
+            cfg.topToBottom.get(), cfg.layerClearPercent.get(), cfg.range.get(), cfg.nearMassGate(),
             cfg.maxDescentDepth.get(), cfg.layerDwellTicks.get(),
             cfg.rotate.get(), cfg.minPitch.get(), cfg.maxPitch.get(),
             cfg.usePathfinder.get(), cfg.autoWalk.get(), cfg.allowJump.get(), cfg.allowSprint.get(),
@@ -183,6 +199,28 @@ public final class MinerDiagnostics {
         Arrays.fill(blockedSinceBreak, 0);
         if (!enabled()) return;
         if (belowFeet) brokeDown++; else brokeFlat++;
+    }
+
+    /** A step-up hop left the ground this tick. */
+    public void hopTaken() {
+        if (!enabled()) return;
+        hopsTaken++;
+    }
+
+    /**
+     * A hop was wanted this tick and the face was too tall to mount. Names the
+     * offending block, so the next session's log says which face rather than only
+     * how often.
+     */
+    public void hopRefused(BlockPos face) {
+        if (!enabled()) return;
+        hopsRefused++;
+        if (face == null || mc.world == null || mc.player == null) return;
+        BlockPos feet = mc.player.getBlockPos();
+        hopBlockId = Registries.BLOCK.getId(mc.world.getBlockState(face).getBlock()).toString();
+        hopDx = face.getX() - feet.getX();
+        hopDy = face.getY() - feet.getY();
+        hopDz = face.getZ() - feet.getZ();
     }
 
     /** Record what this walking tick did; the first call each tick wins. */
@@ -288,6 +326,11 @@ public final class MinerDiagnostics {
             ? Math.min(descent.layerAgeTicks(), dwellSet) + "/" + dwellSet
                 + " dw" + (winTicks > 0 ? dwellTicks * 100 / winTicks : 0) + "%"
             : "off";
+        // Band readout: index/total, how much of the band is gone against the
+        // threshold that would let it go, and how many bands have been written off.
+        // "wait" is the one that matters most in a silent log — it separates a miner
+        // deliberately idle at a worked-out mine from a wedged one.
+        String layerStr = layerStatus.get();
         // Break-gate census: every sweep tick that made no progress, by reason.
         // Only non-zero blockers are listed (the line is already chat-width), and
         // "-" means the sweep was never gated this window — which itself rules the
@@ -307,17 +350,23 @@ public final class MinerDiagnostics {
         // waiting out the no-progress clock. See MineGate.
         String gateStr = MineGate.census(mineGate)
             + BreakGatePolicy.offenderTag(gateBlockId, gateDx, gateDy, gateDz);
+        // Climb readout: hops taken / hops refused as unmountable, plus the last face
+        // that refused one. The reported bug was jumping at things a vanilla jump can
+        // never clear, and a jump key is invisible in every other counter on this line
+        // — a bounce at a wall and a legitimate trek both render as walking ticks.
+        String hopStr = hopsTaken + "/" + hopsRefused
+            + BreakGatePolicy.offenderTag(hopBlockId, hopDx, hopDy, hopDz);
         ChatUtils.info("[SM diag %.1fs] %.1f BPS (down %d / flat %d) | eases/blk %.1f snap %d/%d | "
                 + "stall %d | state M%d W%d I%d flips %d | fwd %d%% front %d%% reseed %d depth %s "
-                + "| dwell %s | cand~%.1f | stuck %d/%d | latch %d xtgt %d "
-                + "| blk %s | wpr %d trek %d | wlk %s | froze %d | why %s | pin %s | fs %s",
+                + "| dwell %s | layer %s | cand~%.1f | stuck %d/%d | latch %d xtgt %d "
+                + "| blk %s | wpr %d trek %d | wlk %s | froze %d | why %s | pin %s | hop %s | fs %s",
             elapsed / 1000.0, bps, brokeDown, brokeFlat, easesPerBlock,
             snaps, transitions,
             stallTicks, miningTicks, walkingTicks, idleTicks,
-            stateFlips, fwdPct, frontPct, reseeds, depthStr, dwellStr,
+            stateFlips, fwdPct, frontPct, reseeds, depthStr, dwellStr, layerStr,
             avgCand, stuckExcluded, exclusions.stuckSize(), latchTicks,
             noBlockTargetTicks, blkStr, walkPastReachable, layerTrekTicks.getAsInt(), wlkStr,
-            walkFrozenTicks, gateStr, pinStr, failsafeToken);
+            walkFrozenTicks, gateStr, pinStr, hopStr, failsafeToken);
 
         winStartMs = now;
         clearWindow();
@@ -332,9 +381,11 @@ public final class MinerDiagnostics {
         latchTicks = noBlockTargetTicks = cappedTicks = 0;
         dwellTicks = pinFires = 0;
         walkFrozenTicks = 0;
+        hopsTaken = hopsRefused = 0;
         wlBlockId = null;
         pinBlockId = null;
         gateBlockId = null;
+        hopBlockId = null;
         Arrays.fill(blocked, 0);
         Arrays.fill(walkBranch, 0);
         Arrays.fill(mineGate, 0);
