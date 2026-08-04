@@ -1,7 +1,6 @@
 package ru.smole.addon.feature.superminer;
 
 import org.junit.jupiter.api.Test;
-
 import ru.smole.addon.feature.superminer.RotationSlew.Aim;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -225,8 +224,15 @@ class RotationSlewTest {
         // when driving stops, so an alt-tab / GC pause / chunk hitch mid-drive hands
         // advance() the whole wall-clock gap. Integrated, that is maxSpeed * gap
         // degrees in one packet — 1800 at a two-second stall.
-        float bound = MAX_SPEED * RotationSlew.MAX_FRAME_SEC + 1e-3f;
-        for (float gap : new float[]{0.11f, 0.2f, 0.5f, 1f, 2f, 5f, 10f, 120f}) {
+        //
+        // The bound is the module's own speed ceiling over the time that actually
+        // elapsed, and a genuine stall (past STALL_FRAME_SEC) is additionally clamped to
+        // one MAX_FRAME_SEC frame. A merely slow frame is NOT clamped — see
+        // a_slow_client_is_tracked_in_full_instead_of_falling_behind_every_frame for why
+        // clamping those was what made the head reverse — but it is still bounded by the
+        // ceiling, which is the invariant AimModulo360 cares about.
+        for (float gap : new float[]{0.11f, 0.2f, 0.26f, 0.5f, 1f, 2f, 5f, 10f, 120f}) {
+            float bound = Math.min(MAX_SPEED * gap, RotationSlew.MAX_RAW_STEP_DEG) + 1e-3f;
             RotationSlew s = new RotationSlew();
             float[] head = {0f, 0f};
             run(s, head, i -> 500f * i * DT, 60);   // moving at full sweep speed when it hits
@@ -286,6 +292,92 @@ class RotationSlewTest {
         }
         assertEquals(500f * 59 * dt10, yaw, 5.0f,
             "a constant-speed sweep is still tracked with no meaningful lag at 10 fps");
+    }
+
+    /** Drive a constant-speed sweep at a given frame time and report the worst lag
+     *  behind the command and whether the head ever stepped backwards. */
+    private static float[] sweepAt(float dt, int frames) {
+        RotationSlew s = new RotationSlew();
+        float yaw = 0f, pitch = 0f;
+        float worstLag = 0f;
+        float reversals = 0f;
+        for (int i = 0; i < frames; i++) {
+            float want = 500f * i * dt;
+            Aim a = s.advance(yaw, pitch, want, 0f, dt, TAU, MAX_SPEED);
+            float step = a.yaw() - yaw;
+            yaw = a.yaw();
+            pitch = a.pitch();
+            if (i > 3) {
+                if (step < 0f) reversals++;
+                worstLag = Math.max(worstLag, Math.abs(want - yaw));
+            }
+        }
+        return new float[] {worstLag, reversals, yaw};
+    }
+
+    @Test
+    void a_slow_client_is_tracked_in_full_instead_of_falling_behind_every_frame() {
+        // Below 10 fps every frame used to exceed MAX_FRAME_SEC and take the stall
+        // branch, which zeroed the carried velocity AND clamped the step. The command
+        // still advanced by the whole wall-clock frame, so the head lost the difference
+        // on every single frame and the lag grew without bound: simulated at 6 fps it
+        // reached 420 degrees, at which point the wrapped error flips sign and the head
+        // physically reverses between frames. That is the low-frame-rate shake.
+        for (float dt : new float[] {0.125f, 1f / 6f, 0.25f}) {   // 8, 6 and 4 fps
+            float[] r = sweepAt(dt, 80);
+            assertEquals(0f, r[1], "at dt=" + dt + "s the head reversed direction " + r[1] + " times");
+            assertTrue(r[0] < 45f,
+                "at dt=" + dt + "s the head fell " + r[0] + " deg behind a constant sweep");
+        }
+    }
+
+    @Test
+    void a_slow_client_still_arrives_where_the_command_went() {
+        // Bounded lag is only half of it — the head has to end up on the command, not
+        // merely near it. 4 fps over 80 frames is 20 s of sweeping.
+        float dt = 0.25f;
+        float[] r = sweepAt(dt, 80);
+        assertEquals(500f * 79 * dt, r[2], 45f,
+            "a constant-speed sweep is still followed to its end at 4 fps");
+    }
+
+    @Test
+    void no_frame_ever_emits_a_raw_step_an_anticheat_would_flag() {
+        // The invariant that survives the slow-frame relaxation: whatever the frame time
+        // and the speed ceiling ask for between them, one frame never puts more than
+        // MAX_RAW_STEP_DEG of yaw in a single packet. Swept across the settings range —
+        // sweep-speed maxes at 1200, which resolves to an 1800 deg/s ceiling.
+        for (float ceiling : new float[] {600f, 900f, 1350f, 1800f}) {
+            for (float dt : new float[] {0.05f, 0.1f, 0.125f, 0.2f, 0.25f, 0.4f, 1f, 5f}) {
+                RotationSlew s = new RotationSlew();
+                float yaw = 0f, pitch = 0f;
+                for (int i = 0; i < 40; i++) {
+                    // A command running away at the ceiling — the worst case the head is
+                    // ever asked to chase.
+                    Aim a = s.advance(yaw, pitch, ceiling * (i + 1) * dt, 0f, dt, TAU, ceiling);
+                    float step = Math.abs(a.yaw() - yaw);
+                    assertTrue(step <= RotationSlew.MAX_RAW_STEP_DEG + 1e-3f,
+                        "ceiling " + ceiling + " at dt=" + dt + "s emitted " + step + " deg in one frame");
+                    yaw = a.yaw();
+                    pitch = a.pitch();
+                }
+            }
+        }
+    }
+
+    @Test
+    void a_real_stall_is_still_clamped_even_though_a_slow_frame_is_not() {
+        // The relaxation must not reopen the whip the stall clamp closed. A gap past
+        // STALL_FRAME_SEC still drops the velocity and advances by one clamped frame.
+        RotationSlew s = new RotationSlew();
+        float[] head = {0f, 0f};
+        run(s, head, i -> 500f * i * DT, 60);
+        float before = head[0];
+        Aim a = s.advance(head[0], head[1], before + 3000f, 0f,
+                          RotationSlew.STALL_FRAME_SEC + 0.05f, TAU, MAX_SPEED);
+        float step = Math.abs(a.yaw() - before);
+        assertTrue(step <= MAX_SPEED * RotationSlew.MAX_FRAME_SEC + 1f,
+            "a stall still yields at most one clamped frame of travel, got " + step);
     }
 
     @Test

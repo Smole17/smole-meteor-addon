@@ -1,16 +1,14 @@
 package ru.smole.addon.feature.superminer.notify;
 
+import org.junit.jupiter.api.Test;
+
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.function.BiConsumer;
 
-import org.junit.jupiter.api.Test;
-
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * The seam. What is worth testing here is the ordering: that a message still goes out
@@ -26,10 +24,12 @@ class AlertNotifierTest {
     /** Records what was posted, as text so assertions read plainly. */
     private static final class FakeTransport implements AlertNotifier.Transport {
         final List<String> bodies = new ArrayList<>();
+        final List<String> contentTypes = new ArrayList<>();
 
         @Override
         public void post(String url, String contentType, byte[] body, long nowMs) {
             bodies.add(new String(body, StandardCharsets.UTF_8));
+            contentTypes.add(contentType);
         }
     }
 
@@ -147,6 +147,34 @@ class AlertNotifierTest {
     }
 
     @Test
+    void a_message_with_no_attachment_is_sent_as_plain_json() {
+        // multipart carries image parts. With none to carry it is an envelope around a
+        // body that could have been sent as itself, and `payload_json` is documented as
+        // the companion to a file upload. Text-only alerts are the majority of alerts,
+        // so this is the path that has to be unambiguous.
+        FakeShots shots = new FakeShots();
+        FakeTransport transport = new FakeTransport();
+        notifier(shots, transport).post(
+            NotifyEvent.of(NotifyKind.SESSION_START, "Started", "d"), cfg(true, false), Q, 0L);
+
+        assertEquals("application/json", transport.contentTypes.get(0));
+        assertTrue(transport.bodies.get(0).startsWith("{"), transport.bodies.get(0));
+        assertFalse(transport.bodies.get(0).contains("payload_json"));
+    }
+
+    @Test
+    void a_capture_that_fails_falls_back_to_plain_json_too() {
+        FakeShots shots = new FakeShots();
+        FakeTransport transport = new FakeTransport();
+        notifier(shots, transport).post(
+            NotifyEvent.of(NotifyKind.DEATH, "Died", "d"), cfg(true, false), Q, 0L);
+        shots.deliver(null, null);
+
+        assertEquals("application/json", transport.contentTypes.get(0));
+        assertTrue(transport.bodies.get(0).contains("\"title\":\"Died\""));
+    }
+
+    @Test
     void a_successful_capture_is_attached_and_referenced_by_the_embed() {
         FakeShots shots = new FakeShots();
         FakeTransport transport = new FakeTransport();
@@ -157,7 +185,8 @@ class AlertNotifierTest {
         String body = transport.bodies.get(0);
         assertTrue(body.contains("attachment://game.jpg"), body);
         assertTrue(body.contains("filename=\"game.jpg\""), body);
-        assertTrue(body.contains("multipart") || body.contains("--BOUND"), body);
+        assertTrue(body.contains("--BOUND"), body);
+        assertEquals("multipart/form-data; boundary=BOUND", transport.contentTypes.get(0));
     }
 
     @Test

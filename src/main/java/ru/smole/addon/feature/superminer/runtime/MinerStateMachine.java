@@ -1,36 +1,18 @@
 package ru.smole.addon.feature.superminer.runtime;
 
-import java.util.ArrayList;
-import java.util.List;
-import java.util.function.BooleanSupplier;
-
 import net.minecraft.client.MinecraftClient;
-import java.util.Random;
 import net.minecraft.component.DataComponentTypes;
 import net.minecraft.registry.Registries;
 import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
-import ru.smole.addon.feature.superminer.AimConditioningPolicy;
-import ru.smole.addon.feature.superminer.AimReferencePolicy;
-import ru.smole.addon.feature.superminer.BodyPinPolicy;
-import ru.smole.addon.feature.superminer.BreakBlocker;
-import ru.smole.addon.feature.superminer.BreakGatePolicy;
-import ru.smole.addon.feature.superminer.ClimbPolicy;
-import ru.smole.addon.feature.superminer.DigDownStancePolicy;
-import ru.smole.addon.feature.superminer.EaseRotation;
-import ru.smole.addon.feature.superminer.FrontDrillPolicy;
-import ru.smole.addon.feature.superminer.MineGate;
-import ru.smole.addon.feature.superminer.MineMode;
-import ru.smole.addon.feature.superminer.MinerState;
-import ru.smole.addon.feature.superminer.SweepAimController;
-import ru.smole.addon.feature.superminer.SweepPassPolicy;
-import ru.smole.addon.feature.superminer.TurnWorthPolicy;
-import ru.smole.addon.feature.superminer.WalkBranch;
-import ru.smole.addon.feature.superminer.WalkProgressPolicy;
-import ru.smole.addon.feature.superminer.WalkSteerPolicy;
-import ru.smole.addon.feature.superminer.WedgeEscapeLatch;
+import ru.smole.addon.feature.superminer.*;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Random;
+import java.util.function.BooleanSupplier;
 
 /**
  * SuperMiner's IDLE / MINING / WALKING / RETURNING state machine.
@@ -282,6 +264,9 @@ public final class MinerStateMachine {
     /** Bars MINING for a short window after a wedge watchdog fires, so the escape
      *  actually gets ticks to walk with. See WedgeEscapeLatch. */
     private final WedgeEscapeLatch wedgeEscape = new WedgeEscapeLatch();
+    /** Holds the turn-worth veto to its own bargain: a refusal that fails to move the
+     *  body bought nothing, so the pass it refused gets taken. See TurnVetoFuse. */
+    private final TurnVetoFuse turnFuse = new TurnVetoFuse();
     /** "Pushing forward, going nowhere" — the wedge the two watchdogs above cannot
      *  see because it keeps breaking blocks. See BodyPinPolicy. */
     private final BodyPinPolicy bodyPin = new BodyPinPolicy(PIN_WINDOW_TICKS, PIN_PROGRESS_EPS_SQ);
@@ -425,6 +410,7 @@ public final class MinerStateMachine {
         mineStallTicks = 0;
         noBreakMiningTicks = 0;
         wedgeEscape.clear();
+        turnFuse.clear();
         bodyPin.reset();
         pinTargetId = Long.MIN_VALUE;
         pinTriedId = Long.MIN_VALUE;
@@ -470,8 +456,23 @@ public final class MinerStateMachine {
      */
     public void tick() {
         // Count the wedge-escape window down first, so the escape spans whole ticks
-        // regardless of which exit this tick takes.
-        wedgeEscape.tick();
+        // regardless of which exit this tick takes. The body position goes with it: an
+        // escape exists to MOVE the body, so once it has, the escape is over and holding
+        // MINING off for the rest of the window is a second of pure loss. See
+        // WedgeEscapeLatch.
+        if (mc.player != null) {
+            wedgeEscape.tick(mc.player.getX(), mc.player.getZ());
+
+            // ...and hold a turn refusal to the bargain it made. The refusal bars MINING on
+            // the promise that walking pays better; an escape that leaves the body where it
+            // stands has bought nothing, and standing out the rest of the window only to
+            // refuse the identical geometry again is the 0 BPS livelock of 2026-08-04. Write
+            // the refusal off, end the escape now, and mine the face it was refusing.
+            if (turnFuse.tick(mc.player.getX(), mc.player.getZ(), wedgeEscape.active())) {
+                wedgeEscape.clear();
+            }
+        }
+        if (cfg.diagnostics.get() && turnFuse.vetoSuspended()) diag.turnVetoOffTicks++;
 
         // Priority check: should we be RETURNING?
         if (shouldReturn()) {
@@ -644,7 +645,6 @@ public final class MinerStateMachine {
             }
             case WALKING -> {
                 path.pathFailures = 0;
-                path.initialBlocksInRange = 0;
                 walkingStuckTicks = 0;
                 progressDest = null;
                 // Drop an arc left in flight by the previous walk; the failure
@@ -798,12 +798,27 @@ public final class MinerStateMachine {
                 if (wedged != null && wedged.getY() >= mc.player.getBlockPos().getY()) {
                     selector.excludeWalkCluster(wedged);
                 }
+                // The last escape spent its whole window without moving the body, so
+                // walking is not on offer here and a second one buys another second of
+                // standing still — the 2026-08-04 freeze, which repeated this exact bet
+                // every 45 ticks for a session. Take away the thing that is not working
+                // instead: the aim. A block the sweep has held for a full stall while
+                // breaking nothing is by definition not producing, and the stuck set is
+                // the one exclusion the aim pool actually reads, so the next pick HAS to
+                // go somewhere else. The module's own stuck-watch cannot do this — it
+                // only fires on a WANTED crosshair block, and a head parked on the mine's
+                // un-whitelisted rim never gives it one (`stuck 0/0` all session).
+                if (wedgeEscape.failed() && targetBlock != null) {
+                    selector.excludeStuckAim(targetBlock);
+                    onBlockExcluded();
+                    if (cfg.diagnostics.get()) diag.stuckExcluded++;
+                }
                 // Commit to the escape BEFORE handing to tickWalking. That exclusion
                 // only bars the cluster as a walk DESTINATION; the mine-vs-walk gate
                 // reads the aim/reachability pools, which it never touched, so
                 // without the latch the very next line handed straight back to MINING
                 // and reset both watchdogs — the escape that never escaped.
-                wedgeEscape.arm(WEDGE_ESCAPE_TICKS);
+                wedgeEscape.arm(WEDGE_ESCAPE_TICKS, mc.player.getX(), mc.player.getZ());
                 targetBlock = null;
                 setState(MinerState.WALKING);
                 tickWalking();
@@ -960,7 +975,7 @@ public final class MinerStateMachine {
                     breaker.hold(true);
                 case Click -> {
                     BlockPos crosshair = scanner.getCrosshairBlock();
-                    if (crosshair != null && scanner.blockSet.contains(crosshair)) {
+                    if (crosshair != null && scanner.wantedAt(crosshair)) {
                         breaker.tapOnce(crosshair);
                     }
                 }
@@ -1169,7 +1184,13 @@ public final class MinerStateMachine {
             // sweep has broken nothing for eight ticks and is snapping to the nearest
             // block to end the stall — so refusing it on economic grounds would leave the
             // stall running, which is the failure the re-seed exists to fix.
-            float worthFloor = sweepReaimNearest ? 0f
+            //
+            // A blown fuse is exempt for the mirror-image reason: the last refusal made
+            // from this spot failed to move the body, so "walk to a better face" is not
+            // on offer here and the only thing a second refusal buys is another second of
+            // standing still. Take the cheap pass; the fuse re-arms as soon as the body
+            // has gone somewhere. See TurnVetoFuse.
+            float worthFloor = (sweepReaimNearest || turnFuse.vetoSuspended()) ? 0f
                 : TurnWorthPolicy.floor(SweepPassPolicy.MIN_TURN_VALUE,
                                         TurnWorthPolicy.JITTER, passRandom.nextDouble());
             // Whether the dense branch had a pool and still came back with nothing —
@@ -1271,13 +1292,11 @@ public final class MinerStateMachine {
             // the old stand-still behaviour for the grace window; only a face that keeps
             // coming back not worth turning for gets walked away from.
             if (++turnRefusedTicks < TURN_REFUSAL_GRACE) {
-                head.driveRotation = false;
-                breaker.hold(false);
-                releaseCreepForward();
+                parkHeadKeepMining(breakPaused);
                 return;
             }
             turnRefusedTicks = 0;
-            onTurnRefused(candidates);
+            onTurnRefused(candidates, breakPaused);
             return;
         }
         turnRefusedTicks = 0;
@@ -1308,41 +1327,17 @@ public final class MinerStateMachine {
                 : cfg.sweepSpeed.get().floatValue();
         }
         targetBlock = BlockPos.fromLong(aim.id());
+        recordAim(targetBlock);
         crosshairOnTarget = true;          // Sweep never gates the break on one target
         head.driveRotation = true;
         if (head.miningRot != null) head.miningRot.clear(); // the sweep drives the head itself
 
         if (cfg.renderNextTarget.get()) nextTarget = selector.findNextTarget(targetBlock); else nextTarget = null;
 
-        // Continuous hold — the key difference from Hold mode and the reason
-        // manual mining hits ~20 BPS: the attack key is NEVER released between
-        // blocks. Releasing on every gap (as mineBlockHold does) resets vanilla
-        // break progress and makes the re-press a fresh click with its own
-        // cooldown. Hold straight THROUGH air gaps (getCrosshairBlock == null);
-        // only release on a real non-wanted SOLID block so a whitelist user still
-        // never breaks the wrong block. This keeps vanilla mining seamlessly as
-        // the crosshair sweeps across the mass.
-        boolean releaseForWhitelist = false;
-        BlockPos cross = scanner.getCrosshairBlock();
-        if (cross != null && !scanner.blockSet.contains(cross)) releaseForWhitelist = true;
-        // Drive the vanilla key DIRECTLY, not via setAttackKeyPressed: that helper
-        // bumps vanilla's timesPressed on every released->pressed edge, which the
-        // server reads as a discrete CLICK. The sweep is a continuous HOLD (mirror
-        // of mineBlockHold's hold path at ~4042), so a momentary release — an
-        // aim==null tick, a whitelist graze, a brief candidate gap while the sweep
-        // is stalled/marginal — must resume as a seamless hold, never machine-gun
-        // into per-tick clicks (a public-server anti-cheat tell). Vanilla continuous
-        // block-breaking is driven by isPressed(), not timesPressed, so a purely
-        // held key still mines at full speed.
-        // attackLatched is the one release Sweep cannot skip: this mode never lets
-        // the key up between blocks, so it is also the only mode that never
-        // accidentally clears vanilla's attack-cooldown latch. Without this term a
-        // single GUI open/close mid-session buys ~500 s of sweeping a live face and
-        // breaking nothing (AttackLatchPolicy).
-        if (mc.options != null) {
-            mc.options.attackKey.setPressed(!breakPaused && !releaseForWhitelist && !breaker.attackLatched);
-        }
-        recordBreakGate(breakPaused, releaseForWhitelist);
+        // The continuous hold that earns the ~20 BPS, and the one gate on it. See
+        // driveBreakGate — shared with the refused-pass path so a tick that withholds
+        // the turn still mines through.
+        driveBreakGate(breakPaused);
         if (!breakPaused && cfg.useSneak.get() && mc.options != null) {
             mc.options.sneakKey.setPressed(true);
         }
@@ -1363,10 +1358,19 @@ public final class MinerStateMachine {
         // instead of exhausting the static reachable strip and handing off to a
         // WALKING reposition every ~0.5s (the MINING<->WALKING churn that caps
         // flat throughput at 5-8 BPS while dig-down — always fed — hits ~20).
-        // Don't creep while the crosshair rests on a non-wanted block: pushing
-        // forward there just mashes the body into an unbreakable surface (the
-        // wedge the stall watchdog otherwise has to rescue).
-        tickCreepIntoWall(breakPaused || releaseForWhitelist);
+        //
+        // NOT gated on releaseForWhitelist, though it was until 2026-08-04. Where the
+        // crosshair happens to be resting is a fact about the HEAD; whether to push the
+        // body forward is a fact about what is in FRONT of it, and the sweep glides the
+        // crosshair across the whole face while the body faces one spot. Every graze on
+        // a block outside the mine set therefore stopped the body dead, and the session
+        // log shows what that costs: `fwd` tracks BPS almost exactly, and the windows
+        // carrying a `wl` census are the ones at 5-12 BPS against 20 for the clean ones.
+        // The concern the gate was added for — mashing into a surface that will not
+        // break — is already answered one layer down and better: wallInFront() requires
+        // a WANTED block ahead and stops at the first cell the body cannot pass, and
+        // BodyPinPolicy catches a body that leans on something and gets nowhere.
+        tickCreepIntoWall(breakPaused);
     }
 
     /**
@@ -1379,7 +1383,7 @@ public final class MinerStateMachine {
      * flaps inside one tick. Every escape in this class that skipped the latch failed
      * exactly that way; see {@link WedgeEscapeLatch}.
      */
-    private void onTurnRefused(List<SweepAimController.Candidate> candidates) {
+    private void onTurnRefused(List<SweepAimController.Candidate> candidates, boolean breakPaused) {
         if (cfg.diagnostics.get()) diag.turnRefusals++;
         releaseCreepForward();
 
@@ -1387,6 +1391,51 @@ public final class MinerStateMachine {
         // which names the block reAim WOULD have taken — the thing the refusal was about.
         SweepPassPolicy.Pass refused =
             SweepPassPolicy.reAim(candidates, head.serverYaw, head.serverPitch, sweepDir, 0f);
+        // ...and say what it was we refused. The counters alone cannot tell a veto
+        // doing its job from a floor sized wrong; the harvest and the swing can. Paid
+        // for once per escape, and only while diagnostics are on.
+        if (refused != null && cfg.diagnostics.get()) {
+            for (SweepAimController.Candidate c : candidates) {
+                if (c.id() != refused.id()) continue;
+                diag.turnRefusedHarvest = SweepPassPolicy.harvest(
+                    candidates, head.serverYaw, head.serverPitch, c);
+                diag.turnRefusedAngle = AimConditioningPolicy.screenAngle(
+                    head.serverYaw, head.serverPitch, c.yaw(), c.pitch());
+                break;
+            }
+        }
+        // Is the bet even on offer? Barring MINING here is justified by ONE thing — that
+        // the ticks buy a denser face somewhere else — and mine-vs-walk is the module's
+        // own answer to exactly that question, so ask it BEFORE making the bet instead of
+        // auditing the result six ticks later.
+        //
+        // It answered "mine here" on every barred tick of the 2026-08-04 session, and not
+        // by coincidence: `why wedge` is what MineGate records when a block was reachable
+        // AND mineBeatsWalk said mine it, so the token that names these ticks is itself
+        // the proof that walking was never the better move. Every one of those escapes
+        // bought a second of standing still at 0 BPS next to ~34 reachable candidates.
+        boolean walkOnOffer = !selector.mineBeatsWalk(
+            selector.findBestReachableBlock(), selector.findWalkTarget());
+
+        // Anchor the bet as it is made: a refusal with no alternative on offer is written
+        // off on the spot, one with a real alternative earns its window and is audited by
+        // displacement. See TurnVetoFuse.
+        if (mc.player != null) {
+            turnFuse.refused(mc.player.getX(), mc.player.getZ(), walkOnOffer);
+        }
+
+        if (!walkOnOffer) {
+            // Nowhere better to be. Take the cheap pass rather than stand still for it:
+            // the fuse is suspended above, so the next tick's pick draws a zero floor and
+            // mines, and the suspension lifts as soon as the body has got somewhere so the
+            // next face is judged on its own merits. The face is NOT excluded — we are
+            // about to mine it. Hold the head for this one tick, the same beat the grace
+            // window holds for — and mine through it, for the same reason the grace window
+            // now does (see parkHeadKeepMining): standing down was never part of the bet.
+            parkHeadKeepMining(breakPaused);
+            return;
+        }
+
         if (refused != null && mc.player != null) {
             BlockPos p = BlockPos.fromLong(refused.id());
             // At or above the feet only. A below-feet cluster is the floor we descend
@@ -1395,12 +1444,104 @@ public final class MinerStateMachine {
             if (p.getY() >= mc.player.getBlockPos().getY()) selector.excludeWalkCluster(p);
         }
 
-        wedgeEscape.arm(WEDGE_ESCAPE_TICKS);
+        if (mc.player != null) {
+            wedgeEscape.arm(WEDGE_ESCAPE_TICKS, mc.player.getX(), mc.player.getZ());
+        }
         sweepEndpointId = Long.MIN_VALUE;
         frontDrillId = Long.MIN_VALUE;
         targetBlock = null;
         setState(MinerState.WALKING);
         tickWalking();
+    }
+
+    /**
+     * Drive the attack key from this tick's break gate, and census what it decided.
+     *
+     * <p>Continuous hold — the key difference from Hold mode and the reason manual
+     * mining hits ~20 BPS: the attack key is NEVER released between blocks. Releasing
+     * on every gap (as mineBlockHold does) resets vanilla break progress and makes the
+     * re-press a fresh click with its own cooldown. Holds straight THROUGH air gaps
+     * ({@code getCrosshairBlock() == null}); only a real, non-wanted, solid block lets
+     * it up, so a whitelist user still never breaks the wrong block.
+     *
+     * <p>Drives the vanilla key DIRECTLY, not via {@code setAttackKeyPressed}: that
+     * helper bumps vanilla's {@code timesPressed} on every released->pressed edge,
+     * which a server reads as a discrete CLICK. A momentary release — a refused pass,
+     * a whitelist graze, a brief candidate gap — must resume as a seamless hold, never
+     * machine-gun into per-tick clicks (a public-server anti-cheat tell). Vanilla's
+     * continuous block-breaking runs off {@code isPressed()}, not {@code timesPressed},
+     * so a purely held key still mines at full speed.
+     *
+     * <p>{@code attackLatched} is the one release Sweep cannot skip: this mode never
+     * lets the key up between blocks, so it is also the only mode that never
+     * accidentally clears vanilla's attack-cooldown latch. Without that term a single
+     * GUI open/close mid-session buys ~500 s of sweeping a live face and breaking
+     * nothing ({@link AttackLatchPolicy}).
+     *
+     * <p>Shared with {@link #parkHeadKeepMining} so a tick that withholds the TURN
+     * still runs the same gate — see there for why that matters.
+     */
+    private void driveBreakGate(boolean breakPaused) {
+        // "Wanted" is asked of the BLOCK, not of the last scan's position set (see
+        // WantedBlockPolicy). The set is a throttled snapshot of a banded sphere, so it
+        // says no to blocks that regenerated since the scan — in a mine that refills,
+        // most of the face after every reset — and to anything a layer outside the
+        // band. Each of those was a released key on a live face.
+        BlockPos cross = scanner.getCrosshairBlock();
+        boolean releaseForWhitelist = cross != null && !scanner.wantedAt(cross);
+        if (mc.options != null) {
+            mc.options.attackKey.setPressed(
+                !breakPaused && !releaseForWhitelist && !breaker.attackLatched);
+        }
+        recordBreakGate(breakPaused, releaseForWhitelist);
+    }
+
+    /**
+     * The worth veto refused this pass: hold the head still, but go on mining.
+     *
+     * <p>The veto answers one question — "is this head SWING worth making" — and the
+     * two paths that acted on it answered a much larger one. Both parked the head, let
+     * the attack key go and released the creep, so a refusal cost four consecutive
+     * dead ticks (the {@link #TURN_REFUSAL_GRACE} window, then the refusal tick that
+     * discovers there is nowhere better to walk and stands down for a beat). At 20
+     * ticks a second that is a fifth of the window at 0 BPS for a decision that was
+     * only ever about where to LOOK, and it is invisible in the log: neither path
+     * censused the tick, so those ticks appear in {@code state M21} and in no other
+     * token. That is the gap between {@code M21 / wl 9} and 5 breaks in the 2026-08-04
+     * session — nine ticks gated, seven unaccounted, five productive.
+     *
+     * <p>So withhold the turn and nothing else. The crosshair is still resting on the
+     * face it was mining, vanilla keeps breaking whatever is under it, and the creep
+     * keeps the body eating forward — which is also what resolves the refusal, since a
+     * body a block further in is looking at a different face. A human deciding where to
+     * look next does not let go of the mouse button.
+     */
+    private void parkHeadKeepMining(boolean breakPaused) {
+        head.driveRotation = false;
+        driveBreakGate(breakPaused);
+        if (cfg.diagnostics.get()) diag.turnParkTicks++;
+        tickCreepIntoWall(breakPaused);
+    }
+
+    /**
+     * Name what the head is trying to look at, and how far from it the head actually
+     * is. The counterpart to the break gate's offender tag: that says where the
+     * crosshair IS, this says where it was asked to be, and only the pair can tell an
+     * aim pointing at the wrong mass from an aim that is not being flown. See
+     * {@link MinerDiagnostics#aimBlockId}.
+     */
+    private void recordAim(BlockPos aim) {
+        if (!cfg.diagnostics.get() || aim == null || mc.player == null || mc.world == null) return;
+        BlockPos feet = mc.player.getBlockPos();
+        diag.aimBlockId = Registries.BLOCK.getId(mc.world.getBlockState(aim).getBlock()).toString();
+        diag.aimDx = aim.getX() - feet.getX();
+        diag.aimDy = aim.getY() - feet.getY();
+        diag.aimDz = aim.getZ() - feet.getZ();
+        // Against the LIVE head, not serverYaw: the break gate raycasts from the live
+        // rotation, so this has to measure the same thing that gate does.
+        diag.aimOffDeg = AimConditioningPolicy.screenAngle(
+            mc.player.getYaw(), mc.player.getPitch(), head.rotTargetYaw, head.rotTargetPitch);
+        diag.aimOwnColumn = head.ownColumn(aim);
     }
 
     /**
@@ -1438,6 +1579,10 @@ public final class MinerStateMachine {
                     diag.wlDx = cross.getX() - feet.getX();
                     diag.wlDy = cross.getY() - feet.getY();
                     diag.wlDz = cross.getZ() - feet.getZ();
+                    // ...and tally the TYPE. Usually these are the mine's server-protected
+                    // rim (WorldGuard), which the list correctly refuses — so the count is
+                    // an aim measurement, not a misconfiguration. See BreakGatePolicy.
+                    diag.wlTypes.merge(diag.wlBlockId, 1, Integer::sum);
                 }
             }
         }
@@ -1588,7 +1733,9 @@ public final class MinerStateMachine {
         pinTriedId = Long.MIN_VALUE;
         releaseCreepForward();
         if (obstacle != null) selector.excludeWalkCluster(obstacle);
-        wedgeEscape.arm(WEDGE_ESCAPE_TICKS);
+        if (mc.player != null) {
+            wedgeEscape.arm(WEDGE_ESCAPE_TICKS, mc.player.getX(), mc.player.getZ());
+        }
         targetBlock = null;
         setState(MinerState.WALKING);
         tickWalking();

@@ -1,9 +1,5 @@
 package ru.smole.addon.bot;
 
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Locale;
-
 import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.meteorclient.systems.modules.Modules;
 import meteordevelopment.meteorclient.utils.player.ChatUtils;
@@ -12,6 +8,10 @@ import net.minecraft.client.network.ServerInfo;
 import net.minecraft.text.Text;
 import ru.smole.addon.SmoleAddon;
 import ru.smole.addon.feature.SuperMiner;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
 
 /**
  * The only class in this package that knows Minecraft exists.
@@ -106,7 +106,7 @@ public final class CommandExecutor {
     /** Reads as the tail of a sentence, and names the actual problem. */
     private static String whyNot(PostResult result) {
         return result == PostResult.NO_CHANNEL
-            ? "channel-id is not set on the smole-bot module, so there is nowhere to post it"
+            ? "smole-bot's channel-id holds no channel, so there is nowhere to post it"
             : "there is no world to look at";
     }
 

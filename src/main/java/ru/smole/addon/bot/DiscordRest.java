@@ -1,16 +1,15 @@
 package ru.smole.addon.bot;
 
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import ru.smole.addon.SmoleAddon;
+
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-
-import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
-
-import ru.smole.addon.SmoleAddon;
 
 /**
  * Every REST call the bot makes, over the JDK client.
@@ -111,10 +110,65 @@ public final class DiscordRest {
         send("POST", channelEndpoint(channelId), contentType, body);
     }
 
-    /** Post an already-built body to an already-built URL — what {@link BotTransport} needs. */
-    public void postTo(String url, String contentType, byte[] body) {
-        if (url == null || url.isBlank() || body == null || body.length == 0) return;
-        send("POST", url, contentType, body);
+    /**
+     * Post an already-built body to an already-built URL — what {@link BotTransport} needs.
+     *
+     * @return null when it landed, otherwise a line fit to show the operator. A channel
+     *         post is the one call whose failure the operator must hear about: it is the
+     *         entire point of the bot, its two likeliest causes (wrong channel-id, bot
+     *         cannot post there) are both things only they can fix, and every symptom of
+     *         it — alerts that never arrive, a {@code /shot} that reports success into a
+     *         silent channel — looks identical to the feature simply not working.
+     */
+    public String postTo(String url, String contentType, byte[] body) {
+        if (url == null || url.isBlank() || body == null || body.length == 0) {
+            // Nothing was attempted, so there is no rejection to report — telling the
+            // operator Discord refused a post that was never made sends them auditing
+            // permissions over a caller bug. The dispatcher already drops blank-URL
+            // messages upstream; this is the belt to that pair of braces.
+            SmoleAddon.LOG.debug("Discord bot: postTo called with nothing to send");
+            return null;
+        }
+        Response response = send("POST", url, contentType, body);
+        if (response == null) return "the request did not complete — see the log";
+        if (response.ok()) return null;
+        return describe(response);
+    }
+
+    /** Discord's own words where it has any, so the operator can act on them. */
+    private static String describe(Response response) {
+        String detail = "";
+        try {
+            JsonObject o = JsonParser.parseString(response.body()).getAsJsonObject();
+            if (o.has("message")) detail = o.get("message").getAsString();
+        } catch (Exception ignored) {
+            // A body we cannot read still leaves the status code, which is the half
+            // that names the cause.
+        }
+        return detail.isBlank()
+            ? "HTTP " + response.status()
+            : "HTTP " + response.status() + ": " + detail;
+    }
+
+    /**
+     * Interaction tokens and webhook tokens both live in the path, and a log line is the
+     * one place they could escape to. Everything after the id in those two routes is
+     * dropped; the endpoint stays identifiable.
+     */
+    static String redact(String url) {
+        if (url == null) return "";
+        String marker = "/webhooks/";
+        int i = url.indexOf(marker);
+        if (i < 0) {
+            marker = "/interactions/";
+            i = url.indexOf(marker);
+        }
+        if (i < 0) return url;
+
+        int idEnd = url.indexOf('/', i + marker.length());
+        // No second segment means no token in this URL to hide.
+        if (idEnd < 0) return url;
+        return url.substring(0, idEnd) + "/<token>";
     }
 
     private record Response(int status, String body) {
@@ -146,15 +200,19 @@ public final class DiscordRest {
                     continue;
                 }
                 if (response.statusCode() < 200 || response.statusCode() >= 300) {
-                    SmoleAddon.LOG.debug("Discord bot: {} {} -> HTTP {} {}",
-                        method, url, response.statusCode(), response.body());
+                    // warn, not debug. A Minecraft client logs at INFO, so a debug line
+                    // here is a line that exists nowhere the operator will ever look —
+                    // which is how a bot that cannot post to its channel came to look
+                    // exactly like a bot that posts nothing at all.
+                    SmoleAddon.LOG.warn("Discord bot: {} {} -> HTTP {} {}",
+                        method, redact(url), response.statusCode(), response.body());
                 }
                 return new Response(response.statusCode(), response.body());
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 return null;
             } catch (Exception e) {
-                SmoleAddon.LOG.debug("Discord bot: {} {} failed", method, url, e);
+                SmoleAddon.LOG.warn("Discord bot: {} {} failed", method, redact(url), e);
                 return null;
             }
         }

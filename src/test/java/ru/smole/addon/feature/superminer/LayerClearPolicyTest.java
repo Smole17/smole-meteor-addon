@@ -1,10 +1,8 @@
 package ru.smole.addon.feature.superminer;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertTrue;
-
 import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.*;
 
 class LayerClearPolicyTest {
 
@@ -138,6 +136,79 @@ class LayerClearPolicyTest {
             ticks = LayerClearPolicy.settle(ticks, true, false);
         }
         assertEquals(SETTLE, ticks);
+    }
+
+    // --- writesOff -------------------------------------------------------
+
+    /**
+     * The regression of 2026-08-04. Every path out of a band went through one
+     * {@code retireAndAdvance()} that wrote the band off, so a THREE-SECOND local
+     * starvation — nothing within arm's reach of where the body happened to be
+     * standing — killed the whole band across the whole box, permanently. The
+     * field log caught it: {@code layer 1/7 19%/40 ret1} against a threshold of
+     * 40, a band 81% intact and never mined again.
+     *
+     * <p>Only the threshold decides a write-off, because only the threshold is a
+     * statement about the BAND. The watchdogs are statements about where the body
+     * is standing, and a body can walk.
+     */
+    @Test
+    void only_the_clear_percent_writes_a_band_off() {
+        assertTrue(BandExit.CLEARED.writesOff());
+    }
+
+    @Test
+    void a_starved_band_is_not_written_off() {
+        assertFalse(BandExit.STARVED.writesOff());
+    }
+
+    @Test
+    void a_dead_trek_does_not_write_the_band_off() {
+        assertFalse(BandExit.TREKKED.writesOff());
+    }
+
+    /** An empty band needs no write-off — it has nothing to come back for, and if
+     *  the mine refills it, it is worth having again. */
+    @Test
+    void an_empty_band_is_not_written_off() {
+        assertFalse(BandExit.EMPTY.writesOff());
+    }
+
+    // --- the relocation cooldown -----------------------------------------
+
+    /**
+     * What stops the bounce the write-off used to stop. A band left because the
+     * body was stuck in a corner still holds mass and still sits nearest, so the
+     * picker would take it straight back and starve again. Holding it out for a
+     * few seconds breaks the loop without losing the mass.
+     */
+    @Test
+    void a_band_left_for_position_is_held_out_while_it_cools() {
+        assertFalse(LayerClearPolicy.pickable(false, LayerClearPolicy.RELOCATE_COOLDOWN_TICKS));
+    }
+
+    @Test
+    void the_cooldown_runs_out_and_hands_the_band_back() {
+        int ticks = LayerClearPolicy.RELOCATE_COOLDOWN_TICKS;
+        for (int i = 0; i < LayerClearPolicy.RELOCATE_COOLDOWN_TICKS; i++) {
+            assertFalse(LayerClearPolicy.pickable(false, ticks), "handed back early");
+            ticks = LayerClearPolicy.coolDown(ticks);
+        }
+        assertEquals(0, ticks);
+        assertTrue(LayerClearPolicy.pickable(false, ticks));
+    }
+
+    @Test
+    void the_cooldown_never_runs_negative() {
+        assertEquals(0, LayerClearPolicy.coolDown(0));
+        assertEquals(0, LayerClearPolicy.coolDown(-5));
+    }
+
+    /** A deliberate write-off outranks the clock: a cold retired band stays gone,
+     *  or the miner would turn round and climb after the remnants it chose to leave. */
+    @Test
+    void a_written_off_band_is_never_pickable_however_cold() {
+        assertFalse(LayerClearPolicy.pickable(true, 0));
     }
 
     // --- liftedOffBand ---------------------------------------------------

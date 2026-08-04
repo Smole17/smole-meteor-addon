@@ -1,27 +1,8 @@
 package ru.smole.addon.feature;
 
-import java.nio.charset.StandardCharsets;
-import java.time.Instant;
-import java.util.ArrayList;
-import java.util.EnumSet;
-import java.util.List;
-import java.util.Locale;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.ScheduledFuture;
-import java.util.concurrent.ThreadLocalRandom;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
-
 import com.google.gson.JsonObject;
-
 import meteordevelopment.meteorclient.events.world.TickEvent;
-import meteordevelopment.meteorclient.settings.EnumSetting;
-import meteordevelopment.meteorclient.settings.Setting;
-import meteordevelopment.meteorclient.settings.SettingGroup;
-import meteordevelopment.meteorclient.settings.StringListSetting;
-import meteordevelopment.meteorclient.settings.StringSetting;
+import meteordevelopment.meteorclient.settings.*;
 import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.meteorclient.systems.modules.Modules;
 import meteordevelopment.meteorclient.utils.network.MeteorExecutor;
@@ -32,23 +13,18 @@ import net.minecraft.client.gui.screen.multiplayer.ConnectScreen;
 import net.minecraft.client.network.ServerAddress;
 import net.minecraft.client.network.ServerInfo;
 import ru.smole.addon.SmoleAddon;
-import ru.smole.addon.bot.BotCommand;
-import ru.smole.addon.bot.BotTransport;
-import ru.smole.addon.bot.CommandAuthorizer;
-import ru.smole.addon.bot.CommandCatalog;
-import ru.smole.addon.bot.CommandExecutor;
-import ru.smole.addon.bot.CommandReply;
-import ru.smole.addon.bot.DiscordGateway;
-import ru.smole.addon.bot.DiscordRest;
-import ru.smole.addon.bot.InteractionParser;
-import ru.smole.addon.feature.superminer.notify.AlertDispatcher;
-import ru.smole.addon.feature.superminer.notify.AlertNotifier;
-import ru.smole.addon.feature.superminer.notify.GameScreenshotSource;
-import ru.smole.addon.feature.superminer.notify.NotifyEvent;
-import ru.smole.addon.feature.superminer.notify.NotifyKind;
-import ru.smole.addon.feature.superminer.notify.NotifySettings;
-import ru.smole.addon.feature.superminer.notify.ScreenshotSource;
-import ru.smole.addon.feature.superminer.notify.Severity;
+import ru.smole.addon.bot.*;
+import ru.smole.addon.feature.superminer.notify.*;
+
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.EnumSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * A Discord bot that both reports and obeys.
@@ -73,6 +49,8 @@ public class SmoleBot extends Module {
     /** Past this many tracked ids the throttle map is swept of expired entries, so a map
      *  keyed by ids anyone in the guild can supply cannot grow without bound. */
     private static final int UNAUTHORISED_ALERT_MAX_TRACKED = 256;
+    /** At most one "Discord refused the channel post" line per this many milliseconds. */
+    private static final long POST_FAILURE_WINDOW_MS = 60_000L;
 
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
 
@@ -84,7 +62,7 @@ public class SmoleBot extends Module {
 
     private final Setting<String> channelId = sgGeneral.add(new StringSetting.Builder()
         .name("channel-id")
-        .description("Numeric id of the channel notifications are posted to. Empty means nothing is reported, though commands still work.")
+        .description("The channel status, screenshots and alerts are posted to. Paste the id, the channel link, or a #channel mention — all three work. Empty means nothing is reported, though commands still work.")
         .defaultValue("")
         .build());
 
@@ -161,6 +139,11 @@ public class SmoleBot extends Module {
      */
     private final AtomicInteger generation = new AtomicInteger();
 
+    /** When the last channel-post rejection was reported. Written from worker threads —
+     *  several alerts can be in flight at once — so the throttle is a CAS, not a read
+     *  and a write. */
+    private final AtomicLong lastPostFailureMs = new AtomicLong();
+
     public SmoleBot() {
         super(SmoleAddon.CATEGORY, "smole-bot",
             "A Discord bot that reports what the client is doing and takes commands back.");
@@ -200,13 +183,16 @@ public class SmoleBot extends Module {
         commandsRegistered = false;
         lastServer = null;
         unauthorisedAlerts.clear();
+        // A fresh activation is exactly when the operator is watching, so do not make
+        // them wait out a window opened by the previous one.
+        lastPostFailureMs.set(0L);
         // Before anything can serve an interaction: the socket only ever reads the
         // snapshot, so it has to exist before the gateway does.
         refreshAuthorizer();
 
         screenshotSource = new GameScreenshotSource(mc, SHOT_DEADLINE_MS);
         rest = new DiscordRest(token.get());
-        botTransport = new BotTransport(rest);
+        botTransport = new BotTransport(rest, failure -> reportPostFailure(myGeneration, failure));
         commandNotifier = buildNotifier();
         executor = new CommandExecutor(mc, new HostImpl());
         timers = Executors.newSingleThreadScheduledExecutor(runnable -> {
@@ -314,6 +300,31 @@ public class SmoleBot extends Module {
         else SmoleAddon.LOG.info(line);
     }
 
+    /**
+     * A channel post Discord refused, brought back to the one place the operator is
+     * certainly looking: the game.
+     *
+     * <p>Every alert and every {@code /status} travels this path, so a channel the bot
+     * cannot post to would otherwise present as total silence — the module enabled, the
+     * commands answering, and nothing ever arriving. It is throttled to one line a
+     * minute because the cause is invariably permanent (a wrong id, a missing
+     * permission) and every queued alert would repeat it.
+     *
+     * <p>Called from a worker thread — see {@link BotTransport}.
+     */
+    private void reportPostFailure(int generationAtStart, String failure) {
+        long now = System.currentTimeMillis();
+        long last = lastPostFailureMs.get();
+        if (now - last < POST_FAILURE_WINDOW_MS) return;
+        if (!lastPostFailureMs.compareAndSet(last, now)) return;
+
+        mc.execute(() -> {
+            if (generation.get() != generationAtStart || !isActive()) return;
+            tell(true, "smole-bot: Discord refused the channel post — %s. "
+                + "Check channel-id and that the bot may post there.", failure);
+        });
+    }
+
     // ------------------------------------------------------- what SuperMiner needs
 
     /** Shared so a single capture state machine serves both alerts and commands. */
@@ -327,8 +338,15 @@ public class SmoleBot extends Module {
 
     /** Blank until there is somewhere to post; a blank URL makes the dispatcher drop. */
     public String channelEndpoint() {
-        if (channelId.get().isBlank() || rest == null) return "";
-        return DiscordRest.channelEndpoint(channelId.get().trim());
+        String id = resolvedChannelId();
+        if (id.isEmpty() || rest == null) return "";
+        return DiscordRest.channelEndpoint(id);
+    }
+
+    /** The channel snowflake, however it was pasted in — see {@link ChannelId}. Blank
+     *  when the setting holds nothing that could be one. */
+    private String resolvedChannelId() {
+        return ChannelId.parse(channelId.get());
     }
 
     public AlertNotifier.ImageQuality imageQuality() {
@@ -427,10 +445,16 @@ public class SmoleBot extends Module {
         // created. That ordering is load-bearing: Discord rejects an edit to an
         // interaction it has not seen deferred.
         MeteorExecutor.execute(() -> {
-            currentRest.acknowledge(cmd.interactionId(), cmd.token(), !allowed);
+            // Always ephemeral. A slash command is visible to the whole guild, and the
+            // reply is an acknowledgement addressed to whoever typed it — "SuperMiner
+            // started.", "Screenshot posted to the channel." Broadcasting those turns a
+            // shared channel into a log of one person's keystrokes. What the channel is
+            // for is the content itself: the status embed and the screenshots, which
+            // HostImpl posts there directly and which everyone can see.
+            currentRest.acknowledge(cmd.interactionId(), cmd.token(), true);
 
             if (!allowed) {
-                reply(currentRest, appId, cmd, CommandReply.ephemeral(
+                reply(currentRest, appId, cmd, CommandReply.text(
                     "You are not on this client's allowlist."));
                 alertUnauthorised(currentRest, cmd);
                 return;
@@ -474,13 +498,14 @@ public class SmoleBot extends Module {
      * place, so the worst case is one interaction's worth of staleness.
      */
     private void alertUnauthorised(DiscordRest currentRest, BotCommand cmd) {
-        if (channelId.get().isBlank()) return;
+        String id = resolvedChannelId();
+        if (id.isEmpty()) return;
         if (!claimAlertSlot(cmd.userId(), System.currentTimeMillis())) return;
         JsonObject body = new JsonObject();
         body.addProperty("content", "Refused /" + cmd.name() + " from "
             + (cmd.userName().isEmpty() ? "unknown" : cmd.userName())
             + " (" + cmd.userId() + ") — not on the allowlist.");
-        currentRest.postToChannel(channelId.get().trim(), "application/json",
+        currentRest.postToChannel(id, "application/json",
             body.toString().getBytes(StandardCharsets.UTF_8));
     }
 
@@ -575,8 +600,10 @@ public class SmoleBot extends Module {
     private CommandExecutor.PostResult postNow(NotifyEvent event, boolean inventory) {
         // Checked before the endpoint is built, because channelEndpoint() folds an unset
         // channel-id and a torn-down rest client into the same blank string, and those
-        // two want very different messages back.
-        if (channelId.get().isBlank()) return CommandExecutor.PostResult.NO_CHANNEL;
+        // two want very different messages back. Note this asks whether the setting
+        // yields a snowflake, not whether it is non-empty: "#general" is filled in and
+        // still nowhere to post.
+        if (resolvedChannelId().isEmpty()) return CommandExecutor.PostResult.NO_CHANNEL;
 
         AlertNotifier notifier = commandNotifier;
         String url = channelEndpoint();

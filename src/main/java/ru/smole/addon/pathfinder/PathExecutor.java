@@ -1,12 +1,15 @@
 package ru.smole.addon.pathfinder;
 
-import java.util.List;
-
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
+import ru.smole.addon.feature.superminer.ClimbPolicy;
+import ru.smole.addon.feature.superminer.HopArc;
+import ru.smole.addon.feature.superminer.WalkSteerPolicy;
+
+import java.util.List;
 
 /**
  * Handles player movement along a calculated path
@@ -26,9 +29,16 @@ public class PathExecutor {
 
     // Settings
     private double reachDistance = 0.8;
-    private double sprintDistance = 3.0;
-    private boolean allowSprint = true;
     private boolean allowJump = true;
+
+    // Committed step-up hop, and the waypoint its attempts were spent on (a new
+    // waypoint is a new climb). The probes cannot see a mob, a shove or an entity
+    // collision defeating a carry, so the attempt bound inside the arc is what
+    // actually guarantees the body stops re-taking a hop that does not work —
+    // before this the key was simply re-pressed every tick until the 40-tick stuck
+    // clock noticed. See HopArc / ClimbPolicy.
+    private final HopArc hop = new HopArc();
+    private BlockPos hopWaypoint = null;
 
     // Stuck detection
     private Vec3d lastPosition = null;
@@ -36,15 +46,12 @@ public class PathExecutor {
     private static final int STUCK_THRESHOLD = 40; // 2 seconds (was 1 second)
     private static final double STUCK_DISTANCE = 0.1;
     private static final double LOOKAHEAD_BLOCKS = 2.5;
-    private static final float WALK_ALIGN_DEG = 30f;
 
     public PathExecutor() {
     }
 
-    public PathExecutor(double reachDistance, double sprintDistance, boolean allowSprint, boolean allowJump) {
+    public PathExecutor(double reachDistance, boolean allowJump) {
         this.reachDistance = reachDistance;
-        this.sprintDistance = sprintDistance;
-        this.allowSprint = allowSprint;
         this.allowJump = allowJump;
     }
 
@@ -57,6 +64,7 @@ public class PathExecutor {
         this.active = path != null && !path.isEmpty();
         this.stuckTicks = 0;
         this.lastPosition = null;
+        resetHop();
         if (path != null && !path.isEmpty()) {
             int n = path.size();
             pathXs = new double[n];
@@ -95,6 +103,15 @@ public class PathExecutor {
         currentIndex = 0;
         stuckTicks = 0;
         lastPosition = null;
+        resetHop();
+    }
+
+    /** Forget the committed arc and everything spent on it. A new route is a new
+     *  climb, and carrying a used-up attempt bound into it would refuse the first
+     *  legitimate step-up of the next walk. */
+    private void resetHop() {
+        hop.reset();
+        hopWaypoint = null;
     }
 
     /**
@@ -190,81 +207,95 @@ public class PathExecutor {
         // Calculate movement direction
         double dx = targetCenter.x - playerPos.x;
         double dz = targetCenter.z - playerPos.z;
-        double dy = targetCenter.y - playerPos.y;
 
         // Calculate yaw to target
         float targetYaw = (float) Math.toDegrees(Math.atan2(dz, dx)) - 90f;
         float playerYaw = mc.player.getYaw();
         float yawDiff = MathHelper.wrapDegrees(targetYaw - playerYaw);
 
-        // Calculate forward/strafe based on yaw difference
+        // Which keys carry the body toward the waypoint right now, whatever the head is
+        // doing. Minecraft movement is digital — KeyboardInput builds PlayerInput straight
+        // from the raw key states — so the eight WASD octants relative to the body yaw are
+        // the only travel directions that exist, and WalkSteerPolicy picks the nearest.
+        //
+        // This replaces a hand-rolled blend whose float magnitudes (0.3 / 1.0) applyMovement
+        // discarded at a 0.1 threshold anyway, a dead branch that stood still past 135
+        // degrees, and — below — a hard face-before-move gate that released every travel key
+        // until the head had come within 30 degrees. That gate is the "turns first, only
+        // then runs" report: the walk turn cruises behind a 0.25 s ramp that is re-armed on
+        // every entry into WALKING, so a half-turn stood still for most of a second.
         MovementInput input = new MovementInput();
+        WalkSteerPolicy.Steer steer = WalkSteerPolicy.steer(yawDiff);
+        input.forward = steer.forward();
+        input.back = steer.back();
+        input.strafe = steer.strafe();
+        input.steerErrorDeg = yawDiff;
 
-        // Determine movement based on angle to target
-        float absYawDiff = Math.abs(yawDiff);
-
-        if (absYawDiff < 45) {
-            // Facing roughly towards target - move forward
-            input.forward = true;
-            if (absYawDiff > 5) {
-                input.strafe = yawDiff > 0 ? 0.3f : -0.3f;
+        // Jump. This body has exactly ONE climbing move — a single-block step-up,
+        // taken by carrying itself onto the step — so the only question worth asking
+        // is whether the thing in the direction of TRAVEL is that. See ClimbPolicy.
+        //
+        // What stood here was four rules, none of which measured anything:
+        //
+        //   dy > 0.5                      "the waypoint is above us", unbounded, so a
+        //                                 route node two layers up (planned off-thread
+        //                                 from a feet position the body has since left)
+        //                                 held the jump key down indefinitely;
+        //   stuckTicks > 15 && dy > 0.3   fires BECAUSE we are stuck, which is precisely
+        //                                 the bouncing state, and re-presses jump;
+        //   horizontalCollision && dy > 0 dy is +0.5 for a LEVEL waypoint, so this read
+        //                                 as "jump whenever pressed against anything",
+        //                                 at any wall height;
+        //   !isSafeToStandAt(inFront)     written as a gap hop, but isSafeToStandAt is
+        //                                 false for a solid wall exactly as it is for a
+        //                                 hole (canFitAt fails first), so it jumped at
+        //                                 EVERY wall, of any height, from up to four
+        //                                 blocks away.
+        //
+        // Together they are the "tries to jump onto 2 blocks" report. Note what is no
+        // longer an input: dy. A jump is a reaction to the face in front of the body,
+        // not to where the destination sits.
+        //
+        // The gap hop is dropped rather than repaired: AStarPathfinder never plans a
+        // crossing that needs one — a flat move onto an unstandable cell is only ever
+        // costed as a FALL, and diagonals require a fittable side cell — so no route it
+        // can produce requires leaving the ground over a hole. A trench the miner dug
+        // across its own path is walked into and climbed back out of by the step-up.
+        if (allowJump && mc.world != null) {
+            if (!target.equals(hopWaypoint)) {   // a different waypoint is a different climb
+                hopWaypoint = target;
+                hop.reset();
             }
-        } else if (absYawDiff < 135) {
-            // Target is to the side - strafe
-            input.strafe = yawDiff > 0 ? 1f : -1f;
-            if (absYawDiff < 90) {
-                input.forward = true;
-            }
-        } else {
-            // Target is far off-angle: turn in place (the caller applies
-            // input.targetYaw/targetPitch); walking now would leave the path.
-        }
+            boolean onGround = mc.player.isOnGround();
 
-        // Jump if target is above us or if we need to cross a gap
-        // ONLY if allowJump is true - otherwise NEVER jump
-        if (allowJump) {
-            boolean shouldJump = false;
+            // An arc in flight owns the decision until it ends. Re-deciding mid-air
+            // cannot help — a second jump input is a no-op — and re-taking the hop on
+            // the tick after an early landing would burn through the attempt bound
+            // without ever counting the failure it exists to count.
+            boolean midArc = hop.advance(onGround, playerBlock.getY()) == HopArc.Phase.FLYING;
 
-            // Jump if target is above
-            if (dy > 0.5 && mc.player.isOnGround()) {
-                shouldJump = true;
-            }
+            ClimbProbe.Ahead ahead = ClimbProbe.probe(mc.world, playerBlock,
+                    Direction.fromHorizontalDegrees(targetYaw));
+            boolean takeOff = !midArc && ClimbPolicy.climbHop(ahead.rise(), ahead.landingClear(),
+                    ahead.headroomClear(), onGround, hop.attempts());
+            if (takeOff) hop.takeOff(playerBlock.getY());
 
-            // Jump if stuck and on ground (might be stuck on a block edge)
-            // But only if we're stuck for a while and target requires height change
-            if (stuckTicks > 15 && mc.player.isOnGround() && dy > 0.3) {
-                shouldJump = true;
-            }
-
-            // Jump if there's a block in front AND we need to go up
-            if (mc.player.horizontalCollision && mc.player.isOnGround() && dy > 0) {
-                shouldJump = true;
-            }
-
-            // Jump if there's a gap toward the waypoint (probe the block in the
-            // MOVEMENT direction — the look direction may briefly differ while
-            // the turn catches up).
-            if (mc.player.isOnGround() && horizontalDist > 1.0 && horizontalDist < 4.0) {
-                BlockPos playerFeet = mc.player.getBlockPos();
-                Direction moveDir = Math.abs(dx) > Math.abs(dz)
-                        ? (dx > 0 ? Direction.EAST : Direction.WEST)
-                        : (dz > 0 ? Direction.SOUTH : Direction.NORTH);
-                BlockPos inFront = playerFeet.offset(moveDir);
-                if (mc.world != null && !MovementHelper.isSafeToStandAt(mc.world, inFront)) {
-                    shouldJump = true;
-                }
-            }
-
-            input.jump = shouldJump;
+            input.jump = takeOff;
+            input.hopTaken = takeOff;
+            input.riseAhead = ahead.rise();
+            // Refusal is only interesting where a jump was actually wanted: standing
+            // on open ground with no face in front is not a refusal, it is a walk.
+            input.hopRefused = !takeOff && onGround && ahead.tooTall();
         } else {
             // allowJump is false - NEVER jump, even when stuck
             input.jump = false;
         }
 
-        // Sprint if far enough from target and moving forward
-        if (allowSprint && horizontalDist > sprintDistance && input.forward && !input.jump) {
-            input.sprint = true;
-        }
+        // Sprint and the travel hop are the caller's decision (SuperMiner#travelGait):
+        // they need the settings and the distance to the END of the trip, not to this
+        // waypoint. The old rule here compared sprintDistance against the CURRENT
+        // waypoint, and consecutive A* nodes are ~1-1.4 blocks apart, so on any
+        // unsmoothed route the executor could never sprint at all.
 
         // Look-ahead heading: aim at a node a few blocks along the path so the
         // body faces the direction of travel through corners instead of crabbing.
@@ -273,18 +304,18 @@ public class PathExecutor {
                 playerPos.x, playerPos.z, pathXs, pathZs, currentIndex, LOOKAHEAD_BLOCKS);
         if (Float.isNaN(predictedYaw)) predictedYaw = targetYaw;
 
-        // Face-before-move: until the body is roughly aligned with the heading,
-        // turn in place rather than strafing sideways toward the waypoint.
-        if (!WalkMath.facingHeading(playerYaw, predictedYaw, WALK_ALIGN_DEG)) {
-            input.forward = false;
-            input.strafe = 0f;
-            input.sprint = false;
-            input.jump = false; // don't hop in place while turning to face the heading
-        }
-
-        input.targetYaw = targetYaw;
         input.predictedYaw = predictedYaw;
-        input.targetPitch = WalkMath.computeWalkPitch(mc.player.getEyeY(), target.getY() + 1.0, horizontalDist);
+        // Raw geometry, not a finished pitch: the walking gaze computes its own from a
+        // LATCHED eye height (see SuperMiner#turnTowardWalk), which it cannot do from a
+        // pitch already baked against the live one. That is why targetYaw/targetPitch are
+        // gone rather than merely unused.
+        input.targetTopY = target.getY() + 1.0;
+        input.horizontalDist = horizontalDist;
+        // Distance to the END of the path, not to this waypoint. The travel gait needs
+        // "how far is this trip", and consecutive A* waypoints are ~1 block apart — which
+        // is also why the old waypoint-measured sprint gate almost never opened.
+        input.distToDestination = getHorizontalDistance(
+                playerPos, new Vec3d(pathXs[path.size() - 1], playerPos.y, pathZs[path.size() - 1]));
 
         return input;
     }
@@ -297,9 +328,9 @@ public class PathExecutor {
 
         // Set movement keys
         mc.options.forwardKey.setPressed(input.forward);
-        mc.options.backKey.setPressed(false);
-        mc.options.leftKey.setPressed(input.strafe < -0.1);
-        mc.options.rightKey.setPressed(input.strafe > 0.1);
+        mc.options.backKey.setPressed(input.back);
+        mc.options.leftKey.setPressed(input.strafe < 0);
+        mc.options.rightKey.setPressed(input.strafe > 0);
         mc.options.jumpKey.setPressed(input.jump);
         mc.options.sprintKey.setPressed(input.sprint);
     }
@@ -322,25 +353,25 @@ public class PathExecutor {
      */
     public static class MovementInput {
         public boolean forward = false;
-        public float strafe = 0; // -1 = left, 1 = right
+        public boolean back = false;
+        public int strafe = 0; // -1 = left (A), 0 = none, +1 = right (D)
         public boolean jump = false;
         public boolean sprint = false;
-        public float targetYaw = 0;
-        public float targetPitch = 0;
-        public float predictedYaw = 0; // look-ahead heading for pre-rotation
+        public float steerErrorDeg = 0; // signed waypoint-bearing minus body yaw
+        public float predictedYaw = 0; // look-ahead heading the caller turns the head to
+        public double targetTopY = 0;      // walkable surface Y of the current waypoint
+        public double horizontalDist = 0;  // horizontal blocks to the current waypoint
+        public double distToDestination = 0; // horizontal blocks to the LAST path node
+        // Climb readout for the diagnostics line. Reported rather than recorded so the
+        // executor keeps no dependency on the miner's diagnostics; PathPilot censuses it.
+        public int riseAhead = 0;          // measured face height in the travel column
+        public boolean hopTaken = false;   // this tick's input took off onto a step
+        public boolean hopRefused = false; // a hop was wanted and the face was too tall
     }
 
     // Setters
     public void setReachDistance(double reachDistance) {
         this.reachDistance = reachDistance;
-    }
-
-    public void setSprintDistance(double sprintDistance) {
-        this.sprintDistance = sprintDistance;
-    }
-
-    public void setAllowSprint(boolean allowSprint) {
-        this.allowSprint = allowSprint;
     }
 
     public void setAllowJump(boolean allowJump) {

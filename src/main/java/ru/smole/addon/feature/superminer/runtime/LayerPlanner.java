@@ -1,16 +1,16 @@
 package ru.smole.addon.feature.superminer.runtime;
 
-import java.util.BitSet;
-import java.util.Comparator;
-
 import net.minecraft.block.Block;
 import net.minecraft.block.BlockState;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.util.math.BlockPos;
+import ru.smole.addon.feature.superminer.BandExit;
 import ru.smole.addon.feature.superminer.LayerClearPolicy;
 import ru.smole.addon.feature.superminer.ListMode;
 import ru.smole.addon.feature.superminer.MinerState;
 
+import java.util.BitSet;
+import java.util.Comparator;
 import java.util.function.Supplier;
 
 /**
@@ -34,15 +34,24 @@ import java.util.function.Supplier;
  * the last real BREAK instead. Progress in a band is a break, not a sighting.
  * It is WALKING-only so a slow block under the crosshair can never trip it.
  *
- * <p><b>A band that is left behind is written off.</b> Leaving a remnant in every
- * band piles leftovers up ABOVE the miner, and the nearest band that still has
- * blocks would then point it upward at blocks it cannot climb to — ladder ascent
- * and layer ascent are both tombstoned. So {@link #retired} records every band
- * left behind and {@link #closestLayerWithBlocks} skips them: the miner only ever
- * looks down. When there is nothing left to look down at, {@link #exhausted}
- * stands the body still (see the state machine's stand-down) until the mine comes
- * back. Scavenging the last three blocks of a written-off band is the slowest
- * mining there is and the most obvious tell there is.
+ * <p><b>A band left at the CLEAR PERCENT is written off.</b> Leaving a remnant in
+ * every band piles leftovers up ABOVE the miner, and the nearest band that still
+ * has blocks would then point it upward at blocks it cannot climb to — ladder
+ * ascent and layer ascent are both tombstoned. So {@link #retired} records those
+ * bands and {@link #closestLayerWithBlocks} skips them: the miner only ever looks
+ * down. When there is nothing left to look down at, {@link #exhausted} stands the
+ * body still (see the state machine's stand-down) until the mine comes back.
+ * Scavenging the last three blocks of a written-off band is the slowest mining
+ * there is and the most obvious tell there is.
+ *
+ * <p><b>A band left by a WATCHDOG is not.</b> Both watchdogs, and an empty scan,
+ * measure the spot the body is standing in — not the band. Writing the band off on
+ * their word cost the 2026-08-04 session its throughput: {@code layer 1/7 19%/40
+ * ret1}, a band 81% intact retired by three seconds of local starvation and never
+ * mined again, seven of those and the mine stands down. See {@link BandExit}. They
+ * put the band on a relocation cooldown instead ({@link #bandCooldown}), which
+ * breaks the take-it-straight-back loop the write-off was breaking without
+ * throwing the mass away.
  *
  * <p>Two signals hand the mine back, and both are cheap: the reset teleport
  * lifting the player above the band it was working ({@link
@@ -79,8 +88,17 @@ public final class LayerPlanner {
     private int bandBaseline = LayerClearPolicy.UNSET;
     /** Consecutive ticks the band has been cleared and starved. */
     private int clearedSettleTicks = 0;
-    /** Bands left behind, by index. */
+    /** Bands written off at the clear percent, by index. Permanent for the session. */
     private final BitSet retired = new BitSet();
+    /** Ticks left on each band's relocation cooldown, by index — a band left for a
+     *  POSITIONAL reason, held out of the picker just long enough that it is not
+     *  taken straight back. Grown to fit; the indices are the same ones
+     *  {@link #retired} uses, so both track a corner drag equally well. */
+    private int[] bandCooldown = new int[0];
+    /** Why the band was last left. Diagnostics only — the {@code layer} token could
+     *  say a band had gone but not which of four rules took it, and reconstructing
+     *  that from tick counts after the fact cost a session. */
+    private BandExit lastExit = null;
     /** Nothing left to descend into that has not been written off. */
     private boolean exhausted = false;
 
@@ -101,8 +119,7 @@ public final class LayerPlanner {
         // while standing at the bottom of a shaft points every walk target at
         // unreachable ceiling blocks, and starting on the already spent layer
         // underfoot never mines anything.
-        retired.clear();
-        exhausted = false;
+        clearBandHolds();
         area.setCurrentLayerIndex(startLayer());
         onBandChanged();
     }
@@ -114,8 +131,62 @@ public final class LayerPlanner {
      * the mode is off, so nothing else would ever clear it.
      */
     public void onModeOff() {
+        clearBandHolds();
+    }
+
+    /** Every bar that keeps a band out of the picker, dropped together. Retirement
+     *  and the cooldown are always cleared by the same events — a mode toggle, a
+     *  restart, the mine coming back — and splitting them is how one of them gets
+     *  forgotten on a path. */
+    private void clearBandHolds() {
         retired.clear();
+        java.util.Arrays.fill(bandCooldown, 0);
         exhausted = false;
+        // The reason belongs to the run that is ending. Carrying "x:starved" across a
+        // reset teleport would put the previous cycle's fault on the next cycle's line.
+        lastExit = null;
+    }
+
+    /** Ticks left on a band's relocation cooldown; 0 for any band never held. */
+    private int cooldownOf(int layer) {
+        return layer >= 0 && layer < bandCooldown.length ? bandCooldown[layer] : 0;
+    }
+
+    private void holdBand(int layer, int ticks) {
+        if (layer < 0) return;
+        if (layer >= bandCooldown.length) {
+            bandCooldown = java.util.Arrays.copyOf(bandCooldown, Math.max(layer + 1, area.totalLayers()));
+        }
+        bandCooldown[layer] = ticks;
+    }
+
+    /**
+     * Run every band's cooldown down by a tick, and notice when the last one lifts.
+     *
+     * <p>Runs even while {@link #exhausted}, and that is the point: a mine written
+     * off because every band was still COOLING is not worked out, and without this
+     * the stand-down would outlive its own reason and hold the body still for the
+     * rest of the session. The re-check is paid for only on the tick a cooldown
+     * actually reaches zero — {@link #closestLayerWithBlocks} walks the box and is
+     * far too dear to ask every tick.
+     */
+    private void tickBandCooldowns() {
+        boolean lifted = false;
+        for (int i = 0; i < bandCooldown.length; i++) {
+            if (bandCooldown[i] <= 0) continue;
+            bandCooldown[i] = LayerClearPolicy.coolDown(bandCooldown[i]);
+            if (bandCooldown[i] == 0) lifted = true;
+        }
+        if (lifted && exhausted) reopenIfWorkable();
+    }
+
+    /** A cooldown lifted while the mine was written off: take the nearest band that
+     *  is workable again, if there is one. */
+    private void reopenIfWorkable() {
+        int best = closestLayerWithBlocks();
+        if (best < 0) return;
+        exhausted = false;
+        moveToBand(best);
     }
 
     public int layerTrekTicks() {
@@ -133,18 +204,30 @@ public final class LayerPlanner {
 
     /**
      * The {@code layer} diagnostics token: band index (0-based, as the code counts
-     * them) / total, mined% / threshold, and how many bands have been written off.
-     * {@code wait} means the mine is worked out and the miner is deliberately idle —
-     * the one thing a silent session needs to distinguish from a wedge.
+     * them) / total, mined% / threshold, how many bands have been written off, how
+     * many are cooling, and which rule last took a band. {@code wait} means the mine
+     * is worked out and the miner is deliberately idle — the one thing a silent
+     * session needs to distinguish from a wedge.
+     *
+     * <p>The exit reason is the token that was missing. {@code ret1} said a band had
+     * gone but not which of four rules took it, and the 2026-08-04 session had to be
+     * reconstructed from tick arithmetic to find out. {@code x:starved} against a
+     * band left well under its threshold names the fault outright.
      */
     public String statusToken() {
         if (!cfg.useArea.get() || !cfg.layerMining.get()) return "off";
         String band = area.currentLayerIndex() + "/" + area.totalLayers();
-        if (exhausted) return band + " wait";
+        String exit = lastExit == null ? "" : " x:" + lastExit.label();
+        if (exhausted) return band + " wait" + exit;
         int pct = bandBaseline > 0
             ? Math.max(0, (bandBaseline - scanner.blocks.size()) * 100 / bandBaseline)
             : 0;
-        return band + " " + pct + "%/" + cfg.layerClearPercent.get() + " ret" + retired.cardinality();
+        int cooling = 0;
+        for (int ticks : bandCooldown) if (ticks > 0) cooling++;
+        return band + " " + pct + "%/" + cfg.layerClearPercent.get()
+            + " ret" + retired.cardinality()
+            + (cooling > 0 ? " cool" + cooling : "")
+            + exit;
     }
 
     /** A block broke: this band is producing, so it is not a dead trek. */
@@ -159,6 +242,10 @@ public final class LayerPlanner {
         // mine's reset teleport is caught, so it must run even while exhausted.
         recalculateLayerIfNeeded();
 
+        // Relocation cooldowns, before the stand-down check below: the last one
+        // lifting is itself a reason the mine is workable again.
+        tickBandCooldowns();
+
         // The band census, and the two questions asked of it. regenerated() has to be
         // asked BEFORE trackBaseline absorbs the growth, or the signal is lost.
         int remaining = scanner.blocks.size();
@@ -170,7 +257,7 @@ public final class LayerPlanner {
         if (exhausted) return;
 
         if (scanner.blocks.isEmpty()) {
-            retireAndAdvance();
+            leaveBand(BandExit.EMPTY);
             return;
         }
 
@@ -181,7 +268,7 @@ public final class LayerPlanner {
         if (!hasWorkable) {
             layerStuckCounter++;
             if (layerStuckCounter >= LAYER_STUCK_THRESHOLD) {
-                retireAndAdvance();
+                leaveBand(BandExit.STARVED);
                 return;
             }
         } else {
@@ -198,7 +285,7 @@ public final class LayerPlanner {
             LayerClearPolicy.cleared(bandBaseline, remaining, cfg.layerClearPercent.get()),
             hasWorkable);
         if (clearedSettleTicks >= LAYER_CLEARED_SETTLE_TICKS) {
-            retireAndAdvance();
+            leaveBand(BandExit.CLEARED);
             return;
         }
 
@@ -211,29 +298,61 @@ public final class LayerPlanner {
         // descending beats walking further. WALKING-only, so a slow block under
         // the crosshair cannot trip it.
         if (state.get() == MinerState.WALKING && ++layerTrekTicks >= LAYER_TREK_THRESHOLD) {
-            retireAndAdvance();
+            leaveBand(BandExit.TREKKED);
         }
     }
 
     /**
-     * Leave the current band behind: write it off so nothing ever climbs back to it,
-     * then take the next one down. Every advance path goes through here, so the
-     * write-off cannot be forgotten on one of them.
+     * Leave the current band and take the next one down.
+     *
+     * <p>Every exit goes through here, so the bar that keeps the band out of the
+     * picker afterwards cannot be forgotten on one path — nor applied to all four
+     * alike, which is the bug this shape replaces. {@link BandExit#writesOff()}
+     * decides which bar: a band left at the clear percent is gone for the session,
+     * a band left by a watchdog only cools.
      */
-    private void retireAndAdvance() {
-        retired.set(area.currentLayerIndex());
+    private void leaveBand(BandExit reason) {
+        int left = area.currentLayerIndex();
+        lastExit = reason;
+        if (reason.writesOff()) {
+            retired.set(left);
+        } else {
+            holdBand(left, LayerClearPolicy.RELOCATE_COOLDOWN_TICKS);
+        }
         if (tryNextLayer()) {
             scanner.rescan();
             return;
         }
-        // No band below: the mine is worked out for this pass. There is deliberately
-        // no search for a band elsewhere that still has blocks — by construction the
-        // only ones left are ABOVE (the index has already walked every band below
-        // this one), and a band above is blocks the miner cannot climb to. Sending it
-        // after those buys a few seconds of walking under an unreachable mass before
-        // the trek watchdog writes that band off too. Standing still is both the
-        // faster answer and the human one.
+        // No band below. For a write-off that settles it: by construction the only
+        // bands left are ABOVE (the index has walked every one below this), and a band
+        // above is blocks the miner cannot climb to. Sending it after those buys a few
+        // seconds of walking under an unreachable mass before a watchdog fires again.
+        // Standing still is both the faster answer and the human one.
+        //
+        // A watchdog exit is the opposite case and used to be swept in with it: the
+        // mass is still down here, it just was not reachable from the spot the body had
+        // walked itself into. So re-pick the nearest band that is neither written off
+        // nor cooling — the pre-2026-08-04 restartFromClosestLayer, with the cooldown
+        // doing the job its 100-tick timer used to do — and stand down only if even
+        // that comes back empty.
+        if (!reason.writesOff()) {
+            int best = closestLayerWithBlocks();
+            if (best >= 0 && best != left) {
+                moveToBand(best);
+                return;
+            }
+        }
         exhaust();
+    }
+
+    /** Switch to a band and drop everything scoped to the old one. Shared by every
+     *  path that moves the index sideways rather than one step down. */
+    private void moveToBand(int layer) {
+        area.setCurrentLayerIndex(layer);
+        onBandChanged();
+        exclusions.clearWalk();
+        selector.clearWalkTargetCache();
+        scanner.rescan();
     }
 
     /**
@@ -257,8 +376,7 @@ public final class LayerPlanner {
      * another if it turns out to be spent.
      */
     private void resume() {
-        retired.clear();
-        exhausted = false;
+        clearBandHolds();
         onBandChanged();
         exclusions.clearWalk();
         selector.clearWalkTargetCache();
@@ -291,7 +409,7 @@ public final class LayerPlanner {
     private int closestLayerWithBlocks() {
         if (mc.player == null || !cfg.useArea.get() || !cfg.layerMining.get()) return -1;
         for (int layer : layersNearestFirst()) {
-            if (retired.get(layer)) continue;
+            if (!LayerClearPolicy.pickable(retired.get(layer), cooldownOf(layer))) continue;
             if (layerHasBlocks(layer)) return layer;
         }
         return -1;
@@ -371,20 +489,12 @@ public final class LayerPlanner {
         // mining again. A fall is not a lift, so descending through the mine never
         // hands anything back. See LayerClearPolicy#liftedOffBand.
         if (LayerClearPolicy.liftedOffBand(playerY, currentBounds[1], tolerance)) {
-            retired.clear();
-            exhausted = false;
+            clearBandHolds();
         }
 
         if (distanceToLayer > tolerance) {
             int bestLayer = startLayer();
-            if (bestLayer != area.currentLayerIndex()) {
-                area.setCurrentLayerIndex(bestLayer);
-                path.initialBlocksInRange = 0;
-                onBandChanged();
-                exclusions.clearWalk();
-                selector.clearWalkTargetCache();
-                scanner.rescan();
-            }
+            if (bestLayer != area.currentLayerIndex()) moveToBand(bestLayer);
         }
     }
 
@@ -393,7 +503,6 @@ public final class LayerPlanner {
         int nextLayer = area.currentLayerIndex() + 1;
         if (nextLayer < area.totalLayers()) {
             area.setCurrentLayerIndex(nextLayer);
-            path.initialBlocksInRange = 0;
             onBandChanged();
             exclusions.clearWalk();
             selector.clearWalkTargetCache();

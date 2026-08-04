@@ -59,7 +59,15 @@ public final class WalkMath {
         return (float) Math.toDegrees(Math.atan2(dz, dx)) - 90f;
     }
 
-    /** Whether the body yaw is within alignDeg of the heading (wrap-aware). */
+    /**
+     * Whether the body yaw is within alignDeg of the heading (wrap-aware).
+     *
+     * <p>No longer gates travel. Both walkers used to hold every movement key until this
+     * returned true, which serialised the turn and the run into "pivot on the spot, then
+     * break into a sprint" — see {@code WalkSteerPolicy}, which steers by quantising the
+     * bearing to the eight WASD octants instead of waiting for the head. Kept because it
+     * is the honest way to ask the question and callers still may.
+     */
     public static boolean facingHeading(float bodyYaw, float headingYaw, float alignDeg) {
         float diff = ((headingYaw - bodyYaw) % 360f + 540f) % 360f - 180f;
         return Math.abs(diff) <= alignDeg;

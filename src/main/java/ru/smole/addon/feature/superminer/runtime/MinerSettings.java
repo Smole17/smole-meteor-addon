@@ -1,25 +1,18 @@
 package ru.smole.addon.feature.superminer.runtime;
 
-import java.util.List;
-
 import meteordevelopment.meteorclient.renderer.ShapeMode;
-import meteordevelopment.meteorclient.settings.BlockListSetting;
-import meteordevelopment.meteorclient.settings.BlockPosSetting;
-import meteordevelopment.meteorclient.settings.BoolSetting;
-import meteordevelopment.meteorclient.settings.DoubleSetting;
-import meteordevelopment.meteorclient.settings.EnumSetting;
-import meteordevelopment.meteorclient.settings.IntSetting;
-import meteordevelopment.meteorclient.settings.Setting;
-import meteordevelopment.meteorclient.settings.SettingGroup;
-import meteordevelopment.meteorclient.settings.Settings;
-import meteordevelopment.meteorclient.settings.StringListSetting;
+import meteordevelopment.meteorclient.settings.*;
+import meteordevelopment.meteorclient.utils.misc.Keybind;
 import net.minecraft.block.Block;
 import net.minecraft.util.math.BlockPos;
 import ru.smole.addon.feature.superminer.ListMode;
 import ru.smole.addon.feature.superminer.MineMode;
+import ru.smole.addon.feature.superminer.VerticalBoundsPolicy;
 import ru.smole.addon.feature.superminer.failsafe.FailsafeReaction;
 import ru.smole.addon.feature.superminer.notify.ChatKeywords;
 import ru.smole.addon.feature.superminer.notify.NotifySettings;
+
+import java.util.List;
 
 /**
  * Every user-facing knob SuperMiner has, and nothing else.
@@ -104,6 +97,7 @@ public final class MinerSettings {
     public final Setting<ListMode> listMode;
     public final Setting<List<Block>> blacklist;
     public final Setting<List<Block>> whitelist;
+    public final Setting<Keybind> selectBlockBind;
 
     // --- Failsafe ---
 
@@ -390,19 +384,19 @@ public final class MinerSettings {
 
         maxDescentDepth = sgPathfinder.add(new IntSetting.Builder()
             .name("max-descent-depth")
-            .description("How many layers below the TOP of the mine the bot may dig before descent is blocked. It then strip-mines the top band and lets the mine's reset teleport it back up, instead of boring to the bottom and stalling at ~1 BPS. If the band runs out of blocks in range it descends anyway (no lock-up). 0 disables the cap (legacy descent). Sweep mode, no fixed area.")
+            .description("How many layers below the TOP of the mine the bot may dig before descent is blocked. It then strip-mines the top band and lets the mine's reset teleport it back up, instead of boring to the bottom and stalling at ~1 BPS. If the band runs out of blocks in range it descends anyway (no lock-up). 0 disables the cap (legacy descent). Sweep mode, whenever layer-mining is not already bounding the descent.")
             .defaultValue(5)
             .min(0).max(64).sliderRange(0, 32)
-            .visible(() -> mineMode.get() == MineMode.Sweep && !useArea.get())
+            .visible(() -> feetBandGoverns())
             .build()
         );
 
         layerDwellTicks = sgPathfinder.add(new IntSetting.Builder()
             .name("layer-dwell-ticks")
-            .description("How long (in ticks, 20 = 1s) the bot works a layer before dropping to the next, WHILE that layer still has reachable blocks left at or above your feet. max-descent-depth says how DEEP it may go and nothing said how FAST: with no brake the bot drills six layers in a second and strands itself at a worked-out bottom. Once the layer is spent within reach the dwell lifts at once and the bot digs down instead of trekking after the last scattered blocks - chasing crumbs is the slower answer and it is not what a player does. A short hard gap (12 ticks) between layers always applies, so the plunge stays impossible either way. 0 disables the brake. Sweep mode, no fixed area.")
+            .description("How long (in ticks, 20 = 1s) the bot works a layer before dropping to the next, WHILE that layer still has reachable blocks left at or above your feet. max-descent-depth says how DEEP it may go and nothing said how FAST: with no brake the bot drills six layers in a second and strands itself at a worked-out bottom. Once the layer is spent within reach the dwell lifts at once and the bot digs down instead of trekking after the last scattered blocks - chasing crumbs is the slower answer and it is not what a player does. A short hard gap (12 ticks) between layers always applies, so the plunge stays impossible either way. 0 disables the brake. Sweep mode, whenever layer-mining is not already bounding the descent.")
             .defaultValue(60)
             .min(0).max(400).sliderRange(0, 200)
-            .visible(() -> mineMode.get() == MineMode.Sweep && !useArea.get())
+            .visible(() -> feetBandGoverns())
             .build()
         );
 
@@ -466,6 +460,13 @@ public final class MinerSettings {
             .name("whitelist")
             .description("Only these blocks will be mined.")
             .visible(() -> listMode.get() == ListMode.Whitelist)
+            .build()
+        );
+
+        selectBlockBind = sgFilter.add(new KeybindSetting.Builder()
+            .name("select-block-bind")
+            .description("Adds the block you are looking at to the whitelist when this button is pressed.")
+            .defaultValue(Keybind.none())
             .build()
         );
 
@@ -650,6 +651,19 @@ public final class MinerSettings {
      */
     public double nearMassGate() {
         return Math.max(2.5, range.get() * 0.6);
+    }
+
+    /**
+     * Whether the feet-anchored vertical regime — scan band, depth cap, layer dwell —
+     * governs for the current settings. @see VerticalBoundsPolicy
+     *
+     * <p>Lives here so the two sliders' visibility, the runtime gates and the diag
+     * token all read the same predicate. Four hand-written copies of it are what let
+     * use-area-without-layer-mining fall through every vertical control at once.
+     */
+    public boolean feetBandGoverns() {
+        return VerticalBoundsPolicy.feetBandGoverns(
+            mineMode.get() == MineMode.Sweep, useArea.get(), layerMining.get());
     }
 
     /** The failsafe chat triggers, compiled. Mirrors NotifySettings' cache: chat is

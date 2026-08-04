@@ -1,24 +1,27 @@
 package ru.smole.addon.feature;
 
-import java.util.List;
-import java.util.Random;
-
 import meteordevelopment.meteorclient.events.game.GameJoinedEvent;
 import meteordevelopment.meteorclient.events.game.GameLeftEvent;
 import meteordevelopment.meteorclient.events.game.ReceiveMessageEvent;
+import meteordevelopment.meteorclient.events.meteor.KeyEvent;
+import meteordevelopment.meteorclient.events.meteor.MouseClickEvent;
 import meteordevelopment.meteorclient.events.packets.PacketEvent;
 import meteordevelopment.meteorclient.events.render.Render3DEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.systems.modules.Module;
-import meteordevelopment.meteorclient.systems.modules.Modules;
+import meteordevelopment.meteorclient.utils.misc.Names;
+import meteordevelopment.meteorclient.utils.misc.input.KeyAction;
 import meteordevelopment.meteorclient.utils.player.ChatUtils;
 import meteordevelopment.orbit.EventHandler;
+import net.minecraft.block.Block;
 import net.minecraft.network.packet.s2c.play.PlayerPositionLookS2CPacket;
+import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.BlockPos;
 import ru.smole.addon.SmoleAddon;
 import ru.smole.addon.event.inventory.InventoryOpenEvent;
 import ru.smole.addon.event.network.DisconnectEvent;
+import ru.smole.addon.feature.superminer.ListMode;
 import ru.smole.addon.feature.superminer.MinerState;
 import ru.smole.addon.feature.superminer.RelocationWatch;
 import ru.smole.addon.feature.superminer.failsafe.FailsafeReaction;
@@ -26,24 +29,10 @@ import ru.smole.addon.feature.superminer.failsafe.FailsafeType;
 import ru.smole.addon.feature.superminer.failsafe.SuperMinerFailsafe;
 import ru.smole.addon.feature.superminer.notify.ChatWatch;
 import ru.smole.addon.feature.superminer.notify.NotifyEvent;
-import ru.smole.addon.feature.superminer.runtime.BlockScanner;
-import ru.smole.addon.feature.superminer.runtime.BreakDriver;
-import ru.smole.addon.feature.superminer.runtime.DescentGovernor;
-import ru.smole.addon.feature.superminer.runtime.HeadDriver;
-import ru.smole.addon.feature.superminer.runtime.ManualObserver;
-import ru.smole.addon.feature.superminer.runtime.MinerExclusions;
-import ru.smole.addon.feature.superminer.runtime.LayerPlanner;
-import ru.smole.addon.feature.superminer.runtime.MinerRenderer;
-import ru.smole.addon.feature.superminer.runtime.MinerStateMachine;
-import ru.smole.addon.feature.superminer.runtime.MiningArea;
-import ru.smole.addon.feature.superminer.runtime.PathPilot;
-import ru.smole.addon.feature.superminer.runtime.TargetSelector;
-import ru.smole.addon.feature.superminer.runtime.Walker;
-import ru.smole.addon.feature.superminer.runtime.MinerClock;
-import ru.smole.addon.feature.superminer.runtime.MinerDiagnostics;
-import ru.smole.addon.feature.superminer.runtime.MinerNotifications;
-import ru.smole.addon.feature.superminer.runtime.MinerSettings;
-import ru.smole.addon.feature.superminer.runtime.SessionLimiter;
+import ru.smole.addon.feature.superminer.runtime.*;
+
+import java.util.List;
+import java.util.Random;
 
 public class SuperMiner extends Module {
 
@@ -460,7 +449,9 @@ public class SuperMiner extends Module {
                 // Mining is demonstrably working: whatever gated the sweep before
                 // now is history, and carrying it into the next stall's alert would
                 // blame the wrong gate.
-                diag.onBlockBroke(w.getY() < mc.player.getBlockPos().getY());
+                BlockPos feet = mc.player.getBlockPos();
+                diag.onBlockBroke(w.getX() - feet.getX(), w.getY() - feet.getY(),
+                                  w.getZ() - feet.getZ());
                 layers.onBlockBroke();
             }
         }
@@ -476,7 +467,7 @@ public class SuperMiner extends Module {
                     || mc.crosshairTarget.getType() != HitResult.Type.BLOCK)) {
             diag.noBlockTargetTicks++;
         }
-        long newWatchId = (attacking && crossNow != null && scanner.contains(crossNow))
+        long newWatchId = (attacking && crossNow != null && scanner.wantedAt(crossNow))
             ? crossNow.asLong() : Long.MIN_VALUE;
 
         // Unbreakable-block escape: while the SAME wanted block sits under the
@@ -702,6 +693,57 @@ public class SuperMiner extends Module {
     @EventHandler
     private void onGameLeft(GameLeftEvent event) {
         notifications.onGameLeft();
+    }
+
+    // =========================================================================
+    // Select-block bind
+    //
+    // Both handlers exist because Meteor routes a bound mouse button through
+    // MouseClickEvent and a bound key through KeyEvent — a keybind set to, say,
+    // mouse 4 never produces a KeyEvent at all. Neither event carries which key
+    // fired in a form worth matching on, so the bind is asked directly whether
+    // it is down, exactly as Nuker does.
+    // =========================================================================
+
+    @EventHandler
+    private void onKey(KeyEvent event) {
+        if (event.action == KeyAction.Press) addTargetedBlockToWhitelist();
+    }
+
+    @EventHandler
+    private void onMouseClick(MouseClickEvent event) {
+        if (event.action == KeyAction.Press) addTargetedBlockToWhitelist();
+    }
+
+    /** Toggles the block under the crosshair in the whitelist.
+     *
+     *  <p>Unlike Nuker's version this always edits the whitelist rather than
+     *  whichever list {@code list-mode} selects — picking blocks by eye is a
+     *  whitelist workflow. When the mode is Blacklist the edit still happens but
+     *  is inert, so say so rather than let it look like it took effect; flipping
+     *  the mode out from under the user on a keypress would be worse. */
+    private void addTargetedBlockToWhitelist() {
+        if (!cfg.selectBlockBind.get().isPressed() || mc.currentScreen != null) return;
+
+        HitResult hitResult = mc.crosshairTarget;
+        if (hitResult == null || hitResult.getType() != HitResult.Type.BLOCK) return;
+        if (mc.world == null) return;
+
+        BlockPos pos = ((BlockHitResult) hitResult).getBlockPos();
+        Block target = mc.world.getBlockState(pos).getBlock();
+
+        List<Block> list = cfg.whitelist.get();
+        if (list.contains(target)) {
+            list.remove(target);
+            info("Removed " + Names.get(target) + " from the whitelist.");
+        } else {
+            list.add(target);
+            info("Added " + Names.get(target) + " to the whitelist.");
+        }
+
+        if (cfg.listMode.get() != ListMode.Whitelist) {
+            warning("list-mode is " + cfg.listMode.get() + " — the whitelist is not in use.");
+        }
     }
 
     // =========================================================================

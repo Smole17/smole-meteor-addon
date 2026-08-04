@@ -1,14 +1,15 @@
 package ru.smole.addon.feature.superminer.notify;
 
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
 import java.util.concurrent.Executor;
 import java.util.function.Supplier;
-
-import org.apache.logging.log4j.LogManager;
-import org.apache.logging.log4j.Logger;
 
 /**
  * The one class SuperMiner talks to. Takes a fact, asks {@link AlertDispatcher}
@@ -232,6 +233,19 @@ public final class AlertNotifier {
         String json = DiscordEmbed.discord("", pending.decision().mention(),
             pending.event(), pending.chat(), pending.footer(), names,
             pending.isoTimestamp());
+
+        if (parts.isEmpty()) {
+            // No attachment, so no reason to wrap it. multipart/form-data exists here to
+            // carry image parts alongside the payload; with no parts it degrades to a
+            // one-part envelope that says exactly what a plain JSON body says, and
+            // `payload_json` is documented as the companion to a file upload rather than
+            // a body form in its own right. Text-only alerts are the majority — the
+            // disconnect, the death, the stuck report — so this is the path that most
+            // needs to be the boring, unambiguous one.
+            transport.post(pending.cfg().url(), "application/json",
+                json.getBytes(StandardCharsets.UTF_8), pending.nowMs());
+            return;
+        }
 
         String boundary = boundaries.get();
         byte[] body = MultipartBody.build(boundary, json, parts);

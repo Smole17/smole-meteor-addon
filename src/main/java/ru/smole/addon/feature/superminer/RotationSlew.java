@@ -62,14 +62,38 @@ public final class RotationSlew {
      *  position-continuous one. */
     private static final float ACCEL_RAMP_SECONDS = 0.06f;
 
-    /** Longest gap still treated as elapsed motion rather than a stall. Sized just
-     *  under a 10 fps frame, so no real frame rate is affected; see
-     *  {@link #advance} for why the ceiling exists at all. */
+    /** Longest single step the law is integrated over. Sized just under a 10 fps
+     *  frame; see {@link #advance} for why the ceiling exists at all. */
     public static final float MAX_FRAME_SEC = 0.1f;
 
+    /** Longest gap still treated as elapsed motion rather than a stall.
+     *
+     *  <p>Kept well clear of {@link #MAX_FRAME_SEC} on purpose. When the two were the
+     *  same number, every frame of a client running below 10 fps took the stall branch:
+     *  the carried velocity was zeroed on each one while the command kept advancing at
+     *  true wall-clock rate, so the critically damped tracker degenerated into an
+     *  acceleration-limited seeker that never caught up. Simulated against a 500 deg/s
+     *  command at the default tau, 10 fps tracked with zero lag but 6 fps accumulated
+     *  420 degrees of lag with two sign reversals — the head physically reversing
+     *  direction between frames, which is the low-frame-rate "shaking" report. A slow
+     *  client is not a stall: it still deserves the damped law, just in sub-steps.
+     *
+     *  <p>Set at a 4 fps frame — the far side of unplayable — and chosen so the worst raw
+     *  single-frame yaw delta a non-stall frame can emit stays well clear of the &gt;320
+     *  degree step Grim's AimModulo360 keys on: at the 900 deg/s ceiling this bounds it
+     *  to 225 degrees. Anything slower than that is a stall by any reading, and gets the
+     *  old clamped treatment. */
+    public static final float STALL_FRAME_SEC = 0.25f;
+
+    /** Largest raw yaw delta one frame may put in a single packet, whatever the frame
+     *  time and the speed ceiling conspire to ask for. Grim's AimModulo360 flags a
+     *  &gt;320 degree raw step following a calm frame; this leaves headroom under it. */
+    public static final float MAX_RAW_STEP_DEG = 250f;
+
     /** Ceiling on the sub-steps one frame is integrated in — see {@link #advance}.
-     *  Only ever reached by a smoothing setting far finer than a frame. */
-    private static final int MAX_SUBSTEPS = 8;
+     *  Sized so a whole {@link #STALL_FRAME_SEC} frame still resolves the default time
+     *  constant; past it the {@code w} floor keeps the integration stable anyway. */
+    private static final int MAX_SUBSTEPS = 16;
 
     private boolean primed;
     private float cmdYaw, cmdPitch;  // previous command, for the feed-forward
@@ -137,13 +161,30 @@ public final class RotationSlew {
         // in ONE packet — 1800 degrees after two seconds at the 900 deg/s floor. That
         // is both a visible whip and precisely the raw single-tick delta Grim's
         // AimModulo360 keys on. So: drop the carried velocity (it describes an instant
-        // that is long past) and advance by at most one clamped frame. The remaining
-        // error is walked off over the following frames under the normal law, which is
-        // exactly what the tracker is for.
-        if (dtSec > MAX_FRAME_SEC) {
+        // that is long past). The remaining error is walked off over the following
+        // frames under the normal law, which is exactly what the tracker is for.
+        //
+        // A merely SLOW client is a different thing and must not be treated as a stall
+        // — that is what STALL_FRAME_SEC separates. Its frames are long but they are
+        // REAL elapsed motion, so they are integrated in full, in the stable sub-steps
+        // below. Clamping them instead was the bug: the command advanced by the whole
+        // wall-clock frame while the head was only ever advanced by MAX_FRAME_SEC of
+        // it, so at any frame rate under 10 fps the head fell behind by the difference
+        // on every single frame and the lag grew without bound until the wrapped error
+        // flipped sign and the head reversed.
+        //
+        // Where exactly the line falls also depends on how fast the head is allowed to
+        // move: one frame emits at most `maxSpeed * dt` degrees in a single packet, and
+        // past MAX_RAW_STEP_DEG that packet is itself the tell, whatever produced it. So
+        // the slow-frame allowance is whichever is smaller — the frame-rate reading or
+        // the one the speed ceiling can afford. At the default 900 deg/s ceiling the time
+        // reading binds; at a maxed sweep-speed (1800 deg/s ceiling) the step reading does.
+        float stallAt = Math.min(STALL_FRAME_SEC,
+            maxSpeed > 0f ? MAX_RAW_STEP_DEG / maxSpeed : STALL_FRAME_SEC);
+        if (dtSec > stallAt) {
             velYaw = 0f;
             velPitch = 0f;
-            dtSec = MAX_FRAME_SEC;
+            dtSec = Math.min(MAX_FRAME_SEC, stallAt);
         }
 
         // Explicit integration of a critically damped law is only stable while

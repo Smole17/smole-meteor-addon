@@ -8,7 +8,6 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
-import ru.smole.addon.setting.BlockPriorityListSetting;
 import ru.smole.addon.setting.BlockSelectionListSetting;
 import ru.smole.addon.setting.InventoryClickListSetting;
 import ru.smole.addon.setting.StringIntListSetting;
@@ -34,11 +33,6 @@ public abstract class DefaultSettingsWidgetFactoryMixin extends SettingsWidgetFa
         factories.put(BlockSelectionListSetting.class, (table, setting) -> {
             WTable wtable = table.add(theme.table()).expandX().widget();
             BlockSelectionListSetting.fillTable(theme, wtable, (BlockSelectionListSetting) setting);
-        });
-
-        factories.put(BlockPriorityListSetting.class, (table, setting) -> {
-            WTable wtable = table.add(theme.table()).expandX().widget();
-            BlockPriorityListSetting.fillTable(theme, wtable, (BlockPriorityListSetting) setting);
         });
     }
 }

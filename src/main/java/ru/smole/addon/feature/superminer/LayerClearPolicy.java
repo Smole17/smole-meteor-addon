@@ -76,6 +76,34 @@ public final class LayerClearPolicy {
     }
 
     /**
+     * How long a band left for a POSITIONAL reason ({@link BandExit#writesOff()}
+     * false) stays out of the picker. Five seconds, the same window the pre-2026-08-04
+     * {@code layerRestartCooldown} used, and for the same reason: the band still holds
+     * mass and still sits nearest, so without a hold the picker takes it straight back
+     * and starves in the same corner. Long enough to be somewhere else by the time it
+     * is offered again, short enough that the mass is not written off.
+     */
+    public static final int RELOCATE_COOLDOWN_TICKS = 100;
+
+    /** One tick of a band's relocation cooldown, clamped at zero. */
+    public static int coolDown(int ticks) {
+        return Math.max(0, ticks - 1);
+    }
+
+    /**
+     * Whether the band picker may take this band right now.
+     *
+     * <p>The two bars are deliberately different in kind: a write-off is permanent
+     * and outranks the clock, a cooldown only defers. Reading them through one
+     * predicate is what keeps the picker from growing a second, subtly different
+     * copy of the rule — which is how the write-off came to cover cases it was never
+     * meant to.
+     */
+    public static boolean pickable(boolean writtenOff, int cooldownTicks) {
+        return !writtenOff && cooldownTicks <= 0;
+    }
+
+    /**
      * Whether the player is above the band it was working by more than the given
      * tolerance — the signature of the mine's reset teleport, and the one event
      * that makes written-off bands worth mining again. A FALL is not a lift, so

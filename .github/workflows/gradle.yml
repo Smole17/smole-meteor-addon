@@ -2,9 +2,19 @@ name: build-ci
 
 on: [ push ]
 
+permissions:
+  contents: read
+
+# Three pushes in a minute should deliver one jar, not three.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
     steps:
       - name: Checkout Git Repo
         uses: actions/checkout@v4
@@ -15,12 +25,105 @@ jobs:
         with:
           distribution: zulu
           java-version: 21
+          cache: gradle
       - name: Make Gradle wrapper executable
         run: chmod +x ./gradlew
       - name: Execute Gradle build
-        run: ./gradlew remapJar
+        run: ./gradlew build
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
           name: build-artifacts
           path: ./build/libs
+
+      - name: Locate built jar
+        id: jar
+        if: github.ref == 'refs/heads/master' && env.DISCORD_WEBHOOK_URL != ''
+        run: |
+          jar=$(find build/libs -maxdepth 1 -name '*.jar' \
+            ! -name '*-sources.jar' ! -name '*-dev.jar' | head -n 1)
+          if [ -z "$jar" ]; then
+            echo "::error::no jar in build/libs"
+            ls -la build/libs || true
+            exit 1
+          fi
+          echo "path=$jar" >> "$GITHUB_OUTPUT"
+          echo "name=$(basename "$jar")" >> "$GITHUB_OUTPUT"
+
+      # Every value below travels through env, never through ${{ }} inside the
+      # script: a commit subject containing $(...) would otherwise execute here.
+      # jq -n --arg escapes it into JSON; string concatenation would not.
+      - name: Post build to Discord
+        if: github.ref == 'refs/heads/master' && env.DISCORD_WEBHOOK_URL != ''
+        env:
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+          COMMIT_AUTHOR: ${{ github.event.head_commit.author.name }}
+          COMMIT_SHA: ${{ github.sha }}
+          BRANCH: ${{ github.ref_name }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          JAR_PATH: ${{ steps.jar.outputs.path }}
+          JAR_NAME: ${{ steps.jar.outputs.name }}
+        run: |
+          jq -n \
+            --arg sha "${COMMIT_SHA:0:7}" \
+            --arg subject "$(printf '%s' "$COMMIT_MESSAGE" | head -n 1)" \
+            --arg author "$COMMIT_AUTHOR" \
+            --arg branch "$BRANCH" \
+            --arg url "$RUN_URL" \
+            --arg jar "$JAR_NAME" \
+            --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            '{
+              username: "Smole Addon CI",
+              embeds: [{
+                title: ("Build passed · " + $sha),
+                url: $url,
+                description: $subject,
+                color: 3066993,
+                timestamp: $ts,
+                fields: [
+                  { name: "Branch", value: $branch, inline: true },
+                  { name: "Author", value: $author, inline: true }
+                ],
+                footer: { text: $jar }
+              }]
+            }' > payload.json
+          curl -sS --fail-with-body --retry 3 --retry-connrefused \
+            -F "payload_json=<payload.json" \
+            -F "files[0]=@${JAR_PATH}" \
+            "$DISCORD_WEBHOOK_URL"
+
+      - name: Report failure to Discord
+        if: failure() && github.ref == 'refs/heads/master' && env.DISCORD_WEBHOOK_URL != ''
+        env:
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+          COMMIT_AUTHOR: ${{ github.event.head_commit.author.name }}
+          COMMIT_SHA: ${{ github.sha }}
+          BRANCH: ${{ github.ref_name }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          jq -n \
+            --arg sha "${COMMIT_SHA:0:7}" \
+            --arg subject "$(printf '%s' "$COMMIT_MESSAGE" | head -n 1)" \
+            --arg author "$COMMIT_AUTHOR" \
+            --arg branch "$BRANCH" \
+            --arg url "$RUN_URL" \
+            --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            '{
+              username: "Smole Addon CI",
+              embeds: [{
+                title: ("Build failed · " + $sha),
+                url: $url,
+                description: $subject,
+                color: 15158332,
+                timestamp: $ts,
+                fields: [
+                  { name: "Branch", value: $branch, inline: true },
+                  { name: "Author", value: $author, inline: true }
+                ],
+                footer: { text: "No jar published — open the run for the log" }
+              }]
+            }' > payload.json
+          curl -sS --fail-with-body --retry 3 --retry-connrefused \
+            -H "Content-Type: application/json" \
+            -d @payload.json \
+            "$DISCORD_WEBHOOK_URL"
