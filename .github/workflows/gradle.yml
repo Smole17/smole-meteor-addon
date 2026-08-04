@@ -1,6 +1,11 @@
 name: build-ci
 
-on: [ push ]
+# workflow_dispatch gives a manual "Run workflow" button — the only way to
+# retry a build without inventing a commit, and the quickest probe of whether
+# Actions is enabled for the repo at all.
+on:
+  push:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -18,6 +23,23 @@ jobs:
     steps:
       - name: Checkout Git Repo
         uses: actions/checkout@v4
+
+      # Runs before the build on purpose: the failure notice below keys off this
+      # output, so it has to be set even when the build itself never gets there.
+      # A missing secret used to skip delivery in total silence — a green run and
+      # an empty Discord channel looked identical to a working pipeline.
+      - name: Check Discord delivery config
+        id: discord
+        run: |
+          if [ -n "$DISCORD_WEBHOOK_URL" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+            echo "Discord delivery: configured" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "::warning title=Discord delivery skipped::DISCORD_WEBHOOK_URL is not set. Add it under Settings -> Secrets and variables -> Actions -> New repository secret."
+            echo "Discord delivery: **skipped** — repository secret \`DISCORD_WEBHOOK_URL\` is not set." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: validate gradle wrapper
         uses: gradle/wrapper-validation-action@v2
       - name: Setup Java
@@ -38,7 +60,7 @@ jobs:
 
       - name: Locate built jar
         id: jar
-        if: github.ref == 'refs/heads/master' && env.DISCORD_WEBHOOK_URL != ''
+        if: github.ref == 'refs/heads/master' && steps.discord.outputs.configured == 'true'
         run: |
           jar=$(find build/libs -maxdepth 1 -name '*.jar' \
             ! -name '*-sources.jar' ! -name '*-dev.jar' | head -n 1)
@@ -54,7 +76,7 @@ jobs:
       # script: a commit subject containing $(...) would otherwise execute here.
       # jq -n --arg escapes it into JSON; string concatenation would not.
       - name: Post build to Discord
-        if: github.ref == 'refs/heads/master' && env.DISCORD_WEBHOOK_URL != ''
+        if: github.ref == 'refs/heads/master' && steps.discord.outputs.configured == 'true'
         env:
           COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
           COMMIT_AUTHOR: ${{ github.event.head_commit.author.name }}
@@ -64,10 +86,16 @@ jobs:
           JAR_PATH: ${{ steps.jar.outputs.path }}
           JAR_NAME: ${{ steps.jar.outputs.name }}
         run: |
+          # A workflow_dispatch run carries no head_commit payload, so these are
+          # empty there; fall back to the checked-out commit rather than send an
+          # embed with a blank description, which Discord rejects.
+          subject="$(printf '%s' "$COMMIT_MESSAGE" | head -n 1)"
+          [ -n "$subject" ] || subject="$(git log -1 --pretty=%s)"
+          author="${COMMIT_AUTHOR:-$(git log -1 --pretty=%an)}"
           jq -n \
             --arg sha "${COMMIT_SHA:0:7}" \
-            --arg subject "$(printf '%s' "$COMMIT_MESSAGE" | head -n 1)" \
-            --arg author "$COMMIT_AUTHOR" \
+            --arg subject "$subject" \
+            --arg author "$author" \
             --arg branch "$BRANCH" \
             --arg url "$RUN_URL" \
             --arg jar "$JAR_NAME" \
@@ -93,7 +121,7 @@ jobs:
             "$DISCORD_WEBHOOK_URL"
 
       - name: Report failure to Discord
-        if: failure() && github.ref == 'refs/heads/master' && env.DISCORD_WEBHOOK_URL != ''
+        if: failure() && github.ref == 'refs/heads/master' && steps.discord.outputs.configured == 'true'
         env:
           COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
           COMMIT_AUTHOR: ${{ github.event.head_commit.author.name }}
@@ -101,10 +129,13 @@ jobs:
           BRANCH: ${{ github.ref_name }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
+          subject="$(printf '%s' "$COMMIT_MESSAGE" | head -n 1)"
+          [ -n "$subject" ] || subject="$(git log -1 --pretty=%s)"
+          author="${COMMIT_AUTHOR:-$(git log -1 --pretty=%an)}"
           jq -n \
             --arg sha "${COMMIT_SHA:0:7}" \
-            --arg subject "$(printf '%s' "$COMMIT_MESSAGE" | head -n 1)" \
-            --arg author "$COMMIT_AUTHOR" \
+            --arg subject "$subject" \
+            --arg author "$author" \
             --arg branch "$BRANCH" \
             --arg url "$RUN_URL" \
             --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
