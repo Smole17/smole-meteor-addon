@@ -130,6 +130,9 @@ public final class SweepPassPolicy {
      * each other and must keep its linear cost, because that is what makes the far
      * endpoint of a solid face win and earns the ~20 BPS lawnmower. This decides
      * something else, and gets its own cost model; see {@link #TURN_COST_SCALE}.
+     *
+     * <p>{@code harvest} here is the UNWEIGHTED block count, never the weigher's — see
+     * {@link #pick(List, float, float, int, float, Weigher, float)}.
      */
     public static float turnWorth(float harvest, float turnDeg) {
         return harvest / (turnDeg * turnDeg / TURN_COST_SCALE + REAIM_COST_DEG);
@@ -150,10 +153,9 @@ public final class SweepPassPolicy {
 
     /**
      * What one block is worth to a pass that crosses it. The miner supplies this so the
-     * vertical ordering (floor last, walkable slot first) lives in ONE place instead of
-     * being re-derived by each selector.
+     * vertical ordering (the walkable slot first) lives in ONE place instead of being
+     * re-derived by each selector.
      *
-     * @see #FLOOR_WEIGHT
      * @see #PREFERRED_WEIGHT
      */
     @FunctionalInterface
@@ -180,10 +182,9 @@ public final class SweepPassPolicy {
 
     /**
      * As {@link #pick(List, float, float, int, float)}, but each block is worth what
-     * {@code weigher} says: the miner discounts the floor ({@link #FLOOR_WEIGHT}) and
-     * favours the walkable slot ({@link #PREFERRED_WEIGHT}), so a pass that opens a
-     * corridor outranks one that shaves the ceiling, and both outrank one that mows the
-     * ground out from under the player.
+     * {@code weigher} says: the miner favours the walkable slot
+     * ({@link #PREFERRED_WEIGHT}), so a pass that opens a corridor outranks one that
+     * shaves the ceiling.
      */
     public static Pass pick(List<SweepAimController.Candidate> pool,
                             float headYaw, float headPitch,
@@ -197,6 +198,16 @@ public final class SweepPassPolicy {
      * refused outright rather than flown: the head does not make a swing that does not
      * pay for itself, and the caller moves the body instead. {@code minValue <= 0}
      * disables the veto and reproduces the previous behaviour exactly.
+     *
+     * <p>The veto measures the winner's UNWEIGHTED harvest, while the ranking keeps the
+     * weights. The two answer different questions. "Which of these passes is better" is
+     * where the weight belongs — a pass through the walkable slot really is worth more
+     * than one that shaves the ceiling, and a corridor still opens first. "Is this swing
+     * worth making at all" is not about which block: a swing for one block is a swing for
+     * one block whatever level it sits at. Letting {@link #PREFERRED_WEIGHT} into the
+     * veto followed the head out to 43 degrees for a single body-level block instead of
+     * the 23 the floor is sized for, and flew a 50-degree stroke for two of them every
+     * time — which is the exact behaviour the veto exists to refuse.
      */
     public static Pass pick(List<SweepAimController.Candidate> pool,
                             float headYaw, float headPitch,
@@ -240,10 +251,16 @@ public final class SweepPassPolicy {
         // pass is worth flying, and letting it inflate the worth by a quarter would pass
         // marginal swings purely for being on the committed side.
         //
-        // No `minValue > 0` guard here, unlike reAim: both inputs are already computed,
-        // turnWorth is never negative, so a zero floor can never refuse and the test is
-        // its own no-op.
-        if (turnWorth(bestHarvest, bestTurn) < minValue) return null;
+        // And on the UNWEIGHTED harvest, which is why this is recomputed rather than
+        // read off bestHarvest: the weigher decides which pass wins, the veto decides
+        // whether any swing happens, and one body-level block is still one block. See
+        // the javadoc. The `minValue > 0` guard buys the recount back — harvest() walks
+        // the pool, and a zero floor can never refuse — so a caller that does not want
+        // the veto pays nothing for it, exactly as in reAim.
+        if (minValue > 0f
+                && turnWorth(harvest(pool, headYaw, headPitch, best), bestTurn) < minValue) {
+            return null;
+        }
 
         float off = SweepAimController.wrapDegrees(best.yaw() - headYaw);
         return new Pass(best.id(), off == 0f ? dir : (off < 0f ? -1 : 1));
@@ -271,10 +288,14 @@ public final class SweepPassPolicy {
      * sixty-degree swing can only ever be a forced re-aim, and this method had no notion
      * of worth at all — it took the nearest block however far that was.
      *
-     * <p>Note that a re-aim harvests exactly one block by construction: the endpoint is
-     * the SMALLEST turn in the pool, so nothing can lie between it and the head. The veto
-     * therefore reduces here to a distance rule — follow a straggler out to about 23
-     * degrees, leave it past that — which is precisely the intent.
+     * <p>Note that a re-aim almost always harvests exactly one block: the endpoint is the
+     * SMALLEST turn in the pool, so nothing can lie straight between it and the head. Not
+     * quite always, though — a block a shade farther off but a little to the SIDE of the
+     * endpoint is a larger turn (so it cannot be the endpoint) while still projecting
+     * inside the segment and within {@link #CORRIDOR_DEG} of it, and the glide really
+     * would clip it. The veto therefore reduces here, in all but that case, to a distance
+     * rule — follow a straggler out to about 23 degrees, leave it past that — which is
+     * precisely the intent.
      */
     public static Pass reAim(List<SweepAimController.Candidate> pool,
                              float headYaw, float headPitch, int direction, float minValue) {

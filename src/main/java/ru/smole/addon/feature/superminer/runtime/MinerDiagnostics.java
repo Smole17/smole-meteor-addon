@@ -67,7 +67,15 @@ public final class MinerDiagnostics {
     public int stuckExcluded = 0;              // unbreakable blocks excluded this window
     public int frontDrillTicks = 0;            // MINING ticks the front-drill preemption supplied the aim
     public int reseeds = 0;                    // mid-episode sweep-face re-seeds (stale-face re-aims)
+    // The worth veto, printed as "turn <refused>/<rescued>". Refused = the miner
+    // walked away from the face; rescued = pick() vetoed its winner but the wider
+    // fallback re-aim found something acceptable anyway, so nothing was abandoned.
+    // The split is the point: a floor set too high for the pick path alone still
+    // reads `turn 0` on the refusal count, which is the exact ambiguity — "the rule
+    // never fires" against "it fires constantly and is caught" — this token exists
+    // to remove.
     public int turnRefusals = 0;               // passes refused as not worth the head-turn
+    public int turnVetoRescued = 0;            // ...of those vetoes, the ones the fallback re-aim saved
     public int latchTicks = 0;                 // MINING ticks the vanilla attack-cooldown latch forced the key up
     public int noBlockTargetTicks = 0;         // MINING ticks the key was held but vanilla's crosshair was not a block
 
@@ -358,13 +366,14 @@ public final class MinerDiagnostics {
         String hopStr = hopsTaken + "/" + hopsRefused
             + BreakGatePolicy.offenderTag(hopBlockId, hopDx, hopDy, hopDz);
         ChatUtils.info("[SM diag %.1fs] %.1f BPS (down %d / flat %d) | eases/blk %.1f snap %d/%d | "
-                + "stall %d | state M%d W%d I%d flips %d | fwd %d%% front %d%% reseed %d turn %d depth %s "
+                + "stall %d | state M%d W%d I%d flips %d | fwd %d%% front %d%% reseed %d turn %d/%d depth %s "
                 + "| dwell %s | layer %s | cand~%.1f | stuck %d/%d | latch %d xtgt %d "
                 + "| blk %s | wpr %d trek %d | wlk %s | froze %d | why %s | pin %s | hop %s | fs %s",
             elapsed / 1000.0, bps, brokeDown, brokeFlat, easesPerBlock,
             snaps, transitions,
             stallTicks, miningTicks, walkingTicks, idleTicks,
-            stateFlips, fwdPct, frontPct, reseeds, turnRefusals, depthStr, dwellStr, layerStr,
+            stateFlips, fwdPct, frontPct, reseeds, turnRefusals, turnVetoRescued,
+            depthStr, dwellStr, layerStr,
             avgCand, stuckExcluded, exclusions.stuckSize(), latchTicks,
             noBlockTargetTicks, blkStr, walkPastReachable, layerTrekTicks.getAsInt(), wlkStr,
             walkFrozenTicks, gateStr, pinStr, hopStr, failsafeToken);
@@ -378,7 +387,7 @@ public final class MinerDiagnostics {
         miningTicks = walkingTicks = idleTicks = 0;
         stateFlips = stallTicks = transitions = snaps = 0;
         candSum = walkPastReachable = fwdTicks = 0;
-        stuckExcluded = frontDrillTicks = reseeds = turnRefusals = 0;
+        stuckExcluded = frontDrillTicks = reseeds = turnRefusals = turnVetoRescued = 0;
         latchTicks = noBlockTargetTicks = cappedTicks = 0;
         dwellTicks = pinFires = 0;
         walkFrozenTicks = 0;

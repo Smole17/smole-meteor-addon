@@ -73,6 +73,15 @@ public final class MinerStateMachine {
      *  mow and is dropped in favour of a fresh pick. */
     private static final float SWEEP_SPENT_PASS_HARVEST = 2f;
     private static final int EMPTY_CANDIDATE_GRACE = 3;
+    // Consecutive ticks the pass pick must come back refused before the refusal is
+    // acted on. Acting on one tick is expensive out of all proportion to the evidence:
+    // a refusal costs a 20-tick MINING ban plus a 30-second walk-exclusion of the whole
+    // cluster, and a single tick can read as "nothing worth turning for" without the
+    // face having changed at all — a raycast flicker drops the candidates, a block is
+    // briefly occluded, or the very first tick after arriving from a walk still carries
+    // the walk heading and measures every turn from the wrong place. Same idiom and the
+    // same reason as EMPTY_CANDIDATE_GRACE above.
+    private static final int TURN_REFUSAL_GRACE = 3;
     // Sweep speed-first: consecutive MINING ticks the local face must stay thin
     // (mineBeatsWalk says "walk to a denser mass") before abandoning the
     // stragglers and moving on. A short grace so eating THROUGH a wall — a brief
@@ -264,6 +273,7 @@ public final class MinerStateMachine {
     // --- watchdogs and hysteresis: every one of these counts consecutive ticks of
     //     something going wrong, so a single bad tick can never act on its own ---
     private int emptyCandidateTicks = 0;
+    private int turnRefusedTicks = 0; // consecutive Sweep ticks the pass pick came back refused
     private int thinMassTicks = 0; // consecutive Sweep MINING ticks the face stayed thin
     private int crumbStopTicks = 0; // consecutive Sweep ticks only crumbs remained (→ full stop)
     private int mineStallTicks = 0; // consecutive MINING ticks with no break AND no forward progress (wedged)
@@ -409,6 +419,7 @@ public final class MinerStateMachine {
         prevSweepTargetId = SweepAimController.NO_TARGET;
         crosshairOnTarget = true;
         emptyCandidateTicks = 0;
+        turnRefusedTicks = 0;
         thinMassTicks = 0;
         crumbStopTicks = 0;
         mineStallTicks = 0;
@@ -611,6 +622,7 @@ public final class MinerStateMachine {
         switch (s) {
             case MINING -> {
                 emptyCandidateTicks = 0;
+                turnRefusedTicks = 0;
                 breaker.resetCadence();
                 if (mc.player != null) {
                     head.serverYaw = mc.player.getYaw();
@@ -1160,6 +1172,11 @@ public final class MinerStateMachine {
             float worthFloor = sweepReaimNearest ? 0f
                 : TurnWorthPolicy.floor(SweepPassPolicy.MIN_TURN_VALUE,
                                         TurnWorthPolicy.JITTER, passRandom.nextDouble());
+            // Whether the dense branch had a pool and still came back with nothing —
+            // i.e. the veto refused its winner. Diagnostics only: a veto the wider
+            // fallback below then rescues never reaches onTurnRefused, so without this
+            // the `turn` token reads 0 for a floor that is firing on every pick.
+            boolean passVetoed = false;
             // After a stall re-seed, force the NEAREST pick (skip the dense farthest
             // branch) so the head snaps to the closest block and breaks it at once,
             // instead of gliding to a far endpoint back across the gap that stalled us.
@@ -1214,6 +1231,8 @@ public final class MinerStateMachine {
                     for (SweepAimController.Candidate c : sweepPool) {
                         if (c.id() == pass.id()) { aim = c; break; }
                     }
+                } else if (worthFloor > 0f && !sweepPool.isEmpty()) {
+                    passVetoed = true;
                 }
                 sweepPool.clear();
             }
@@ -1233,6 +1252,7 @@ public final class MinerStateMachine {
                         if (c.id() == reAim.id()) { aim = c; break; }
                     }
                 }
+                if (aim != null && passVetoed && cfg.diagnostics.get()) diag.turnVetoRescued++;
             }
             sweepEndpointId = aim != null ? aim.id() : Long.MIN_VALUE;
             sweepReaimNearest = false; // one-shot consumed
@@ -1245,9 +1265,22 @@ public final class MinerStateMachine {
             //
             // Only the veto can get here: with a zero floor reAim always returns a pass
             // for a non-empty pool, and tickMining has already returned on an empty one.
+            //
+            // ...but not on the strength of ONE tick: the escape is dear (a MINING ban
+            // plus a cluster exclusion) and a single refused tick is weak evidence. Hold
+            // the old stand-still behaviour for the grace window; only a face that keeps
+            // coming back not worth turning for gets walked away from.
+            if (++turnRefusedTicks < TURN_REFUSAL_GRACE) {
+                head.driveRotation = false;
+                breaker.hold(false);
+                releaseCreepForward();
+                return;
+            }
+            turnRefusedTicks = 0;
             onTurnRefused(candidates);
             return;
         }
+        turnRefusedTicks = 0;
 
         float minP = cfg.minPitch.get().floatValue();
         float maxP = cfg.maxPitch.get().floatValue();

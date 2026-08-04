@@ -377,6 +377,27 @@ class SweepPassPolicyTest {
     }
 
     @Test
+    void the_veto_does_not_count_a_preferred_block_twice() {
+        // Production ALWAYS passes a weigher (body-level blocks count PREFERRED_WEIGHT),
+        // so this is the call that matters and it is where the weight quietly leaked into
+        // the veto. Ranking and vetoing ask different questions: the weight decides which
+        // pass is better, and belongs there; whether a swing is worth making at all does
+        // not care what level the block sits at. Weighted, a lone body-level block was
+        // worth 2/(1600/50+15) = 0.043 and the head was flown 40 degrees for it —
+        // unweighted it is 0.021, well under the floor.
+        List<Candidate> lone = List.of(at(40f));
+        SweepPassPolicy.Weigher bodyLevel = id -> SweepPassPolicy.PREFERRED_WEIGHT;
+
+        assertNull(SweepPassPolicy.pick(lone, 0f, 0f, 1, CAP, SweepPassPolicy.UNIFORM, FLOOR));
+        assertNull(SweepPassPolicy.pick(lone, 0f, 0f, 1, CAP, bodyLevel, FLOOR),
+            "a lone body-level block is one block as far as the veto is concerned");
+
+        // ...and the veto has not become "refuse everything with a weigher": a turn that
+        // pays on its own unweighted count is still flown. 1 / (225/50 + 15) = 0.051.
+        assertNotNull(SweepPassPolicy.pick(List.of(at(15f)), 0f, 0f, 1, CAP, bodyLevel, FLOOR));
+    }
+
+    @Test
     void a_zero_floor_is_todays_behaviour() {
         // The overloads without a floor must not change what they do, or every other test
         // in this class is asserting something new.
