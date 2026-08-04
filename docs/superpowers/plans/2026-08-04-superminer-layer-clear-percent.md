@@ -1101,3 +1101,22 @@ Unit tests cover the arithmetic; everything else is Minecraft-coupled and has to
 3. **It never turns round.** The band index only ever increases until a reset; `ret` grows with it.
 4. **The bottom.** On reaching the last band, the readout goes to `layer <n>/<n> wait`, the body stands still, no keys, no head movement.
 5. **The reset wakes it.** When the mine resets and lifts the player, mining resumes by itself within a second or two and `ret` returns to 0.
+
+---
+
+## Implementation notes (2026-08-04, after the fact)
+
+Two defects surfaced while writing Task 3 and were fixed there rather than shipped. The
+spec was amended to match; this plan's Task 3 text describes the version that was replaced.
+
+1. **The upward search at the bottom is always useless, so it is gone.**
+   `restartFromClosestLayer` looked for the nearest non-retired band with blocks once the
+   descent ran out. By construction the only candidates are bands ABOVE the miner — the
+   index has already walked every band below the one it started on — and it cannot climb.
+   The result was seconds of walking under an unreachable mass until the trek watchdog
+   wrote that band off too. `retireAndAdvance` now exhausts immediately when there is no
+   band below, and `restartFromClosestLayer` and its cooldown were deleted.
+2. **A write-off outlived its mode.** `exhausted` was cleared only by a module reset, a
+   lift or a regeneration — and `tick()` is not called at all while layer mining is off, so
+   toggling the setting off and back on left the body standing. `LayerPlanner.onModeOff()`,
+   called from `SuperMiner.onTick`'s else branch, drops the write-offs on those ticks.

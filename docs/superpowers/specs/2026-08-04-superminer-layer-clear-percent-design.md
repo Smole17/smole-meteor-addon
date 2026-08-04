@@ -122,10 +122,19 @@ So:
 - **Retirement.** A band left behind — by any of the four advance paths — is recorded in a
   `BitSet retired` on `LayerPlanner`. `closestLayerToPlayer` skips retired bands when
   looking for a band that still has blocks, so the miner only ever looks down.
-- **Exhaustion.** When a band is retired and there is no next band, and no non-retired band
-  has blocks, `LayerPlanner` sets `exhausted`. `exhausted()` reads false unless
-  `use-area && layer-mining`, so turning layer mining off mid-session cannot freeze the
-  module.
+- **Exhaustion.** When a band is retired and there is no next band below, `LayerPlanner`
+  sets `exhausted` — immediately, with no search for a band elsewhere that still has
+  blocks. By construction the only such bands are **above**: the index has already walked
+  every band below the one the miner started on, so anything left is either retired or was
+  never reachable in the first place, and a band above is blocks the miner cannot climb to.
+  Sending it after those buys a few seconds of walking under an unreachable mass before the
+  trek watchdog writes that band off too — the scavenging this feature exists to stop, in
+  its most useless form.
+  `exhausted()` reads false unless `use-area && layer-mining`, so turning layer mining off
+  mid-session cannot freeze the module; and `onModeOff()` — called by `SuperMiner.onTick`
+  on the ticks the mode is off — drops the write-offs entirely, because `tick()` does not
+  run there and nothing else would ever clear them when the operator switches banding back
+  on.
 - **Standing down.** `MinerStateMachine.tick()` gains an early exit, mirroring the Sweep
   crumb-stop's: IDLE, `targetBlock`/`nextTarget` cleared, `walker.releaseAllKeys()`,
   `releaseCreepForward()`, `diag.tick()`, return. No walking, no aiming, no grinding of the
@@ -160,9 +169,11 @@ So:
 `LayerPlanner.reset()` (called from `onActivate`) clears retirement, exhaustion, the
 baseline and the settle counter with everything else.
 
-`restartFromClosestLayer` stays as the safety net it is, now retirement-aware: if it finds
-no non-retired band with blocks, it sets `exhausted` instead of falling back to a band the
-miner has already written off.
+`restartFromClosestLayer` is **removed**, and with it the restart cooldown. Its whole job
+was to find a band elsewhere once the descent ran out, and per the paragraph above there is
+never a usable one — the displacement handler (`recalculateLayerIfNeeded`, which re-picks
+after a fall or a teleport) and the two resume signals cover every case it used to. The
+nearest-band search it shared survives as `closestLayerWithBlocks`, used by `startLayer`.
 
 ## 6. Wiring
 

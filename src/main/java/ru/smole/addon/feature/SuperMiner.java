@@ -518,6 +518,11 @@ public class SuperMiner extends Module {
         // Handle layer progression
         if (cfg.useArea.get() && cfg.layerMining.get()) {
             layers.tick();
+        } else {
+            // The planner is not ticked outside the mode, so it cannot clear its own
+            // write-offs there — and a stale one would stand the body down the moment
+            // banding is switched back on.
+            layers.onModeOff();
         }
 
         stateMachine.tick();

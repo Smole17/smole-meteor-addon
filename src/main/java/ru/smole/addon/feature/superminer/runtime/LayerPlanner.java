@@ -74,7 +74,6 @@ public final class LayerPlanner {
      *  candidate is exactly the starvation that pins layerStuckCounter, since the
      *  mine-vs-walk gate walks straight past those. */
     private int layerTrekTicks = 0;
-    private int layerRestartCooldown = 0;
 
     /** The band's census when it became current; see {@link LayerClearPolicy}. */
     private int bandBaseline = LayerClearPolicy.UNSET;
@@ -105,8 +104,18 @@ public final class LayerPlanner {
         retired.clear();
         exhausted = false;
         area.setCurrentLayerIndex(startLayer());
-        layerRestartCooldown = 0;
         onBandChanged();
+    }
+
+    /**
+     * Layer mining is not in force this tick. A write-off means nothing outside the
+     * mode, and keeping one across a toggle would leave the body standing when the
+     * operator switches banding back on — {@link #tick} is not called at all while
+     * the mode is off, so nothing else would ever clear it.
+     */
+    public void onModeOff() {
+        retired.clear();
+        exhausted = false;
     }
 
     public int layerTrekTicks() {
@@ -149,7 +158,6 @@ public final class LayerPlanner {
         // Recalculate layer if player is far from current one. This is also where the
         // mine's reset teleport is caught, so it must run even while exhausted.
         recalculateLayerIfNeeded();
-        if (layerRestartCooldown > 0) layerRestartCooldown--;
 
         // The band census, and the two questions asked of it. regenerated() has to be
         // asked BEFORE trackBaseline absorbs the growth, or the signal is lost.
@@ -216,9 +224,16 @@ public final class LayerPlanner {
         retired.set(area.currentLayerIndex());
         if (tryNextLayer()) {
             scanner.rescan();
-        } else {
-            restartFromClosestLayer();
+            return;
         }
+        // No band below: the mine is worked out for this pass. There is deliberately
+        // no search for a band elsewhere that still has blocks — by construction the
+        // only ones left are ABOVE (the index has already walked every band below
+        // this one), and a band above is blocks the miner cannot climb to. Sending it
+        // after those buys a few seconds of walking under an unreachable mass before
+        // the trek watchdog writes that band off too. Standing still is both the
+        // faster answer and the human one.
+        exhaust();
     }
 
     /**
@@ -244,7 +259,6 @@ public final class LayerPlanner {
     private void resume() {
         retired.clear();
         exhausted = false;
-        layerRestartCooldown = 0;
         onBandChanged();
         exclusions.clearWalk();
         selector.clearWalkTargetCache();
@@ -333,36 +347,6 @@ public final class LayerPlanner {
             }
         }
         return false;
-    }
-
-    /**
-     * Layers only ever advance downward, so once the last one is consumed the
-     * module would stand forever even after the server regenerates the mine.
-     * When there is nothing left to progress to, restart from the nearest band that
-     * still has blocks and has not been written off; when there is no such band at
-     * all, the mine is worked out and the miner stands down.
-     */
-    private void restartFromClosestLayer() {
-        if (mc.player == null || !cfg.useArea.get() || !cfg.layerMining.get()) return;
-
-        int bestLayer = closestLayerWithBlocks();
-        if (bestLayer < 0) {
-            exhaust();
-            return;
-        }
-        // The cooldown stops rescan churn; it is deliberately checked AFTER the
-        // write-off test, because exhaustion is a state to enter, not a rescan to
-        // throttle — and entering it is what stops this being asked again at all.
-        if (layerRestartCooldown > 0) return;
-        if (bestLayer == area.currentLayerIndex()) return;
-
-        layerRestartCooldown = 100;
-        area.setCurrentLayerIndex(bestLayer);
-        path.initialBlocksInRange = 0;
-        onBandChanged();
-        exclusions.clearWalk();
-        selector.clearWalkTargetCache();
-        scanner.rescan();
     }
 
     private void recalculateLayerIfNeeded() {
