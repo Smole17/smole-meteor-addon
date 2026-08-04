@@ -26,6 +26,7 @@ import ru.smole.addon.feature.superminer.MineMode;
 import ru.smole.addon.feature.superminer.MinerState;
 import ru.smole.addon.feature.superminer.SweepAimController;
 import ru.smole.addon.feature.superminer.SweepPassPolicy;
+import ru.smole.addon.feature.superminer.TurnWorthPolicy;
 import ru.smole.addon.feature.superminer.WalkBranch;
 import ru.smole.addon.feature.superminer.WalkProgressPolicy;
 import ru.smole.addon.feature.superminer.WalkSteerPolicy;
@@ -255,6 +256,10 @@ public final class MinerStateMachine {
     // switch, which is when the head-turn ramp fires.
     private long prevSweepTargetId = SweepAimController.NO_TARGET;
     private boolean sweepReaimNearest = false; // one-shot: next sweep pick snaps to the NEAREST block (stall re-aim)
+    /** Draws the per-pick worth floor. Separate from the one inside SweepAimController:
+     *  that one paces aim points, this one decides whether a turn happens at all, and
+     *  sharing a stream would couple two unrelated behaviours. */
+    private final Random passRandom = new Random();
 
     // --- watchdogs and hysteresis: every one of these counts consecutive ticks of
     //     something going wrong, so a single bad tick can never act on its own ---
@@ -1144,6 +1149,17 @@ public final class MinerStateMachine {
         //    next mass. Leaving a couple blocks behind is fine — cleaning out the
         //    shaft is explicitly not the goal.
         if (aim == null) {
+            // One draw per fresh pick, never per tick: a per-tick draw would flip the
+            // decision inside a single pass and stutter the head, which is the opposite
+            // of what the jitter is for.
+            //
+            // The forced stall re-aim is exempt (floor 0). That path is a RECOVERY — the
+            // sweep has broken nothing for eight ticks and is snapping to the nearest
+            // block to end the stall — so refusing it on economic grounds would leave the
+            // stall running, which is the failure the re-seed exists to fix.
+            float worthFloor = sweepReaimNearest ? 0f
+                : TurnWorthPolicy.floor(SweepPassPolicy.MIN_TURN_VALUE,
+                                        TurnWorthPolicy.JITTER, passRandom.nextDouble());
             // After a stall re-seed, force the NEAREST pick (skip the dense farthest
             // branch) so the head snaps to the closest block and breaks it at once,
             // instead of gliding to a far endpoint back across the gap that stalled us.
@@ -1191,7 +1207,8 @@ public final class MinerStateMachine {
                 final int fFeetY = feetY;
                 SweepPassPolicy.Pass pass = SweepPassPolicy.pick(
                     sweepPool, head.serverYaw, head.serverPitch, sweepDir, SWEEP_MAX_STROKE_DEG,
-                    id -> isBodyLevel(id, fFeetY) ? SweepPassPolicy.PREFERRED_WEIGHT : 1f);
+                    id -> isBodyLevel(id, fFeetY) ? SweepPassPolicy.PREFERRED_WEIGHT : 1f,
+                    worthFloor);
                 if (pass != null) {
                     sweepDir = pass.direction();
                     for (SweepAimController.Candidate c : sweepPool) {
@@ -1208,8 +1225,8 @@ public final class MinerStateMachine {
                 // there rather than turning straight back. This is the anti-orbit
                 // thin behaviour; the straggler-abandonment gate (tickMining, before
                 // here) walks us off a genuinely cleared face.
-                SweepPassPolicy.Pass reAim =
-                    SweepPassPolicy.reAim(candidates, head.serverYaw, head.serverPitch, sweepDir);
+                SweepPassPolicy.Pass reAim = SweepPassPolicy.reAim(
+                    candidates, head.serverYaw, head.serverPitch, sweepDir, worthFloor);
                 if (reAim != null) {
                     sweepDir = reAim.direction();
                     for (SweepAimController.Candidate c : candidates) {
@@ -1220,10 +1237,15 @@ public final class MinerStateMachine {
             sweepEndpointId = aim != null ? aim.id() : Long.MIN_VALUE;
             sweepReaimNearest = false; // one-shot consumed
         }
-        if (aim == null) {                 // nothing to aim at this tick
-            head.driveRotation = false;
-            breaker.hold(false);
-            releaseCreepForward();
+        if (aim == null) {
+            // Nothing on offer returns what it would cost in head-turn. Leave these
+            // blocks and move on, which is the whole point of the veto — the alternative,
+            // standing here with the camera released, is what this branch used to do and
+            // it reads as a lock-up.
+            //
+            // Only the veto can get here: with a zero floor reAim always returns a pass
+            // for a non-empty pool, and tickMining has already returned on an empty one.
+            onTurnRefused(candidates);
             return;
         }
 
@@ -1312,6 +1334,40 @@ public final class MinerStateMachine {
         // forward there just mashes the body into an unbreakable surface (the
         // wedge the stall watchdog otherwise has to rescue).
         tickCreepIntoWall(breakPaused || releaseForWhitelist);
+    }
+
+    /**
+     * Nothing in reach is worth the turn it would cost.
+     *
+     * <p>Deliberately the SAME escape the stall watchdogs take, and for the same reason:
+     * {@code excludeWalkCluster} writes only to the walk-target exclusion list, while
+     * {@code mineBeatsWalk} reads the aim and reachability pools it never touches — so
+     * without the latch the very next line hands straight back to MINING and the state
+     * flaps inside one tick. Every escape in this class that skipped the latch failed
+     * exactly that way; see {@link WedgeEscapeLatch}.
+     */
+    private void onTurnRefused(List<SweepAimController.Candidate> candidates) {
+        if (cfg.diagnostics.get()) diag.turnRefusals++;
+        releaseCreepForward();
+
+        // Bar what we just refused from being walked back to. Asked with a zero floor,
+        // which names the block reAim WOULD have taken — the thing the refusal was about.
+        SweepPassPolicy.Pass refused =
+            SweepPassPolicy.reAim(candidates, head.serverYaw, head.serverPitch, sweepDir, 0f);
+        if (refused != null && mc.player != null) {
+            BlockPos p = BlockPos.fromLong(refused.id());
+            // At or above the feet only. A below-feet cluster is the floor we descend
+            // into, and excluding it would strand the dig-down — the same guard the stall
+            // watchdog applies for the same reason.
+            if (p.getY() >= mc.player.getBlockPos().getY()) selector.excludeWalkCluster(p);
+        }
+
+        wedgeEscape.arm(WEDGE_ESCAPE_TICKS);
+        sweepEndpointId = Long.MIN_VALUE;
+        frontDrillId = Long.MIN_VALUE;
+        targetBlock = null;
+        setState(MinerState.WALKING);
+        tickWalking();
     }
 
     /**
