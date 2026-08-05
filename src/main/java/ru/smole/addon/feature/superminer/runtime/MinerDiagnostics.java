@@ -9,7 +9,6 @@ import ru.smole.addon.SmoleAddon;
 import ru.smole.addon.feature.superminer.*;
 
 import java.util.*;
-import java.util.function.IntSupplier;
 import java.util.function.Supplier;
 
 /**
@@ -42,9 +41,6 @@ public final class MinerDiagnostics {
     private final DescentGovernor descent;
     private final MinerExclusions exclusions;
     private final Supplier<MinerState> state;
-    private final IntSupplier layerTrekTicks;
-    /** The band readout, formatted by its owner. @see LayerPlanner#statusToken */
-    private final Supplier<String> layerStatus;
 
     private long winStartMs = 0;
     private MinerState lastState = null;
@@ -58,6 +54,13 @@ public final class MinerDiagnostics {
      *  readout the 2026-08-04 corridor report had to be diagnosed WITHOUT. */
     public final Set<Long> shapeColumns = new HashSet<>();
     public final int[] shapeDy = new int[4];   // [below, feet, +1, +2 and up]
+    /** Breaks in the CEILING the player was standing under: {@code +2 or higher} within
+     *  the 3x3 of columns around its own. {@code shapeDy[3]} cannot answer this — it
+     *  lumps the block overhead together with one high and four blocks away, which is
+     *  exactly the distinction the 2026-08-04 ceiling-reach change is about. A rising
+     *  count is the exemption working; {@code ceil 0} beside a non-zero {@code +2}
+     *  bucket says reachability is fixed and something downstream is not. */
+    public int ceilingBreaks = 0;
     public int miningTicks = 0, walkingTicks = 0, idleTicks = 0;
     public int stateFlips = 0;                 // MINING<->WALKING<->IDLE transitions
     public int stallTicks = 0;                 // MINING ticks the break gate waited on crosshair arrival
@@ -68,6 +71,75 @@ public final class MinerDiagnostics {
     public int dwellTicks = 0;                 // ticks the layer dwell held the floor
     public int walkPastReachable = 0;          // times mine-vs-walk chose WALK with a reachable block present
     public int fwdTicks = 0;                   // MINING ticks the creep-into-wall pressed forward
+    /** MINING ticks the creep found a face to eat into and was held back anyway, because
+     *  the cell ahead had no floor and this layer had not yet been worked its dwell. Read
+     *  as a pair with {@code fwd}: the two together account for every tick there was a wall
+     *  in front, and a depth that climbs with {@code ledge 0} means the body is going down
+     *  by some route neither the brakes nor this pace can see (WALKING is the known one).
+     *  A HIGH count is not health either — it is the pace costing throughput, and
+     *  layer-dwell-ticks is the knob for it. See StepDownPolicy. */
+    public int ledgeHolds = 0;
+    /**
+     * The step-ascent readout, written once a tick by {@code AscentGovernor}.
+     *
+     * <p>{@code ascState} is the important half and the counters are the confirmation.
+     * A gate chain that goes quiet is only diagnosable if every rejection past the trigger
+     * leaves a mark: round 1 of the removed layer ascent was proved dead by elimination from
+     * 45 consecutive windows of an unchanging state word, and nothing else in the log could
+     * have said so. See AscentGovernor for the word list.
+     */
+    public String ascState = "off";
+    /** Layers actually gained this window — feet Y above the step it took off from. */
+    public int ascClimbs = 0;
+    /** Carves abandoned on the deadline this window. */
+    public int ascAbandons = 0;
+    /** Per-tick head-motion profile: ticks the head barely moved / cruised / snapped.
+     *  {@code head N deg/s} is a MEAN, and a mean cannot tell a steady glide from a
+     *  human's snap-dwell-snap. The 2026-08-04 side-by-side needed exactly that
+     *  distinction and could not make it: the bot averaged 230 deg/s against the
+     *  human's 430, yet the two had no BPS correlation at all (146 deg/s scored 17.0,
+     *  226 scored 8.0), which rules the MEAN out and leaves the SHAPE unmeasured.
+     *  Printed as {@code hd still/glide/snap}; {@link ManualObserver} prints the same
+     *  three in the same units. */
+    public int headStillTicks = 0, headGlideTicks = 0, headSnapTicks = 0;
+    /** Sum and count of feet-relative block-offset distance at each break, for a mean
+     *  {@code dist}. Whether the miner works the mass at arm's length or across the
+     *  room changes how much a degree of aim error costs, and nothing measured it. */
+    public double breakDistSum = 0;
+    public int breakDistN = 0;
+    /** Ticks the jump key was down, and the net feet-Y drift over the window. The
+     *  reported human technique is jumping continuously while advancing so as to climb
+     *  onto each cleared layer and work a taller face; the bot prints {@code hop 0/0}
+     *  and {@code W0} for whole sessions, so it does neither. Measured before anything
+     *  is built on it — layer ascent has been cut twice for being fragile, and a fifth
+     *  blind attempt is not worth more than one honest number. */
+    public int jumpTicks = 0;
+    public double windowStartY = Double.NaN, windowEndY = Double.NaN;
+    /** Vertical RANGE, not just net drift: a jumper returns to the same Y every hop, so
+     *  a net of zero cannot tell "bouncing in place" from "never left the ground". */
+    public double yMin = 0, yMax = 0;
+    /** Airborne ticks and ground-departures, whatever put the body in the air — broader
+     *  than {@code hop}, which counts only the step-up driver's own jumps. */
+    public int airTicks = 0, takeoffs = 0;
+    public boolean wasOnGround = true;
+    /** Ground actually covered this window. {@code fwd%} says the creep pressed forward
+     *  and {@code pin} says it went nowhere for a whole window; neither is a speed. */
+    public double travelled = 0;
+    /** The yaw sector actually worked (unwrapped, so it survives the +/-180 seam) and the
+     *  pitch range actually used — the two settings-facing numbers the log never had.
+     *  {@code sweep-arc} is a half-width of 45 degrees and {@code min-pitch}/{@code
+     *  max-pitch} are clamps, and nothing ever measured what a human needs of them. */
+    public double unwrappedYaw = 0, yawMin = 0, yawMax = 0;
+    public float pitchMin = 0, pitchMax = 0;
+    public boolean havePitchRange = false;
+    /** The sweep's own dead-aim census, shared by reference so the log and the decision
+     *  can never disagree. Printed as {@code dead <ticks>/<longest run>}: the runs are
+     *  what name the stall, and a mean would hide them. See DeadAimPolicy. */
+    public DeadAimPolicy deadAim = null;
+    /** A head step below this many degrees in a tick is "still", above the other is a
+     *  "snap"; between them it is gliding. Shared with {@link ManualObserver} — the whole
+     *  point is that the bot's line and the human's line are read in the same units. */
+    public static final double HEAD_STILL_DEG = 1.0, HEAD_SNAP_DEG = 15.0;
     public int stuckExcluded = 0;              // unbreakable blocks excluded this window
     public int frontDrillTicks = 0;            // MINING ticks the front-drill preemption supplied the aim
     public int reseeds = 0;                    // mid-episode sweep-face re-seeds (stale-face re-aims)
@@ -227,14 +299,11 @@ public final class MinerDiagnostics {
     public final int[] blockedSinceBreak = new int[BreakBlocker.values().length];
 
     public MinerDiagnostics(MinerSettings cfg, DescentGovernor descent, MinerExclusions exclusions,
-                            Supplier<MinerState> state, IntSupplier layerTrekTicks,
-                            Supplier<String> layerStatus) {
+                            Supplier<MinerState> state) {
         this.cfg = cfg;
         this.descent = descent;
         this.exclusions = exclusions;
         this.state = state;
-        this.layerTrekTicks = layerTrekTicks;
-        this.layerStatus = layerStatus;
     }
 
     public void reset() {
@@ -276,12 +345,11 @@ public final class MinerDiagnostics {
      */
     public void logConfig() {
         String line = String.format(
-            "[SM cfg] mode %s | area %s (layer %s h%d t2b %s clear %d%%) | range %.1f near %.1f | "
+            "[SM cfg] mode %s | area %s | range %.1f near %.1f | "
                 + "maxDepth %d dwell %d | rotate %s pitch %.0f..%.0f | "
                 + "path %s autoWalk %s jump %s sprint %s | pauseWhileMoving %s creep %s sneak %s | "
                 + "list %s (wl %d bl %d) | onlyPickaxe %s | returnToArea %s",
-            cfg.mineMode.get(), cfg.useArea.get(), cfg.layerMining.get(), cfg.layerHeight.get(),
-            cfg.topToBottom.get(), cfg.layerClearPercent.get(), cfg.range.get(), cfg.nearMassGate(),
+            cfg.mineMode.get(), cfg.useArea.get(), cfg.range.get(), cfg.nearMassGate(),
             cfg.maxDescentDepth.get(), cfg.layerDwellTicks.get(),
             cfg.rotate.get(), cfg.minPitch.get(), cfg.maxPitch.get(),
             cfg.usePathfinder.get(), cfg.autoWalk.get(), cfg.allowJump.get(), cfg.allowSprint.get(),
@@ -289,12 +357,13 @@ public final class MinerDiagnostics {
             cfg.listMode.get(), cfg.whitelist.get().size(), cfg.blacklist.get().size(),
             cfg.onlyPickaxe.get(), cfg.returnToArea.get());
         SmoleAddon.LOG.info(line);
-        // Handed through as an ARGUMENT, never as the format. Meteor's ChatUtils
-        // runs whatever it is given through String.format, so an already-formatted
-        // line is formatted a second time — and this one carries a literal percent
-        // sign (the layer-clear percent), which the second pass reads as a
-        // conversion and throws UnknownFormatConversionException on, out of
-        // onActivate, before the module has done anything.
+        // Handed through as an ARGUMENT, never as the format. Meteor's ChatUtils runs
+        // whatever it is given through String.format, so an already-formatted line is
+        // formatted a second time: the moment any token above renders a literal percent
+        // sign, the second pass reads it as a conversion and throws
+        // UnknownFormatConversionException out of onActivate, before the module has done
+        // anything. That is not hypothetical — it shipped once, when this line carried a
+        // "clear %d%%" token. Keep the "%s" wrapper whatever the tokens become.
         if (enabled()) ChatUtils.info("%s", line);
     }
 
@@ -313,8 +382,12 @@ public final class MinerDiagnostics {
         // reports are always about ("копает туннели в 1 слой"). Diagnosing that once cost
         // a whole session of reading source against a log, because the shape had to be
         // inferred from `fwd`, `front` and the state census rather than read off.
+        breakDistSum += Math.sqrt((double) dx * dx + (double) dy * dy + (double) dz * dz);
+        breakDistN++;
+
         shapeColumns.add((((long) dx) << 32) ^ (dz & 0xffffffffL));
         shapeDy[dy < 0 ? 0 : dy >= 2 ? 3 : dy + 1]++;   // below | feet | +1 | +2 and up
+        if (dy >= 2 && Math.abs(dx) <= 1 && Math.abs(dz) <= 1) ceilingBreaks++;
     }
 
     /** A step-up hop left the ground this tick. */
@@ -400,11 +473,54 @@ public final class MinerDiagnostics {
         // from the previous walk run would read the first tick of the next one as
         // movement however frozen the body actually is.
         if (mc.player != null) {
+            // Ground actually covered, accumulated before the anchor moves. `fwd%` says
+            // the creep PRESSED forward and `pin` says it went nowhere for a whole
+            // window; neither says how fast the body is really travelling, which is what
+            // the human's `spd` is measured against.
+            if (!Double.isNaN(lastWalkX)) {
+                travelled += Math.hypot(mc.player.getX() - lastWalkX, mc.player.getZ() - lastWalkZ);
+            }
             lastWalkX = mc.player.getX();
             lastWalkZ = mc.player.getZ();
+            double py = mc.player.getY();
+            if (Double.isNaN(windowStartY)) {
+                windowStartY = py;
+                yMin = yMax = py;
+            } else {
+                yMin = Math.min(yMin, py);
+                yMax = Math.max(yMax, py);
+            }
+            windowEndY = py;
+            if (mc.options != null && mc.options.jumpKey.isPressed()) jumpTicks++;
+            // Airborne share and TAKEOFFS, against the human's. The bot's `hop` token
+            // counts only the step-up driver's own jumps; these count the body actually
+            // leaving the ground, whatever put it there.
+            boolean onGround = mc.player.isOnGround();
+            if (!onGround) airTicks++;
+            if (wasOnGround && !onGround) takeoffs++;
+            wasOnGround = onGround;
             float y = mc.player.getYaw(), p = mc.player.getPitch();
+            if (!havePitchRange) {
+                pitchMin = pitchMax = p;
+                havePitchRange = true;
+            } else {
+                pitchMin = Math.min(pitchMin, p);
+                pitchMax = Math.max(pitchMax, p);
+            }
             if (haveLastLook) {
-                headTravelDeg += Math.hypot(MathHelper.wrapDegrees(y - lastYaw), p - lastPitch);
+                float dYaw = MathHelper.wrapDegrees(y - lastYaw);
+                double step = Math.hypot(dYaw, p - lastPitch);
+                headTravelDeg += step;
+                // Unwrapped, so the sector the sweep actually works is a real range and
+                // does not collapse across the +/-180 seam. This is what `sweep-arc`
+                // (45 degrees half-width) is to be judged against.
+                unwrappedYaw += dYaw;
+                yawMin = Math.min(yawMin, unwrappedYaw);
+                yawMax = Math.max(yawMax, unwrappedYaw);
+                // Same thresholds as ManualObserver, or the two lines do not compare.
+                if (step < HEAD_STILL_DEG) headStillTicks++;
+                else if (step > HEAD_SNAP_DEG) headSnapTicks++;
+                else headGlideTicks++;
             }
             lastYaw = y;
             lastPitch = p;
@@ -428,15 +544,12 @@ public final class MinerDiagnostics {
         // of the window the cap actually refused the floor. Both halves are needed:
         // the depth alone cannot tell a depth past the cap that the starvation valve
         // legitimately opened (c0%) from one the cap failed to bind (c high). "off"
-        // when the cap does not apply (area mode or disabled), so the log never
-        // shows a meaningless depth for a cap that isn't governing.
-        // "off" ALONE IS NOT A READOUT. Both brakes stand down for three unrelated
-        // reasons, and for hours this line printed the same bare "off" for all of them
-        // while the miner bored to the bottom of the box: the reader could not tell a
-        // brake the operator had disabled from one the code had silently exempted
-        // (use-area without layer-mining fell through every vertical control at once —
-        // see VerticalBoundsPolicy). Naming the reason is what turns "the brake is not
-        // engaging" into a diagnosis instead of a question.
+        // when the cap does not apply, so the log never shows a meaningless depth for
+        // a cap that isn't governing.
+        // "off" ALONE IS NOT A READOUT. For hours this line printed the same bare "off"
+        // whether the operator had disabled the brake or the code had silently exempted
+        // it, while the miner bored to the bottom of the box. Naming the reason is what
+        // turns "the brake is not engaging" into a diagnosis instead of a question.
         boolean bandGoverns = cfg.feetBandGoverns();
         boolean capOn = bandGoverns && cfg.maxDescentDepth.get() > 0;
         int winTicks = miningTicks + walkingTicks + idleTicks;
@@ -456,11 +569,6 @@ public final class MinerDiagnostics {
             ? Math.min(descent.layerAgeTicks(), dwellSet) + "/" + dwellSet
                 + " dw" + (winTicks > 0 ? dwellTicks * 100 / winTicks : 0) + "%"
             : offReason(bandGoverns, dwellSet);
-        // Band readout: index/total, how much of the band is gone against the
-        // threshold that would let it go, and how many bands have been written off.
-        // "wait" is the one that matters most in a silent log — it separates a miner
-        // deliberately idle at a worked-out mine from a wedged one.
-        String layerStr = layerStatus.get();
         // Break-gate census: every sweep tick that made no progress, by reason.
         // Only non-zero blockers are listed (the line is already chat-width), and
         // "-" means the sweep was never gated this window — which itself rules the
@@ -494,6 +602,11 @@ public final class MinerDiagnostics {
         // — a bounce at a wall and a legitimate trek both render as walking ticks.
         String hopStr = hopsTaken + "/" + hopsRefused
             + BreakGatePolicy.offenderTag(hopBlockId, hopDx, hopDy, hopDz);
+        // Step-ascent readout: the live state word, layers gained, carves abandoned. The
+        // word matters more than the counters — `off` in every window means the trigger
+        // never fired, `arm` means it fired and found no column, `c n/3` means it is
+        // carving, and `hop` with no `up` means the carve works and the jump does not.
+        String ascStr = ascState + " up" + ascClimbs + " x" + ascAbandons;
         // Turn-economy readout: refused / rescued, and what the last refusal was about.
         // `park` closes the accounting hole: a refusal used to consume ticks that no
         // token on this line counted, so `state M21` never reconciled with the breaks.
@@ -508,24 +621,40 @@ public final class MinerDiagnostics {
         // `col ~N dy 0/N/N/0` with N tracking the blocks advanced; a worked face reads
         // many more columns with all four buckets populated.
         String shapeStr = shapeColumns.size() + "col dy " + shapeDy[0] + "/" + shapeDy[1]
-            + "/" + shapeDy[2] + "/" + shapeDy[3];
+            + "/" + shapeDy[2] + "/" + shapeDy[3] + " ceil " + ceilingBreaks;
         // The bot's own head speed, in the same units the observe line prints for the
         // human — that pair is the comparison sweep-speed is tuned on.
         double headDegPerSec = headTravelDeg * 1000.0 / elapsed;
+        // The four tokens that make this line comparable to the human's, added after the
+        // 2026-08-04 side-by-side showed the two lines shared only three metrics: how long
+        // the head sat somewhere nothing could break, the SHAPE of its motion rather than
+        // the mean, how far off the mass it works is, and whether it climbs.
+        String deadStr = deadAim == null ? "-"
+            : deadAim.windowTicks() + "/" + deadAim.windowLongestRun();
+        String headShape = headStillTicks + "/" + headGlideTicks + "/" + headSnapTicks;
+        double meanDist = breakDistN > 0 ? breakDistSum / breakDistN : 0;
+        double dY = (Double.isNaN(windowStartY) || Double.isNaN(windowEndY))
+            ? 0 : windowEndY - windowStartY;
+        double yRange = Double.isNaN(windowStartY) ? 0 : yMax - yMin;
+        double speed = travelled * 1000.0 / elapsed;
+        int airPct = winTicks > 0 ? airTicks * 100 / winTicks : 0;
         ChatUtils.info("[SM diag %.1fs] %.1f BPS (down %d / flat %d) | eases/blk %.1f snap %d/%d | "
                 + "head %.0f deg/s | "
-                + "stall %d | state M%d W%d I%d flips %d | shape %s | fwd %d%% front %d%% reseed %d turn %s depth %s "
-                + "| dwell %s | layer %s | cand~%.1f | stuck %d/%d | latch %d xtgt %d "
-                + "| blk %s | aim %s | wpr %d trek %d | wlk %s | froze %d | why %s | pin %s | hop %s | fs %s",
+                + "stall %d | state M%d W%d I%d flips %d | shape %s | fwd %d%% ledge %d front %d%% reseed %d turn %s depth %s "
+                + "| dwell %s | cand~%.1f | stuck %d/%d | latch %d xtgt %d "
+                + "| dead %s | hd %s | yaw %.0f pitch %.0f..%.0f | spd %.1f b/s | dist %.1f "
+                + "| air %d%% jmp %d takeoff %d dY %+.1f Yrng %.1f "
+                + "| blk %s | aim %s | wpr %d | wlk %s | froze %d | why %s | pin %s | hop %s | asc %s | fs %s",
             elapsed / 1000.0, bps, brokeDown, brokeFlat, easesPerBlock,
             snaps, transitions, headDegPerSec,
             stallTicks, miningTicks, walkingTicks, idleTicks,
-            stateFlips, shapeStr, fwdPct, frontPct, reseeds, turnStr,
-            depthStr, dwellStr, layerStr,
+            stateFlips, shapeStr, fwdPct, ledgeHolds, frontPct, reseeds, turnStr,
+            depthStr, dwellStr,
             avgCand, stuckExcluded, exclusions.stuckSize(), latchTicks,
-            noBlockTargetTicks, blkStr, aimStr,
-            walkPastReachable, layerTrekTicks.getAsInt(), wlkStr,
-            walkFrozenTicks, gateStr, pinStr, hopStr, failsafeToken);
+            noBlockTargetTicks, deadStr, headShape, yawMax - yawMin, pitchMin, pitchMax,
+            speed, meanDist, airPct, jumpTicks, takeoffs, dY, yRange, blkStr, aimStr,
+            walkPastReachable, wlkStr,
+            walkFrozenTicks, gateStr, pinStr, hopStr, ascStr, failsafeToken);
 
         winStartMs = now;
         clearWindow();
@@ -534,14 +663,14 @@ public final class MinerDiagnostics {
     /**
      * Why a feet-band brake is not reading out — never a bare "off".
      *
-     * <p>{@code off:mode} the mine mode is not Sweep; {@code off:layer} the area's own
-     * layer bounds govern instead, so the brake is redundant by design;
-     * {@code off:cfg} the operator zeroed the setting. Only the middle one is ever the
-     * code's own decision, and it is the one that used to be invisible.
+     * <p>{@code off:mode} the mine mode is not Sweep, which is the only mode the
+     * feet band governs; {@code off:cfg} the operator zeroed the setting. A third
+     * reason, {@code off:layer}, went with layer mining — the area's own band used
+     * to make the brake redundant by design, and that exemption being invisible on
+     * this line is what cost the 2026-08-04 session.
      */
     private String offReason(boolean bandGoverns, int setting) {
-        if (cfg.mineMode.get() != MineMode.Sweep) return "off:mode";
-        if (!bandGoverns) return "off:layer";
+        if (!bandGoverns) return "off:mode";
         return setting <= 0 ? "off:cfg" : "off";
     }
 
@@ -549,9 +678,23 @@ public final class MinerDiagnostics {
         brokeDown = brokeFlat = 0;
         shapeColumns.clear();
         Arrays.fill(shapeDy, 0);
+        ceilingBreaks = 0;
         miningTicks = walkingTicks = idleTicks = 0;
         stateFlips = stallTicks = transitions = snaps = 0;
-        candSum = walkPastReachable = fwdTicks = 0;
+        candSum = walkPastReachable = fwdTicks = ledgeHolds = 0;
+        headStillTicks = headGlideTicks = headSnapTicks = 0;
+        breakDistSum = 0;
+        breakDistN = 0;
+        jumpTicks = airTicks = takeoffs = 0;
+        windowStartY = windowEndY = Double.NaN;
+        yMin = yMax = 0;
+        travelled = 0;
+        unwrappedYaw = yawMin = yawMax = 0;
+        havePitchRange = false;
+        // Window census only — the LIVE run must survive, or a stall straddling the
+        // window boundary would hand the veto back to a head still parked on dead mass
+        // once a second for as long as it lasted. See DeadAimPolicy#clearWindow.
+        if (deadAim != null) deadAim.clearWindow();
         stuckExcluded = frontDrillTicks = reseeds = turnRefusals = turnVetoRescued = 0;
         turnRefusedHarvest = turnRefusedAngle = 0f;
         turnVetoOffTicks = turnParkTicks = 0;
@@ -560,6 +703,7 @@ public final class MinerDiagnostics {
         dwellTicks = pinFires = 0;
         walkFrozenTicks = 0;
         hopsTaken = hopsRefused = 0;
+        ascClimbs = ascAbandons = 0;
         wlBlockId = null;
         aimBlockId = null;
         aimOffDeg = 0f;

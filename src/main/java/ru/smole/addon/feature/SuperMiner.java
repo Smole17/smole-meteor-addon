@@ -106,8 +106,8 @@ public class SuperMiner extends Module {
      *  initialiser may not read a field declared later. @see SessionLimiter */
     final SessionLimiter sessionLimiter = new SessionLimiter(cfg);
 
-    /** Where the mine is and which band of it is being worked. Declared before
-     *  the scanner because the scanner needs it at construction. */
+    /** Where the mine is. Declared before the scanner because the scanner needs it
+     *  at construction. */
     final MiningArea area = new MiningArea(cfg);
     final BlockScanner scanner = new BlockScanner(cfg, area);
 
@@ -124,9 +124,11 @@ public class SuperMiner extends Module {
 
     /** The per-second throughput/stall readout and its counters. @see MinerDiagnostics */
     final MinerDiagnostics diag = new MinerDiagnostics(cfg, descent, exclusions,
-        () -> this.stateMachine.state(), () -> this.layers.layerTrekTicks(),
-        () -> this.layers.statusToken());
+        () -> this.stateMachine.state());
     private long bpsWatchId = Long.MIN_VALUE; // block under the crosshair we're breaking (accurate BPS count)
+
+    /** Whether to climb a layer, and which column to carve. @see AscentGovernor */
+    final AscentGovernor ascent = new AscentGovernor(cfg, scanner, descent, diag);
 
     // --- Manual-mining observation (debug-observe-manual) ---
     private final ManualObserver manualObserver = new ManualObserver();
@@ -176,16 +178,9 @@ public class SuperMiner extends Module {
      *  open is still a relocation when the screen closes. */
     private boolean relocated = false;
 
-    /** When to drop to the next band. @see LayerPlanner */
-    final LayerPlanner layers = new LayerPlanner(cfg, area, scanner, exclusions, selector, path,
-        () -> this.stateMachine.state());
-
     /** The IDLE/MINING/WALKING/RETURNING machine; see {@link MinerStateMachine}. */
     private final MinerStateMachine stateMachine = new MinerStateMachine(
-        cfg, area, scanner, descent, selector, head, walker, breaker, path, diag,
-        // Safe as a method reference and not a lambda: `layers` is declared above
-        // this field, so it is already constructed by the time this runs.
-        layers::exhausted);
+        cfg, area, scanner, descent, selector, head, walker, breaker, path, diag);
 
     // =========================================================================
     // Constructor
@@ -219,10 +214,6 @@ public class SuperMiner extends Module {
             case WALKING -> "Walk";
             case RETURNING -> "Return";
         };
-        if (cfg.useArea.get() && cfg.layerMining.get()) {
-            int totalLayers = area.totalLayers();
-            return stateTag + " L" + (area.currentLayerIndex() + 1) + "/" + totalLayers + " [" + scanner.blocks.size() + "]";
-        }
         return stateTag + " [" + scanner.blocks.size() + "]";
     }
 
@@ -270,9 +261,8 @@ public class SuperMiner extends Module {
         exclusions.reset();
         stuckWatchTicks = 0;
         descent.reset(mc.player != null ? mc.player.getBlockPos().getY() : Integer.MIN_VALUE);
+        ascent.reset();
         selector.reset();
-
-        layers.reset();
 
         sessionLimiter.onActivate(nowMs());
         notifications.startSession(nowMs());
@@ -328,7 +318,13 @@ public class SuperMiner extends Module {
         // against the previous tick's position, so skipping ticks would let the
         // anchor go stale and read an ordinary walk as a teleport later. Acting on
         // it waits until those gates have passed — see onRelocated.
-        if (relocation.poll(mc.player.getX(), mc.player.getY(), mc.player.getZ())) relocated = true;
+        //
+        // The world goes in with the position because a warp to another world can land
+        // on the same coordinates, and no distance rule can see that. It is the client's
+        // own world key, so it catches a same-server warp, a Multiverse hop and a nether
+        // portal alike — none of which send the login handshake GameJoinedEvent needs.
+        if (relocation.poll(mc.world.getRegistryKey().getValue().toString(),
+                mc.player.getX(), mc.player.getY(), mc.player.getZ())) relocated = true;
 
         notifications.recordPosition(mc.player.getX(), mc.player.getY(), mc.player.getZ());
         notifications.poll(notifyNow);
@@ -452,7 +448,6 @@ public class SuperMiner extends Module {
                 BlockPos feet = mc.player.getBlockPos();
                 diag.onBlockBroke(w.getX() - feet.getX(), w.getY() - feet.getY(),
                                   w.getZ() - feet.getZ());
-                layers.onBlockBroke();
             }
         }
         BlockPos crossNow = scanner.getCrosshairBlock();
@@ -501,20 +496,11 @@ public class SuperMiner extends Module {
         selector.startTick();
         diag.startTick();
         descent.tick();
+        ascent.tick();
 
         scanner.tickScan();
 
         exclusions.tick();
-
-        // Handle layer progression
-        if (cfg.useArea.get() && cfg.layerMining.get()) {
-            layers.tick();
-        } else {
-            // The planner is not ticked outside the mode, so it cannot clear its own
-            // write-offs there — and a stale one would stand the body down the moment
-            // banding is switched back on.
-            layers.onModeOff();
-        }
 
         stateMachine.tick();
     }
@@ -551,14 +537,11 @@ public class SuperMiner extends Module {
      *   <li>the committed aim reference, which {@code AimReferencePolicy} tests
      *       horizontally and so cannot notice a purely vertical lift at all.
      * </ul>
-     *
-     * <p>Area mode has done this for its own layers all along
-     * ({@code LayerPlanner.recalculateLayerIfNeeded}, "mine reset teleports, falls");
-     * this is the same event for the mode that never had one.
      */
     private void onRelocated() {
         stateMachine.onRelocated();
         descent.onRelocated(mc.player.getBlockPos().getY());
+        ascent.onRelocated();
         exclusions.reset();
         selector.reset();
         head.aimRefValid = false;
@@ -751,12 +734,11 @@ public class SuperMiner extends Module {
     // =========================================================================
 
     /** Draws the boxes; @see MinerRenderer */
-    private final MinerRenderer renderer = new MinerRenderer(cfg, area, scanner, path);
+    private final MinerRenderer renderer = new MinerRenderer(cfg, scanner, path);
 
     @EventHandler
     private void onRender(Render3DEvent event) {
         head.applyFrame();
         renderer.render(event, stateMachine.targetBlock(), stateMachine.nextTarget());
     }
-
 }
