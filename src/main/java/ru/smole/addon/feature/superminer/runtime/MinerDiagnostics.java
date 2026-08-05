@@ -86,7 +86,16 @@ public final class MinerDiagnostics {
      * A gate chain that goes quiet is only diagnosable if every rejection past the trigger
      * leaves a mark: round 1 of the removed layer ascent was proved dead by elimination from
      * 45 consecutive windows of an unchanging state word, and nothing else in the log could
-     * have said so. See AscentGovernor for the word list.
+     * have said so.
+     *
+     * <p>One of: {@code off} (no player/world yet — the only genuinely uninformative case),
+     * {@code off:cfg} (the setting is off, or the feet band does not govern), {@code
+     * off:state} (not MINING), {@code off:dwell} (the descent/dwell veto is holding — what a
+     * correctly paced, WORKING ascent looks like for most of every layer, not a failure),
+     * {@code cool} (the column ahead is inside its post-abandon cooldown), {@code arm} (the
+     * trigger fired and the column ahead is genuinely not carvable), {@code c n/3} (carving,
+     * n of 3 cells still solid) or {@code hop} (the carve is done; only the jump is left).
+     * See {@code AscentGovernor#word} for the source of truth.
      */
     public String ascState = "off";
     /** Layers actually gained this window — feet Y above the step it took off from. */
@@ -603,9 +612,14 @@ public final class MinerDiagnostics {
         String hopStr = hopsTaken + "/" + hopsRefused
             + BreakGatePolicy.offenderTag(hopBlockId, hopDx, hopDy, hopDz);
         // Step-ascent readout: the live state word, layers gained, carves abandoned. The
-        // word matters more than the counters — `off` in every window means the trigger
-        // never fired, `arm` means it fired and found no column, `c n/3` means it is
-        // carving, and `hop` with no `up` means the carve works and the jump does not.
+        // word matters more than the counters. Bare `off` is now the ONLY genuinely
+        // uninformative case (no player/world yet) — `off:cfg`/`off:state`/`off:dwell` name
+        // a specific silent cause instead, and `off:dwell` in particular is what a
+        // correctly paced, WORKING ascent looks like for most of every layer, not a
+        // failure. `cool` is a column written off within the last few seconds, distinct
+        // from `arm` (the trigger fired on a column that was never carvable to begin
+        // with); `c n/3` means it is carving; and `hop` with no `up` means the carve
+        // works and the jump does not.
         String ascStr = ascState + " up" + ascClimbs + " x" + ascAbandons;
         // Turn-economy readout: refused / rescued, and what the last refusal was about.
         // `park` closes the accounting hole: a refusal used to consume ticks that no

@@ -6,7 +6,10 @@ import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.Vec3d;
 import ru.smole.addon.feature.superminer.AscentStepPolicy;
 import ru.smole.addon.feature.superminer.BlockEval;
+import ru.smole.addon.feature.superminer.ClimbPolicy;
 import ru.smole.addon.pathfinder.MovementHelper;
+
+import java.util.function.BooleanSupplier;
 
 /**
  * Whether to climb a layer, and which column to carve to do it.
@@ -68,6 +71,12 @@ public final class AscentGovernor {
     private final BlockScanner scanner;
     private final DescentGovernor descent;
     private final MinerDiagnostics diag;
+    /** Whether the miner is actually MINING right now. The aim slot, the break gate and the
+     *  hop this governor drives are all MINING-only (Tasks 4-6): a carve committed while
+     *  WALKING or IDLE could only ever age out, burning a cooldown and an abandon count for
+     *  nothing, so the whole decision is gated here rather than re-derived by every future
+     *  consumer. Same shape as {@link DescentGovernor}'s own supplier. */
+    private final BooleanSupplier mining;
 
     /** The cell that must NOT break: the step, ahead at feet level. Null when uncommitted. */
     private BlockPos step = null;
@@ -85,15 +94,19 @@ public final class AscentGovernor {
      *  token can tell "never fired" from "fired and found nowhere to go", which are two
      *  different bugs with two different fixes. */
     private boolean armedTick = false;
+    /** The specific silent cause of an {@code off}-family word this tick, named so a bare
+     *  {@code off} is never asked to mean four different things at once. See {@link #word}. */
+    private String reasonTick = "off";
     private int lowerReachableTick = 0;
     private boolean lowerReachableValid = false;
 
     public AscentGovernor(MinerSettings cfg, BlockScanner scanner, DescentGovernor descent,
-                          MinerDiagnostics diag) {
+                          MinerDiagnostics diag, BooleanSupplier mining) {
         this.cfg = cfg;
         this.scanner = scanner;
         this.descent = descent;
         this.diag = diag;
+        this.mining = mining;
     }
 
     /**
@@ -131,21 +144,39 @@ public final class AscentGovernor {
         reset();
     }
 
-    /** Age the commitment and the cooldown, and notice a completed climb. Must run before
-     *  any decision reads them, next to {@link DescentGovernor#tick()}. */
+    /** Age the commitment and the cooldown, notice a completed climb, and prime the
+     *  decision. Must run before any decision reads them, next to
+     *  {@link DescentGovernor#tick()}. */
     public void tick() {
         carveValid = lowerReachableValid = false;
         if (cooldownTicks > 0) cooldownTicks--;
 
-        // A climb is finished the moment the feet are above the step: it is the floor now.
-        if (step != null && mc.player != null
-                && mc.player.getBlockPos().getY() > step.getY()) {
+        // A climb is finished once the feet have SETTLED on the new layer, not the moment
+        // they first rise above it: a vanilla jump raises getBlockPos().getY() for several
+        // ticks of the arc, including a jump that bounces off the un-carved face and lands
+        // back where it started, so mid-air feet Y alone cannot tell a gained layer from a
+        // failed hop. isOnGround is load-bearing for exactly that reason. hopLanded is
+        // borrowed from ClimbPolicy — the same test HopArc uses to notice a landed hop —
+        // rather than re-derived, so "gained a layer" means the same thing everywhere it
+        // is asked.
+        if (step != null && mc.player != null && mc.player.isOnGround()
+                && ClimbPolicy.hopLanded(step.getY(), mc.player.getBlockPos().getY())) {
             diag.ascClimbs++;
             clearCarve();
-            return;
+        } else if (commitTicks > 0 && --commitTicks == 0) {
+            abandon();
         }
 
-        if (commitTicks > 0 && --commitTicks == 0) abandon();
+        // Prime the memo once per tick, AFTER the ageing above (not before it): compute()'s
+        // held-column branch treats a step whose Y no longer matches the feet as stale and
+        // drops it, which is exactly what a just-landed climb looks like from here too — if
+        // this ran before the completed-climb check above, it would clear `step` first and
+        // the check above would find nothing to report, silently eating every climb. Priming
+        // here (rather than leaving the decision lazy) is what makes AscentGovernor a
+        // decision-maker with a stable per-tick answer instead of a lazy oracle whose state
+        // word depends on whether a consumer happened to ask — see MinerDiagnostics#ascState
+        // for why an unchanging word across windows is exactly the failure mode this guards.
+        carve();
     }
 
     // --------------------------------------------------------------------- decision
@@ -167,14 +198,24 @@ public final class AscentGovernor {
         if (carveValid) return carveTick;
         carveValid = true;
         armedTick = false;
+        reasonTick = "off";
         carveTick = compute();
         diag.ascState = word();
         return carveTick;
     }
 
     private Carve compute() {
+        // No specific reasonTick here — the one truly uninformative case (word() falls
+        // back to the "off" reasonTick was reset to at the top of carve()).
         if (mc.player == null || mc.world == null) return null;
-        if (!cfg.climbSteps.get() || !cfg.feetBandGoverns()) return null;
+        if (!cfg.climbSteps.get() || !cfg.feetBandGoverns()) {
+            reasonTick = "off:cfg";
+            return null;
+        }
+        if (!mining.getAsBoolean()) {
+            reasonTick = "off:state";
+            return null;
+        }
 
         // The pace, and the incumbent. The dwell is the same brake, on the same clock, that
         // governs the sinking column — one layer, one move, then work it. And a descent
@@ -184,7 +225,13 @@ public final class AscentGovernor {
         // Note the dwell also supplies the anti-elevator hysteresis for free: LayerDwellPolicy
         // restarts the layer clock on ANY change of feet Y, upward included, so a completed
         // climb shuts both the floor and the next climb for the same window.
+        //
+        // This is also the single most common silent cause: the dwell holds for most of
+        // every layer, so `off:dwell` is what a correctly paced, WORKING ascent looks like,
+        // not a failure — collapsing it into a bare `off` was the bug a thin layer's
+        // healthy pacing was misread as a dead trigger.
         if (descent.dwelling() || descent.descendNow()) {
+            reasonTick = "off:dwell";
             clearCarve();
             return null;
         }
@@ -192,14 +239,34 @@ public final class AscentGovernor {
         BlockPos feet = mc.player.getBlockPos();
 
         if (step != null) {
-            Carve held = stillAhead(feet) ? probeAt(feet, step) : null;
-            if (held == null) abandon();
-            return held;
+            if (!stillAhead(feet)) {
+                // Realignment, not failure: the creep is shoved off the frozen column
+                // constantly and routinely as it works the face. Charging a cooldown here
+                // would write off a column the miner is still actively working, and it
+                // would read in the log as a stream of timeouts on a face that never
+                // actually failed.
+                dropCarve();
+                return null;
+            }
+            Carve held = probeAt(feet, step);
+            if (held != null) return held;
+            // Unlike the realignment case above, the column WAS carvable a moment ago and
+            // now genuinely is not — a real failure. Charge the cooldown so the miner does
+            // not re-commit to the same dead face next tick.
+            abandon();
+            return null;
         }
 
         BlockPos ahead = feet.offset(Direction.fromHorizontalDegrees(mc.player.getYaw()));
-        boolean cooling = cooldownTicks > 0 && ahead.equals(cooldownColumn);
-        Carve fresh = cooling ? null : probeAt(feet, ahead);
+        if (cooldownTicks > 0 && ahead.equals(cooldownColumn)) {
+            // Distinct from `arm`: a column written off a moment ago and a column that was
+            // never carvable to begin with are two different diagnoses, and reading them
+            // both as the same word is what let a written-off face look identical to one
+            // that had simply never been tried.
+            reasonTick = "cool";
+            return null;
+        }
+        Carve fresh = probeAt(feet, ahead);
         // Recorded before the decision, not after it: a trigger that holds and finds nowhere
         // to climb has to be distinguishable in the log from one that never held at all.
         armedTick = lowerReachable() <= ASCEND_LOWER_THIN_MAX;
@@ -280,6 +347,9 @@ public final class AscentGovernor {
 
     // ------------------------------------------------------------------ bookkeeping
 
+    /** Write a column off: it was committed and genuinely stopped being carvable, or its
+     *  deadline ran out. Charges the cooldown and counts an abandon — the two real failure
+     *  paths, as opposed to {@link #dropCarve}'s routine realignment. */
     private void abandon() {
         if (step != null) {
             cooldownColumn = step;
@@ -289,15 +359,34 @@ public final class AscentGovernor {
         clearCarve();
     }
 
+    /** Drop a stale commitment quietly: the creep re-aligned off the frozen column, which
+     *  is routine, not a failure. No cooldown, no abandon count — see the call site in
+     *  {@link #compute}. */
+    private void dropCarve() {
+        clearCarve();
+    }
+
     private void clearCarve() {
         step = null;
         commitTicks = 0;
     }
 
-    /** The live state word for the {@code asc} token. See {@link MinerDiagnostics#ascState}. */
+    /**
+     * The live state word for the {@code asc} token. See {@link MinerDiagnostics#ascState}.
+     *
+     * <p>One of: {@code off} (no player/world yet — the only genuinely uninformative case),
+     * {@code off:cfg} (the setting is off, or the feet band does not govern), {@code
+     * off:state} (not MINING), {@code off:dwell} (the descent/dwell veto is holding — what a
+     * correctly paced, WORKING ascent looks like for most of every layer), {@code cool} (the
+     * column ahead is inside its post-abandon cooldown), {@code arm} (the trigger fired and
+     * the column ahead is genuinely not carvable), {@code c n/3} (carving, n of 3 cells still
+     * solid) or {@code hop} (the carve is done; only the jump is left).
+     */
     private String word() {
-        if (carveTick == null) return armedTick ? "arm" : "off";
-        return carveTick.remaining() == 0 ? "hop" : "c " + carveTick.remaining() + "/"
-            + AscentStepPolicy.CARVE_CELLS;
+        if (carveTick != null) {
+            return carveTick.remaining() == 0 ? "hop" : "c " + carveTick.remaining() + "/"
+                + AscentStepPolicy.CARVE_CELLS;
+        }
+        return armedTick ? "arm" : reasonTick;
     }
 }

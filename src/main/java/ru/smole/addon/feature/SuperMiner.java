@@ -129,7 +129,11 @@ public class SuperMiner extends Module {
     private long bpsWatchId = Long.MIN_VALUE; // block under the crosshair we're breaking (accurate BPS count)
 
     /** Whether to climb a layer, and which column to carve. @see AscentGovernor */
-    final AscentGovernor ascent = new AscentGovernor(cfg, scanner, descent, diag);
+    final AscentGovernor ascent = new AscentGovernor(cfg, scanner, descent, diag,
+        // Same shape as descent's own supplier, and the same reason: a simple-name
+        // forward reference to the state machine in a field initialiser is illegal
+        // even inside a lambda.
+        () -> this.stateMachine.state() == MinerState.MINING);
 
     // --- Manual-mining observation (debug-observe-manual) ---
     private final ManualObserver manualObserver = new ManualObserver();
