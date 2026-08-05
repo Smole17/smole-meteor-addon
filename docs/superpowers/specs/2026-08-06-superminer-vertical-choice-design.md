@@ -91,8 +91,10 @@ public final class VerticalChoicePolicy {
     public enum Choice { STAY, UP, DOWN }
 
     public static Choice choose(boolean dwelling, boolean capped, boolean descendNow,
-                                boolean carvable, int depth,
-                                int massUp, int massHere, int massDown);
+                                int depth, int massUp, int massHere, int massDown);
+
+    /** The `asc` word for a verdict that was not UP. Same guard order as choose. */
+    public static String refusalWord(boolean dwelling, int depth);
 }
 ```
 
@@ -101,13 +103,19 @@ public final class VerticalChoicePolicy {
 | # | condition | verdict | why |
 |---|---|---|---|
 | 1 | `dwelling` | STAY | the shared pace. `LayerDwellPolicy#track` restarts on ANY feet-Y change, up included, so this is also the anti-elevator hysteresis and it is free. |
-| 2 | `capped && carvable` | **UP** | the cap already refuses the floor and has nothing to escalate to; now it does. This is "держаться вверха". |
+| 2 | `capped` | **UP** | the cap already refuses the floor and has nothing to escalate to; now it does. This is "держаться вверха". |
 | 3 | `depth <= 0` | `descendNow ? DOWN : STAY` | at or above the tracked mine top there is nothing overhead to climb into. |
-| 4 | `carvable && massUp > massHere && massUp > massDown` | **UP** | mass decides. |
+| 4 | `massUp > massHere && massUp > massDown` | **UP** | mass decides. |
 | 5 | `descendNow` | DOWN | today's descent decision, unchanged. |
 | 6 | — | STAY | the floor falls through to today's `topDownAllows` behaviour. |
 
 `depth` is `cycleTopY - feetY`, already tracked by `DescentGovernor`.
+
+**Feasibility is deliberately not a parameter.** The policy decides the *direction*; whether
+there is anywhere to climb from where the body stands is a world probe and stays in
+`AscentGovernor`. Keeping them apart is what preserves the `arm` word — "the trigger fired and
+there was nowhere to go", the one readout that separates a dead trigger from a starved one — which
+a `carvable` input would make unreachable by construction.
 
 The veto `AscentGovernor.java:265` — `if (descent.dwelling() || descent.descendNow()) return null` —
 is deleted. `dwelling` survives as rule 1; `descendNow` moves *below* the UP rules instead of
@@ -154,7 +162,38 @@ Three properties are load-bearing and must not be "improved" later:
 
 Memoized per tick like every other measure in these two classes; one pass, three counters.
 
-### 3. The one change to descent
+### 3. Two routes up, and the cheap one is free
+
+> необязательно вскапывать блок чтобы подняться. пусть ещё параллельно ищет способы без этого
+
+Today the governor probes exactly one column — `feet.offset(fromHorizontalDegrees(yaw))` — and a
+climb therefore always costs three breaks. Both halves of that are wrong.
+
+**A ready-made step costs nothing.** `AscentStepPolicy.remaining` already returns 0 when all three
+cells above an existing step are clear, and the governor already renders that as `hop` and jumps
+without breaking anything. The mechanism exists; it is simply never found, because it is only ever
+looked for in one cell.
+
+**So probe the four orthogonal neighbours and take the cheapest route.** Candidate order is the
+facing direction first, then the two sides, then behind; the winner is the strictly lowest
+`remaining`, so ties keep the body facing where it already looks and a **zero-break step beats a
+three-break carve automatically**. The search stops the moment a `remaining == 0` candidate is
+found — nothing can beat free.
+
+The commitment geometry already supports this: `AscentStepPolicy.stillAhead` accepts any
+orthogonally adjacent cell at feet level (`dy == 0 && |dx| + |dz| == 1`), not only the facing one.
+The per-column cooldown likewise improves — a written-off column is skipped and the next neighbour
+is tried, instead of the feature going quiet for five seconds.
+
+Word handling: when every candidate that would otherwise be viable is on cooldown, the word is
+`cool` and the trigger is reported as not armed — a cooldown only exists after an abandon, so
+`cool` already implies the trigger fired. When candidates were tried and none was viable, the word
+is `arm`, unchanged.
+
+Cost: four probes per tick instead of one, four world reads each, on a decision that is memoized
+once per tick.
+
+### 4. The one change to descent
 
 `DescentGovernor#floorAllowed` gains an ascent term: **the floor is shut while a carve is
 committed.** Without it the bot climbs a layer and immediately mines itself back down.
@@ -180,7 +219,7 @@ Ordering requirement: `ascent.tick()` primes the carve memo, so by the time anyt
 Nothing else in descent changes. `descendNow`, `capped`, `dwelling`, `DescentDepthPolicy`,
 `LayerDwellPolicy`, the starvation valve and `trackTop` are untouched.
 
-### 4. Diagnostics
+### 5. Diagnostics
 
 ```
 asc <word> m<up>/<here>/<down> up<climbs> x<abandons>
@@ -202,7 +241,7 @@ Vocabulary changes, on top of the eleven words the step-ascent spec defines:
 `off:dwell` keeps its meaning and remains what a correctly paced, working ascent looks like for
 most of every layer.
 
-### 5. Tests
+### 6. Tests
 
 `VerticalChoicePolicy` is pure, so the whole rule table is a unit test — including the two things
 the design turns on and no in-game session can prove:
