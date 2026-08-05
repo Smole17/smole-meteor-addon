@@ -108,6 +108,7 @@ public final class MinerSettings {
     public final Setting<Boolean> failsafeServerScreenCheck;
     public final Setting<Boolean> failsafeChatCheck;
     public final Setting<List<String>> failsafeChatKeywordList;
+    public final Setting<List<String>> failsafeCommands;
 
     /** Compiled from {@link #failsafeChatKeywordList}, recompiled only when the
      *  operator edits it. Deliberately NOT the notify list: an over-broad entry
@@ -532,6 +533,14 @@ public final class MinerSettings {
             .build()
         );
 
+        failsafeCommands = sgFailsafe.add(new StringListSetting.Builder()
+            .name("failsafe-commands")
+            .description("What to type when a failsafe trips, one line per second. A line starting with / is a server command, a line starting with . is a Meteor command (.disconnect, .toggle <module>), anything else is said in chat. Runs on a Pause and on a Disable, but NOT on AlertOnly - that mode exists to watch the thresholds without the module doing anything. A Disable waits for the whole list before switching off, so a .disconnect placed first means the lines after it are never typed. Every trip runs the list; a trip that lands while it is still typing does not restart it.")
+            .defaultValue(List.of())
+            .visible(failsafe::get)
+            .build()
+        );
+
         // --- Render ---
 
         render = sgRender.add(new BoolSetting.Builder()
@@ -597,7 +606,7 @@ public final class MinerSettings {
 
         sessionEndCommands = sgSession.add(new StringListSetting.Builder()
             .name("session-end-commands")
-            .description("What to run when the hours above run out, one line per second, before the module switches off. A line starting with / is a server command, a line starting with . is a Meteor command (.disconnect, .toggle <module>), anything else is said in chat. ONLY the time limit runs these - a manual toggle, /stop from Discord and a failsafe Disable do not.")
+            .description("What to run when the hours above run out, one line per second, before the module switches off. A line starting with / is a server command, a line starting with . is a Meteor command (.disconnect, .toggle <module>), anything else is said in chat. ONLY the time limit runs these - a manual toggle and /stop from Discord do not, and the failsafe has its own failsafe-commands list.")
             .defaultValue(List.of())
             .visible(() -> sessionLimitHours.get() > 0)
             .build()

@@ -24,6 +24,7 @@ import ru.smole.addon.event.network.DisconnectEvent;
 import ru.smole.addon.feature.superminer.ListMode;
 import ru.smole.addon.feature.superminer.MinerState;
 import ru.smole.addon.feature.superminer.RelocationWatch;
+import ru.smole.addon.feature.superminer.failsafe.FailsafeCommandRunner;
 import ru.smole.addon.feature.superminer.failsafe.FailsafeReaction;
 import ru.smole.addon.feature.superminer.failsafe.FailsafeType;
 import ru.smole.addon.feature.superminer.failsafe.SuperMinerFailsafe;
@@ -141,6 +142,14 @@ public class SuperMiner extends Module {
     // volatile: written on the client thread in onActivate, read on the netty
     // thread by the packet handler.
     private volatile SuperMinerFailsafe failsafeLayer;
+
+    /** The operator's own answer to a trip, typed out one line a second. Held here
+     *  rather than inside the failsafe layer because the layer is pure judgement and
+     *  this is the module standing down, staying alive to finish typing, and only then
+     *  switching off. @see FailsafeCommandRunner */
+    private final FailsafeCommandRunner failsafeCommandRunner = new FailsafeCommandRunner(
+        () -> cfg.failsafeCommands.get(),
+        line -> CommandSink.send(line, "failsafe command"));
 
     // --- Notifications ---
     //
@@ -292,6 +301,7 @@ public class SuperMiner extends Module {
         scanner.blockSet.clear();
         head.restoreOnDeactivate();
         if (failsafeLayer != null) failsafeLayer.reset();
+        failsafeCommandRunner.onDeactivate();
 
         path.shutdown();
         walker.releaseAllKeys();
@@ -349,6 +359,8 @@ public class SuperMiner extends Module {
         FailsafeType tripped = failsafeLayer == null ? null
             : failsafeLayer.tick(failsafeConfig(), failsafeNow);
         diag.failsafeToken = failsafeLayer == null ? "off" : failsafeLayer.diagToken(failsafeNow);
+        String cmdToken = failsafeCommandRunner.diagToken();
+        if (!cmdToken.isEmpty()) diag.failsafeToken += " " + cmdToken;
         // Ahead of the tripped/disabling block below: toggle() there runs
         // onDeactivate() synchronously, which calls failsafeLayer.reset() and clears
         // chatDisarmed along with everything else. A commit that escalates to
@@ -359,10 +371,26 @@ public class SuperMiner extends Module {
             notifications.chatTriggerDisarmed(failsafeNow);
         }
         if (tripped != null) {
-            boolean disabling = cfg.failsafe.get()
-                && failsafeLayer.effectiveReaction() == FailsafeReaction.Disable;
+            // cfg.failsafe.get() is not re-tested here: SuperMinerFailsafe.tick returns
+            // null outright when the layer is switched off, so a non-null trip already
+            // implies it.
+            boolean disabling = failsafeLayer.effectiveReaction() == FailsafeReaction.Disable;
             notifications.failsafeTripped(tripped, failsafeLayer.effectiveReaction(), disabling, failsafeNow);
-            if (disabling) {
+            // After the alert, never before: the alert is what reaches the operator, and
+            // a command list must not delay it.
+            failsafeCommandRunner.onCommit(failsafeLayer.effectiveReaction(), failsafeNow);
+        }
+        // Ahead of the holdsControl gate below, which returns during a Pause and would
+        // leave the list frozen mid-way. Nothing mines while it drains, whatever the
+        // reaction: a list longer than the pause window waits for the list rather than
+        // being cut off by the pause lifting.
+        switch (failsafeCommandRunner.tick(failsafeNow)) {
+            case IDLE -> { }
+            case RUNNING -> {
+                standDown();
+                return;
+            }
+            case FINISHED -> {
                 standDown();
                 // toggle() runs onDeactivate() synchronously, which unsubscribes this
                 // handler. The alert above wants a frame, so it is still only queued at
