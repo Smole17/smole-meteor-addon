@@ -284,6 +284,13 @@ public final class MinerStateMachine {
     /** The step the arc was taken at; a different step is a different climb and its attempt
      *  count does not carry over. */
     private BlockPos stepHopStep = null;
+    /** The bearing to {@link #stepHopStep}, latched at take-off rather than recomputed every
+     *  tick. Once the body is airborne directly over the step's own column — the normal
+     *  second half of a SUCCESSFUL arc — the live offset degenerates to (0, 0),
+     *  {@link WalkSteerPolicy#bearingOf} returns NaN, and a live recompute releases forward
+     *  for the rest of the flight: exactly the "without forward air-control ... lands exactly
+     *  where it started" failure {@code ClimbPolicy}'s own javadoc warns about. */
+    private float stepHopBearing = Float.NaN;
     /** The block the body is pinned against, latched as the aim until it breaks.
      *  Outranks the sweep pass: it is the passage, and nothing else can be worth
      *  more than the one block standing between the body and the rest of the mine. */
@@ -429,6 +436,7 @@ public final class MinerStateMachine {
         bodyPin.reset();
         stepHop.reset();
         stepHopStep = null;
+        stepHopBearing = Float.NaN;
         pinTargetId = Long.MIN_VALUE;
         pinTriedId = Long.MIN_VALUE;
         stallAnchor = null;
@@ -1778,6 +1786,15 @@ public final class MinerStateMachine {
      * nothing to do with whether the jump is still good. {@link Walker#moveToward} is the
      * sibling this mirrors and it asks the same way, for the same reason.
      *
+     * <p>This method is the only MINING driver that ever presses {@code jumpKey}, which makes
+     * it the only thing that can put it back down. The ordinary creep body below writes
+     * forward/back/left/right/sprint but never jump, and {@link #releaseCreepForward} used to
+     * omit it too — so a hop that reaches {@code IDLE}, {@code LANDED} or {@code FAILED} on a
+     * tick where {@code onGround} happened to read true one tick earlier left the key latched
+     * for the rest of the mining episode: vanilla re-jumps on every ground contact while it is
+     * held, and the miner bunny-hops at a fraction of the mining rate. Every non-FLYING phase
+     * therefore explicitly releases it below, unconditionally, before anything else runs.
+     *
      * @return true when the arc owns this tick's movement keys
      */
     private boolean tickStepHop() {
@@ -1788,9 +1805,13 @@ public final class MinerStateMachine {
 
         HopArc.Phase phase = stepHop.advance(mc.player.isOnGround(), feet.getY());
         if (phase == HopArc.Phase.FLYING) {
-            driveHopKeys(feet, stepHopStep);
+            driveHopKeys();
             return true;
         }
+        // The arc is not flying: it is the only MINING driver that ever presses jumpKey, so
+        // it is also the only thing that can release it. Unconditional and first, before the
+        // LANDED count or anything below gets a chance to return early and skip it.
+        mc.options.jumpKey.setPressed(false);
         // The one place that still has the take-off floor once the carve is gone — see
         // AscentGovernor's own javadoc for why counting this there went dead.
         if (phase == HopArc.Phase.LANDED) diag.ascClimbs++;
@@ -1814,20 +1835,31 @@ public final class MinerStateMachine {
             return false;
         }
         stepHop.takeOff(feet.getY());
+        // Latched HERE, not read live in driveHopKeys: stillAhead guarantees carve.step() is
+        // exactly 1 away from feet at this exact moment, so the bearing can never be
+        // degenerate at take-off. It would degenerate later, once the body flies directly
+        // over the step's own column — see stepHopBearing's javadoc.
+        stepHopBearing = WalkSteerPolicy.bearingOf(carve.step().getX() - feet.getX(),
+            carve.step().getZ() - feet.getZ());
         diag.hopTaken();
-        driveHopKeys(feet, carve.step());
+        driveHopKeys();
         return true;
     }
 
-    /** Hold the body along the step's bearing for the whole arc, jumping only from the
-     *  ground. Sneak is released: it scales the movement input by 0.3 in the AIR too, so a
-     *  sneaked hop has no carry. */
-    private void driveHopKeys(BlockPos feet, BlockPos step) {
-        if (step == null) return;
-        float bearing = WalkSteerPolicy.bearingOf(step.getX() - feet.getX(),
-            step.getZ() - feet.getZ());
+    /** Hold the body along the arc's latched bearing for the whole arc, jumping only from
+     *  the ground. Sneak is released: it scales the movement input by 0.3 in the AIR too, so
+     *  a sneaked hop has no carry.
+     *
+     *  <p>Steers from {@link #stepHopBearing} rather than recomputing the offset to the step
+     *  from the live feet every tick: once the body is airborne directly over the step's own
+     *  column — the normal second half of a SUCCESSFUL arc — that live offset degenerates to
+     *  (0, 0), {@link WalkSteerPolicy#bearingOf} returns NaN, and the travel keys release for
+     *  the rest of the flight. That is exactly the failure {@code ClimbPolicy}'s own javadoc
+     *  warns about ("without forward air-control ... lands exactly where it started") and the
+     *  reason {@link ClimbPolicy#HOP_TICKS} exists at all. */
+    private void driveHopKeys() {
         WalkSteerPolicy.Steer s = WalkSteerPolicy.steer(
-            SweepAimController.wrapDegrees(bearing - mc.player.getYaw()));
+            SweepAimController.wrapDegrees(stepHopBearing - mc.player.getYaw()));
         mc.options.forwardKey.setPressed(s.forward());
         mc.options.backKey.setPressed(s.back());
         mc.options.leftKey.setPressed(s.strafe() < 0);
@@ -2015,6 +2047,9 @@ public final class MinerStateMachine {
         mc.options.backKey.setPressed(false);
         mc.options.leftKey.setPressed(false);
         mc.options.rightKey.setPressed(false);
+        // ...and jump: tickStepHop is the only MINING driver that ever presses it, and this
+        // is one of the "every early exit" paths the class comment above claims covers it.
+        mc.options.jumpKey.setPressed(false);
     }
 
     /**
