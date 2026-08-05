@@ -119,28 +119,53 @@ New class in `feature/superminer/runtime/`, roughly 120 lines. It holds the trig
 commitment; `DescentGovernor` is asked as a collaborator and is **not renamed** — the carve
 state has no business living in a class whose subject is the floor.
 
-**The trigger, a mirror of `descendNow()`:**
+**The trigger:**
 
 ```
 ascendNow = mineMode == Sweep
          && !dwelling()            // the same pace brake, the same knob
          && !descendNow()          // descent outranks; no conflict by construction
-         && lowerReachable() <= ASCEND_LOWER_THIN_MAX
+         && creepRunning()         // no run-up, no climb — see below
+         && workHereReachable() <= ASCEND_WORK_HERE_MAX
          && carvable(frozen column)
 ```
 
-`lowerReachable()` is `DescentGovernor#computeUpperReachable` with the Y comparison
-inverted and the same saturation at `threshold + 1`, so neither count can cost more than a
-handful of reach checks. **The feet layer counts in both** — that overlap is deliberate and
-harmless, because the two triggers are separated by their second terms (descent needs a
-solid contiguous column underfoot, ascent needs a carvable step ahead) and by the explicit
-`!descendNow()`.
+> **Amended 2026-08-05, after the final whole-branch review.** This section originally
+> specified `lowerReachable()` — `DescentGovernor#computeUpperReachable` with the Y
+> comparison inverted, counting everything at or below the feet — on the grounds that it
+> was the exact mirror. **It is not a valid mirror, and as written the trigger could never
+> arm.** Everything at or above the feet is work the selectors will take; below the feet is
+> dominated by the ground the miner is standing on, which is not unfinished work. The floor
+> surface ring at `feet - 1` is in the scan band, passes `BlockScanner#isBlockAccessible`
+> unconditionally (`heightDiff <= 2` is true of every below-feet block) and is plainly
+> visible from the eye — past sessions read `shape dy 8/2/1/0`, three quarters of the
+> harvest below the feet. So the count saturated over the threshold on the first few
+> iterations of its own loop, every tick, forever. That is the dead-trigger outcome both
+> removed predecessors died of, caught in review rather than in game.
 
-`ASCEND_LOWER_THIN_MAX = DESCEND_UPPER_THIN_MAX = 3`. Written as a reference to the descent
-constant, not as a literal, so the symmetry cannot drift — which means
-`DESCEND_UPPER_THIN_MAX` goes from `private` to package-visible, exactly as
-`DESCEND_FLOOR_SOLID_MIN` already did for `BlockScanner` and for the same reason.
-`computeUpperReachable` itself stays private: `lowerReachable` is a separate memo on separate
+`workHereReachable()` counts reachable, still-mineable, in-list blocks in the **body slot**
+— `feet` and `feet + 1` — and nothing else. The question it asks is "is the face at my own
+working level worked out", which is what actually justifies climbing. In a dense wall the
+slot is full and no ascent arms, which is correct: mine the wall. When the slot has been
+eaten through while mass remains at `+2`/`+3` — the `shape dy 0/0/0/N` shape that
+`CreepProbePolicy` was written for — it arms. That is the right moment.
+
+Everything else about the count is unchanged and still a deliberate copy of
+`computeUpperReachable`: the range gate, `evalAt`, the air/hardness/breakDelta drops, the
+accessibility and eye-reach tests, and the saturation at `threshold + 1`, so neither count
+can cost more than a handful of reach checks.
+
+`creepRunning()` is `creep-into-wall` on and `pause-mining-while-moving` off. The
+take-off-correctness argument below rests on the creep having pressed the body into the
+face; with the creep disabled, `driveHopKeys`' air control alone cannot close the gap and
+the hop fails deterministically, so the carve is refused rather than attempted.
+
+`ASCEND_WORK_HERE_MAX = DESCEND_UPPER_THIN_MAX = 3`. Written as a reference to the descent
+constant, not as a literal, so the two cannot drift — which means `DESCEND_UPPER_THIN_MAX`
+goes from `private` to package-visible, exactly as `DESCEND_FLOOR_SOLID_MIN` already did for
+`BlockScanner` and for the same reason. Both still mean "thinned to a scatter"; what each
+side measures differs, and the constant's javadoc says so.
+`computeUpperReachable` itself stays private: the ascent count is a separate memo on separate
 state, and `AscentGovernor` takes the same `cfg` / `scanner` collaborators to compute it.
 
 **What the mirror buys for free.** When `capped()` holds — the body is below the allowed
@@ -166,8 +191,15 @@ On expiry: drop the protection, remember the column, and refuse to re-commit to 
 column for `CARVE_COOLDOWN_TICKS = 100`. One `long` and one `int` of state; other columns
 stay available immediately.
 
-Dropped on `reset()`, `shutdown()` and `onRelocated()` — a teleport invalidates the frozen
-column completely.
+Dropped on `reset()` and `onRelocated()` — a teleport invalidates the frozen column
+completely. (The spec originally also named `shutdown()`; it was never needed, since
+`SuperMiner#onActivate` resets, and no such method exists.)
+
+One case the governor cannot see for itself: the carve is complete and correct and the
+**body** is what failed to make the climb — `ClimbPolicy#MAX_HOP_ATTEMPTS` reached. Left
+alone, the carve would hold for its whole deadline with the body-pin watchdog suspended, in
+the one situation that guarantees a wedge. So `tickStepHop` calls `hopWrittenOff()`, which
+charges the abandon and the cooldown, when `!ClimbPolicy.hopAllowed(...)`.
 
 ### The `STEP CARVE` slot in `tickSweepMining`
 
@@ -207,8 +239,18 @@ and folded into the same three places:
   and nothing later, so the turn away from it is free. Omitting it here would manufacture
   dead-aim runs, which is the defect `DeadAimPolicy` exists to measure.
 
-`stepRefuses(cross)` is the mirror of `floorRefuses(cross)`: true when a carve is committed
-and `cross` is the frozen column's cell at feet level.
+`stepRefuses(cross)` is the mirror of `floorRefuses(cross)`: true when `cross` is the frozen
+column's cell at feet level and either a carve is committed **or the hop arc is still in
+flight**.
+
+That second clause is not belt-and-braces. The dwell clears the carve about tick 3 of a
+12-tick arc — `LayerDwellPolicy#BURST_GAP_TICKS` and `ClimbPolicy#HOP_TICKS` are both 12,
+and `track` restarts on any change of feet Y, which the hop itself causes. Without it the
+step loses its protection for most of the flight it exists for, `floorRefuses` does not
+cover the gap (`FloorScopePolicy.mineable(false, ownColumn=false, depth=1)` is true), and a
+sweep pass grazing the step breaks it out from under the landing. The arc carries the
+protection for the rest of the flight because `stepHop.flying()` and `stepHopStep` already
+hold exactly the right values for exactly that window.
 
 ### The hop, in `tickCreepIntoWall`
 
@@ -281,15 +323,28 @@ line and pays for itself on the first in-game session.
 New token, in the per-second line:
 
 ```
-asc <off|arm|c n/3|hop> up<climbs> x<abandons>
+asc <word> up<climbs> x<abandons>
 ```
 
-- `off` — the trigger did not hold this window
-- `arm` — held, but no column was carvable
+Eleven words, because a silent refusal is the failure this token exists to make impossible.
+No two live paths may share one:
+
+- `off` — no player or world yet; the only genuinely uninformative case
+- `off:cfg` — `climb-steps` off, or the feet band does not govern this mode
+- `off:state` — not MINING
+- `off:dwell` — the pace brake or a descent decision holds
+- `off:creep` — the forward creep is not running, so no hop could get a run-up
+- `off:work` — the body slot still has work in it
+- `off:drift` — the committed column is no longer dead ahead; dropped without charge
+- `cool` — the column ahead is inside its abandon cooldown
+- `arm` — the trigger held and the column is not carvable
 - `c n/3` — committed, `n` cells still to clear
 - `hop` — carve complete, arc in flight
-- `up` — completed climbs (feet Y actually gained)
-- `x` — commitments abandoned on the deadline
+- `up` — completed climbs, counted on `HopArc.Phase.LANDED`
+- `x` — abandons: the deadline, a committed column going uncarvable, or a hop written off
+
+`up` is counted where the landing is actually known — in `tickStepHop`, off the arc's own
+`LANDED` phase — and not in the governor, whose `step` is null by then for the reasons above.
 
 The state word matters more than the counters, and the reason is a lesson paid for once
 already: round 1 of the layer ascent was diagnosed as a dead trigger only because *every*
