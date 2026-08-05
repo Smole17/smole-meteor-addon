@@ -125,6 +125,7 @@ class CommandCatalogTest {
         for (JsonElement e : catalog()) {
             JsonObject command = e.getAsJsonObject();
             if (!"connect".equals(command.get("name").getAsString())) continue;
+            assertEquals(1, options(command).size(), "/connect should declare exactly one option");
             address = options(command).get(0).getAsJsonObject();
         }
 

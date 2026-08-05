@@ -19,8 +19,17 @@ public record ServerTarget(String host, int port) {
     /** Minecraft's default port. An address that omits one means this. */
     public static final int DEFAULT_PORT = 25565;
 
-    /** The DNS ceiling. Longer than this is not a name anyone can resolve. */
+    /** The DNS ceiling on the whole host. Longer than this is not a name anyone can resolve. */
     private static final int MAX_HOST_LENGTH = 253;
+
+    /**
+     * The DNS ceiling on a single dot-separated label. {@code IDN.toASCII} throws over
+     * this, {@code ServerAddress.getAddress()} catches that and returns {@code ""}, and
+     * {@code InetAddress.getByName("")} resolves to loopback — so an over-long label is
+     * not a cosmetic rejection, it is the difference between "no such server" and "dial
+     * the local machine".
+     */
+    private static final int MAX_LABEL_LENGTH = 63;
 
     private static final int MAX_PORT = 65535;
 
@@ -74,24 +83,36 @@ public record ServerTarget(String host, int port) {
 
     private static boolean validHost(String host) {
         if (host.isEmpty() || host.length() > MAX_HOST_LENGTH) return false;
-        // A leading or trailing dot or dash is not a hostname, and neither is an empty
-        // label: "a..b" resolves to nothing but reads like an address to a person.
-        if (edge(host.charAt(0)) || edge(host.charAt(host.length() - 1))) return false;
 
-        boolean previousDot = false;
+        // DNS rules apply per label, not to the whole host, so the loop tracks the
+        // length of the label currently being scanned and checks it at every dot. A
+        // leading dot, a trailing dot, and "a..b" all fall out of this for free: each
+        // produces a label of length zero, which validLabel already rejects.
+        int labelLength = 0;
         for (int i = 0; i < host.length(); i++) {
             char c = host.charAt(i);
             boolean allowed = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
                 || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_';
             if (!allowed) return false;
-            if (c == '.' && previousDot) return false;
-            previousDot = c == '.';
+
+            if (c == '.') {
+                if (!validLabel(host, i - labelLength, i)) return false;
+                labelLength = 0;
+            } else {
+                labelLength++;
+            }
         }
+        // The final label never sees a closing dot, so it needs its own check.
+        if (!validLabel(host, host.length() - labelLength, host.length())) return false;
+
         // A dotted quad passes these rules unchanged, so IPv4 needs no branch of its own.
         return true;
     }
 
-    private static boolean edge(char c) {
-        return c == '.' || c == '-';
+    /** A DNS label: 1 to 63 characters, and no leading or trailing dash. */
+    private static boolean validLabel(String host, int start, int end) {
+        int length = end - start;
+        if (length == 0 || length > MAX_LABEL_LENGTH) return false;
+        return host.charAt(start) != '-' && host.charAt(end - 1) != '-';
     }
 }

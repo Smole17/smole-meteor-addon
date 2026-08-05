@@ -90,14 +90,17 @@ class ServerTargetTest {
             "host:abc",             // port that is not a number
             "host:-1",              // ditto, and the dash is not a digit
             "a..b",                 // empty label
-            "-host.com",            // leading dash
-            "host.com-",            // trailing dash
+            "-host.com",            // leading dash (whole host, and first label)
+            "host.com-",            // trailing dash (whole host, and last label)
+            "a.-b.com",             // a label that starts with a dash
+            "a.b-.com",             // a label that ends with a dash
             ".host.com",            // leading dot
             "host.com.",            // trailing dot
             "host name.com",        // space inside
             "host.com/path",        // not a URL
             "https://host.com",     // definitely not a URL
-            "a".repeat(254));       // one over the host-length ceiling
+            "a".repeat(254),        // one over the host-length ceiling
+            "a".repeat(64) + ".com"); // one over the per-label ceiling
 
         for (String raw : rejected) {
             assertTrue(ServerTarget.parse(raw).isEmpty(), "should be rejected: " + raw);
@@ -111,7 +114,13 @@ class ServerTargetTest {
     }
 
     @Test
-    void a_host_at_the_length_ceiling_is_still_accepted() {
-        assertEquals(253, accepted("a".repeat(253)).host().length());
+    void a_host_at_the_length_ceiling_is_still_accepted_when_built_from_valid_labels() {
+        // The 253 ceiling applies to the whole host, not to any one label (that cap is
+        // 63), so reaching it takes several labels: three at the per-label maximum plus
+        // a shorter one, joined by dots to land exactly on the total ceiling.
+        String host = String.join(".",
+            "a".repeat(63), "a".repeat(63), "a".repeat(63), "a".repeat(61));
+        assertEquals(253, host.length());
+        assertEquals(253, accepted(host).host().length());
     }
 }
