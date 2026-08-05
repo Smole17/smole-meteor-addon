@@ -1051,6 +1051,31 @@ public final class MinerStateMachine {
             }
         }
 
+        // STEP CARVE (up). The mirror of the own-column dig above, one rung below it: a
+        // descent decision outranks a climb, and AscentGovernor already refuses to arm while
+        // descendNow() holds, so the ordering only makes explicit what cannot happen anyway.
+        //
+        // While a carve is committed the aim is drawn from its three cells, nearest first —
+        // which is also how it reads: clear what is in your face, then the ceiling. This is a
+        // PREFERENCE, never a pool restriction: if none of the three is in the candidate pool
+        // this tick (occluded, out of pitch, not yet rescanned) the branch yields to the ones
+        // below rather than parking the head on nothing, and the carve's own deadline is what
+        // bounds a column that never becomes selectable.
+        if (aim == null) {
+            AscentGovernor.Carve carve = ascent.carve();
+            if (carve != null) {
+                double best = Double.MAX_VALUE;
+                for (SweepAimController.Candidate c : candidates) {
+                    if (!carve.isCarveCell(BlockPos.fromLong(c.id()))) continue;
+                    double d = distSqOf(c);
+                    if (d < best) {
+                        best = d;
+                        aim = c;
+                    }
+                }
+            }
+        }
+
         // PINNED PASSAGE (outranks front-drill and the pass; only the own-column dig
         // outranks it). The body has spent a whole PIN window pressed forward without
         // advancing and the thing in the way is a block we want — so mine THAT block,
