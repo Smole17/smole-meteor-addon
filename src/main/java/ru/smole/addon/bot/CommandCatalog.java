@@ -19,6 +19,7 @@ public final class CommandCatalog {
     public static final String SAY = "say";
     public static final String DISCONNECT = "disconnect";
     public static final String RECONNECT = "reconnect";
+    public static final String CONNECT = "connect";
     public static final String SHOT = "shot";
     public static final String MODULES = "modules";
     public static final String TOGGLE = "toggle";
@@ -67,6 +68,9 @@ public final class CommandCatalog {
             option(STRING, "reason", "Shown on the disconnect screen", false)));
 
         commands.add(command(RECONNECT, "Rejoin the last server"));
+
+        commands.add(withOptions(command(CONNECT, "Connect to a server by address"),
+            option(STRING, "address", "Server IP or hostname, e.g. play.example.com:25565", true)));
 
         commands.add(withOptions(command(SHOT, "Take a screenshot now"),
             option(BOOLEAN, "inventory", "Also capture the inventory screen", false)));

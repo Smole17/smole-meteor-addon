@@ -35,8 +35,8 @@ class CommandCatalogTest {
         for (JsonElement e : catalog()) names.add(e.getAsJsonObject().get("name").getAsString());
 
         assertEquals(
-            List.of("status", "miner", "pause", "say", "disconnect", "reconnect", "shot",
-                "modules", "toggle"),
+            List.of("status", "miner", "pause", "say", "disconnect", "reconnect", "connect",
+                "shot", "modules", "toggle"),
             names);
     }
 
@@ -120,6 +120,20 @@ class CommandCatalogTest {
     }
 
     @Test
+    void connect_takes_one_required_address() {
+        JsonObject address = null;
+        for (JsonElement e : catalog()) {
+            JsonObject command = e.getAsJsonObject();
+            if (!"connect".equals(command.get("name").getAsString())) continue;
+            address = options(command).get(0).getAsJsonObject();
+        }
+
+        assertEquals("address", address.get("name").getAsString());
+        assertEquals(3, address.get("type").getAsInt(), "STRING");
+        assertTrue(address.get("required").getAsBoolean());
+    }
+
+    @Test
     void no_command_exceeds_discords_option_and_choice_limits() {
         for (JsonElement e : catalog()) {
             JsonObject command = e.getAsJsonObject();
@@ -154,6 +168,7 @@ class CommandCatalogTest {
         assertEquals("say", CommandCatalog.SAY);
         assertEquals("disconnect", CommandCatalog.DISCONNECT);
         assertEquals("reconnect", CommandCatalog.RECONNECT);
+        assertEquals("connect", CommandCatalog.CONNECT);
         assertEquals("shot", CommandCatalog.SHOT);
         assertEquals("modules", CommandCatalog.MODULES);
         assertEquals("toggle", CommandCatalog.TOGGLE);
