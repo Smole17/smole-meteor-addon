@@ -95,7 +95,16 @@ public static boolean carvable(boolean stepSolid, Cell landingLow, Cell landingH
 
 /** How many of the three cells still need breaking — feeds the `asc` diag token. */
 public static int remaining(Cell landingLow, Cell landingHigh, Cell headroom);
+
+/** The trigger arithmetic, the exact mirror of {@code LayerDescentPolicy#descendNow}. */
+public static boolean ascendNow(int lowerReachableCount, int lowerThinMax, boolean carvable);
 ```
+
+All four questions live in one class for the same reason `ClimbPolicy` holds `mountable`,
+`measureRise`, `climbHop` and `chaseWorthwhile`: they are one subject, and splitting them
+would be decomposition for its own sake. The `dwelling` / `descendNow` gates are deliberately
+*not* arguments — they sit in the governor, exactly as `capped()` and `dwelling()` sit in
+`DescentGovernor#descendNow` above the call to `LayerDescentPolicy`.
 
 `carvable` is `stepSolid && no cell is BLOCKED`. `CLEAR` cells cost nothing (a natural step
 is the cheapest ascent there is); `WANTED` cells are work; one `BLOCKED` cell — bedrock, a
@@ -308,14 +317,12 @@ Following the policy-test convention (`CeilingReachPolicyTest`, `FloorScopePolic
 - any one cell `BLOCKED` → not carvable, whichever one it is
 - `stepSolid == false` → not carvable regardless of the cells (nothing to stand on)
 - mixed `CLEAR`/`WANTED` → carvable, `remaining` counts only the `WANTED` ones
+- `ascendNow`: `lowerReachable` at the threshold arms, one above refuses, `carvable == false`
+  refuses at any count
 
-**`AscentGovernorTest`** — the trigger arithmetic, with `DescentGovernor` answers as inputs:
-- `dwelling` → refused
-- `descendNow` → refused
-- `lowerReachable` above the threshold → refused
-- all clear + carvable → armed
-- the deadline expires the commitment; the abandoned column is refused for the cooldown and
-  a different column is not
+`AscentGovernor` gets no test of its own, for the same reason `DescentGovernor` has none:
+every decision it makes is delegated to a pure policy, and what is left is `MinecraftClient`
+probes and memoisation. The parts worth testing were moved out on purpose.
 
 **`BreakGatePolicyTest`** — `STEP` renders in the census, sorted with the others.
 
