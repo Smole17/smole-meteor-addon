@@ -535,7 +535,7 @@ public final class MinerSettings {
 
         failsafeCommands = sgFailsafe.add(new StringListSetting.Builder()
             .name("failsafe-commands")
-            .description("What to type when a failsafe trips, one line per second. A line starting with / is a server command, a line starting with . is a Meteor command (.disconnect, .toggle <module>), anything else is said in chat. Runs on a Pause and on a Disable, but NOT on AlertOnly - that mode exists to watch the thresholds without the module doing anything. A Disable waits for the whole list before switching off, so a .disconnect placed first means the lines after it are never typed. Every trip runs the list; a trip that lands while it is still typing does not restart it.")
+            .description("What to type when a failsafe trips, one line per second. A line starting with / is a server command, a line starting with . is a Meteor command (.disconnect, .toggle <module>), anything else is said in chat. Runs on a Pause and on a Disable, but NOT on AlertOnly - that mode exists to watch the thresholds without the module doing anything. A Disable waits for the whole list before switching off, so a .disconnect placed first means the lines after it are never typed. One list per episode: a trip that lands while the failsafe still holds control from the one that armed the list - including a repeat trip from someone still standing there - does not retype it; a Disable still switches the module off. Once control is released and mining resumes, the next trip runs the list again.")
             .defaultValue(List.of())
             .visible(failsafe::get)
             .build()

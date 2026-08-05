@@ -74,8 +74,21 @@ public final class SessionLimiter {
             // Falls through, so an empty command list finishes in this same tick.
         }
 
-        String line = sequence.next(nowMs);
-        if (line != null) CommandSink.send(line, "session-end command");
-        return sequence.done() ? Status.FINISHED : Status.SHUTTING_DOWN;
+        // Snapshotted so the re-check below reads the reference this call started with,
+        // not whatever onDeactivate() may have just replaced it with.
+        CommandSequence seq = sequence;
+        String line = seq.next(nowMs);
+        if (line != null) {
+            CommandSink.send(line, "session-end command");
+            // CommandSink.send can re-enter onDeactivate() synchronously: a configured
+            // line like ".toggle super-miner" reaches Meteor's ToggleCommand, which calls
+            // Module.toggle() -> SuperMiner.onDeactivate() -> this class's own
+            // onDeactivate(), clearing `sequence`, before send() returns. If that
+            // happened the module already stood itself down; report RUNNING rather than
+            // dereferencing a sequence that is gone (same fix, same reason, as
+            // FailsafeCommandRunner.tick).
+            if (sequence == null) return Status.RUNNING;
+        }
+        return seq.done() ? Status.FINISHED : Status.SHUTTING_DOWN;
     }
 }
