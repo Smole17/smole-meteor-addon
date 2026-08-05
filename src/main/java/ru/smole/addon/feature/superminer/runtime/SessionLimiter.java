@@ -1,16 +1,13 @@
 package ru.smole.addon.feature.superminer.runtime;
 
-import meteordevelopment.meteorclient.commands.Commands;
-import meteordevelopment.meteorclient.utils.player.ChatUtils;
-import net.minecraft.client.MinecraftClient;
-import ru.smole.addon.feature.superminer.SessionEndSequence;
+import ru.smole.addon.feature.superminer.CommandSequence;
 import ru.smole.addon.feature.superminer.SessionLimitPolicy;
 
 /**
  * The session budget and how a session ends.
  *
  * <p>Owns {@link SessionLimitPolicy} (how much working time is left) and, once the limit
- * has fired, a {@link SessionEndSequence} (which command is due). Everything that touches
+ * has fired, a {@link CommandSequence} (which command is due). Everything that touches
  * the client is here; both collaborators are pure and unit-tested.
  */
 public final class SessionLimiter {
@@ -32,11 +29,10 @@ public final class SessionLimiter {
 
     private static final double MS_PER_HOUR = 3_600_000.0;
 
-    private final MinecraftClient mc = MinecraftClient.getInstance();
     private final MinerSettings cfg;
 
     private final SessionLimitPolicy budget = new SessionLimitPolicy();
-    private SessionEndSequence sequence;
+    private CommandSequence sequence;
 
     /** The limit has fired this session, so the budget is forfeit at the next stop.
      *  Deliberately not zeroed at detection: the shutdown's own SESSION_END alert reports
@@ -74,35 +70,12 @@ public final class SessionLimiter {
             long limitMs = (long) (cfg.sessionLimitHours.get() * MS_PER_HOUR);
             if (!budget.expired(nowMs, limitMs)) return Status.RUNNING;
             spent = true;
-            sequence = new SessionEndSequence(cfg.sessionEndCommands.get(), nowMs, CMD_GAP_MS);
+            sequence = new CommandSequence(cfg.sessionEndCommands.get(), nowMs, CMD_GAP_MS);
             // Falls through, so an empty command list finishes in this same tick.
         }
 
         String line = sequence.next(nowMs);
-        if (line != null) send(line);
+        if (line != null) CommandSink.send(line, "session-end command");
         return sequence.done() ? Status.FINISHED : Status.SHUTTING_DOWN;
-    }
-
-    /** Sends a configured line the way the client would if it were typed by hand. */
-    private void send(String line) {
-        // Both sinks below need a network handler; Commands.dispatch reads the command
-        // source off it. Without one the sequence still advances and the module still
-        // switches off — there is simply nobody to say it to.
-        if (mc.player == null || mc.getNetworkHandler() == null) return;
-
-        if (line.startsWith(".")) {
-            try {
-                Commands.dispatch(line.substring(1));
-            } catch (Exception e) {
-                // Broader than the declared CommandSyntaxException on purpose: a Meteor
-                // command can also throw while executing, and nothing a user types into
-                // this list may take down the tick.
-                ChatUtils.warning("SuperMiner: session-end command failed: " + line);
-            }
-            return;
-        }
-        // Routes a leading / to sendChatCommand and everything else to sendChatMessage —
-        // the same split the client makes when you type it yourself.
-        ChatUtils.sendPlayerMsg(line);
     }
 }

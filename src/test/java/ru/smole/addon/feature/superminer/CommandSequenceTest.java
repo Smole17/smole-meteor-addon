@@ -10,13 +10,13 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-class SessionEndSequenceTest {
+class CommandSequenceTest {
 
     @Test
     void nothing_is_due_before_the_first_gap() {
         // The tick that opens the sequence is the tick that releases the attack key;
         // a command in that same tick is a shape no hand produces.
-        SessionEndSequence s = new SessionEndSequence(List.of("/spawn"), 1_000L, 1_000L);
+        CommandSequence s = new CommandSequence(List.of("/spawn"), 1_000L, 1_000L);
 
         assertNull(s.next(1_000L));
         assertNull(s.next(1_999L));
@@ -25,7 +25,7 @@ class SessionEndSequenceTest {
 
     @Test
     void commands_come_out_in_order_one_gap_apart() {
-        SessionEndSequence s = new SessionEndSequence(
+        CommandSequence s = new CommandSequence(
             List.of("/sell all", "/spawn", ".disconnect"), 0L, 1_000L);
 
         assertEquals("/sell all", s.next(1_000L));
@@ -38,7 +38,7 @@ class SessionEndSequenceTest {
     @Test
     void a_stall_hands_out_the_backlog_one_per_call() {
         // A lag spike must not dump three lines into chat in a single tick.
-        SessionEndSequence s = new SessionEndSequence(List.of("a", "b", "c"), 0L, 1_000L);
+        CommandSequence s = new CommandSequence(List.of("a", "b", "c"), 0L, 1_000L);
 
         assertEquals("a", s.next(9_000L));
         assertEquals("b", s.next(9_000L));
@@ -48,7 +48,7 @@ class SessionEndSequenceTest {
 
     @Test
     void done_only_after_the_last_command() {
-        SessionEndSequence s = new SessionEndSequence(List.of("a", "b"), 0L, 1_000L);
+        CommandSequence s = new CommandSequence(List.of("a", "b"), 0L, 1_000L);
 
         assertFalse(s.done());
         s.next(1_000L);
@@ -60,13 +60,13 @@ class SessionEndSequenceTest {
 
     @Test
     void an_empty_list_is_done_immediately() {
-        assertTrue(new SessionEndSequence(List.of(), 0L, 1_000L).done());
-        assertTrue(new SessionEndSequence(null, 0L, 1_000L).done());
+        assertTrue(new CommandSequence(List.of(), 0L, 1_000L).done());
+        assertTrue(new CommandSequence(null, 0L, 1_000L).done());
     }
 
     @Test
     void blank_entries_are_dropped_and_consume_no_slot() {
-        SessionEndSequence s = new SessionEndSequence(
+        CommandSequence s = new CommandSequence(
             Arrays.asList("  ", "/spawn", null, "", " /home "), 0L, 1_000L);
 
         assertEquals("/spawn", s.next(1_000L));

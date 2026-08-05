@@ -4,7 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * The end-of-session commands, and when each of them is due.
+ * A list of configured command lines, and when each of them is due.
  *
  * <p>One line per gap, and never more than one per call: a lag spike that swallows two
  * seconds of ticks must not dump the whole list into chat in the tick that follows. The
@@ -12,16 +12,17 @@ import java.util.List;
  * the tick that releases the attack key, and a command entering chat in that same tick
  * is a shape no hand produces.
  *
- * <p>Pure so it can be unit-tested without Minecraft classes.
+ * <p>Shared by the session limit and the failsafe; pure, so it can be unit-tested
+ * without Minecraft classes.
  */
-public final class SessionEndSequence {
+public final class CommandSequence {
 
     private final List<String> commands;
     private final long startedMs;
     private final long gapMs;
     private int sent;
 
-    public SessionEndSequence(List<String> commands, long startedMs, long gapMs) {
+    public CommandSequence(List<String> commands, long startedMs, long gapMs) {
         // Blanks are dropped here rather than skipped at send time so they do not consume
         // a slot in the cadence — a stray empty row in the settings GUI should not insert
         // a silent second into the shutdown.
