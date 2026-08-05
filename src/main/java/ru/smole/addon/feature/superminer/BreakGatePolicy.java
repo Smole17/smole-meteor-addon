@@ -52,6 +52,10 @@ public final class BreakGatePolicy {
      *
      * @param breakPaused      {@code pause-mining-while-moving} is suppressing the key
      * @param whitelistRelease the crosshair block is not one we want to mine
+     * @param floorRelease     the crosshair block is below the feet and the vertical
+     *                         brakes refuse it ({@link FloorScopePolicy})
+     * @param stepRelease      the crosshair block is the step a committed ascent carve is
+     *                         sparing ({@code AscentGovernor})
      * @param attackLatched    {@link AttackLatchPolicy#mustReleaseAttack} says hold up
      * @param cursorLocked     {@code mc.mouse.isCursorLocked()}
      * @param usingItem        {@code mc.player.isUsingItem()}
@@ -60,6 +64,8 @@ public final class BreakGatePolicy {
      */
     public static BreakBlocker classify(boolean breakPaused,
                                         boolean whitelistRelease,
+                                        boolean floorRelease,
+                                        boolean stepRelease,
                                         boolean attackLatched,
                                         boolean cursorLocked,
                                         boolean usingItem,
@@ -68,6 +74,8 @@ public final class BreakGatePolicy {
         // --- our key-up reasons, in press-site order ---
         if (breakPaused) return BreakBlocker.PAUSED;
         if (whitelistRelease) return BreakBlocker.WHITELIST;
+        if (floorRelease) return BreakBlocker.FLOOR;
+        if (stepRelease) return BreakBlocker.STEP;
         if (attackLatched) return BreakBlocker.LATCH;
 
         // --- vanilla's refusals, in tick() evaluation order ---

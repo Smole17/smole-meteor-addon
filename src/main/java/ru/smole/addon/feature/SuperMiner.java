@@ -193,7 +193,7 @@ public class SuperMiner extends Module {
 
     /** The IDLE/MINING/WALKING/RETURNING machine; see {@link MinerStateMachine}. */
     private final MinerStateMachine stateMachine = new MinerStateMachine(
-        cfg, area, scanner, descent, selector, head, walker, breaker, path, diag);
+        cfg, area, scanner, descent, ascent, selector, head, walker, breaker, path, diag);
 
     // =========================================================================
     // Constructor

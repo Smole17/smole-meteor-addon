@@ -22,6 +22,28 @@ public enum BreakBlocker {
     /** The crosshair rests on a block outside {@code blocksToMineSet}. */
     WHITELIST("wl"),
 
+    /**
+     * The crosshair rests on a below-feet block the vertical brakes refuse — see
+     * {@link FloorScopePolicy} and {@link StepDownPolicy}.
+     *
+     * <p>The selectors never aim at such a block, but the sweep holds the attack key
+     * CONTINUOUSLY and vanilla breaks whatever the crosshair crosses, so a pass between
+     * two perfectly legal endpoints could take the ground out from under the player with
+     * the depth cap fully engaged.
+     */
+    FLOOR("flr"),
+
+    /**
+     * The crosshair rests on the step a committed step-ascent carve is sparing.
+     *
+     * <p>The one block a climb depends on surviving. Nothing aims at it — the carve targets
+     * the three cells around it — but the attack key is held CONTINUOUSLY and vanilla breaks
+     * whatever the crosshair crosses, so a sweep pass between two legal endpoints would take
+     * the step away and leave the miner standing in the hole it was about to climb out of.
+     * The same hazard, and the same fix, as {@link #FLOOR}.
+     */
+    STEP("step"),
+
     /** Vanilla's attack-cooldown latch — see {@link AttackLatchPolicy}. */
     LATCH("latch"),
 

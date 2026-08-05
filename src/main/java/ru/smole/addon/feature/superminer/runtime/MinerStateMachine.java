@@ -12,7 +12,6 @@ import ru.smole.addon.feature.superminer.*;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
-import java.util.function.BooleanSupplier;
 
 /**
  * SuperMiner's IDLE / MINING / WALKING / RETURNING state machine.
@@ -168,14 +167,13 @@ public final class MinerStateMachine {
     private final MiningArea area;
     private final BlockScanner scanner;
     private final DescentGovernor descent;
+    private final AscentGovernor ascent;
     private final TargetSelector selector;
     private final HeadDriver head;
     private final Walker walker;
     private final BreakDriver breaker;
     private final PathPilot path;
     private final MinerDiagnostics diag;
-    /** Whether the layer planner has written the whole mine off. @see LayerPlanner#exhausted */
-    private final BooleanSupplier layersExhausted;
 
     /** The block the miner has committed to, and the one it will take next. Owned
      *  here because this is what writes them; the renderer and the break driver
@@ -190,20 +188,24 @@ public final class MinerStateMachine {
     private SweepAimController sweep = new SweepAimController(SWEEP_FAILSAFE_TICKS, 100, new Random());
 
     public MinerStateMachine(MinerSettings cfg, MiningArea area, BlockScanner scanner,
-                             DescentGovernor descent, TargetSelector selector, HeadDriver head,
+                             DescentGovernor descent, AscentGovernor ascent,
+                             TargetSelector selector, HeadDriver head,
                              Walker walker, BreakDriver breaker, PathPilot path,
-                             MinerDiagnostics diag, BooleanSupplier layersExhausted) {
+                             MinerDiagnostics diag) {
         this.cfg = cfg;
         this.area = area;
         this.scanner = scanner;
         this.descent = descent;
+        this.ascent = ascent;
         this.selector = selector;
         this.head = head;
         this.walker = walker;
         this.breaker = breaker;
         this.path = path;
         this.diag = diag;
-        this.layersExhausted = layersExhausted;
+        // The census the sweep's aim economy runs on is the same object the log reads,
+        // so the two can never disagree about how long the head sat on dead mass.
+        diag.deadAim = deadAim;
     }
 
     public BlockPos targetBlock() {
@@ -267,6 +269,9 @@ public final class MinerStateMachine {
     /** Holds the turn-worth veto to its own bargain: a refusal that fails to move the
      *  body bought nothing, so the pass it refused gets taken. See TurnVetoFuse. */
     private final TurnVetoFuse turnFuse = new TurnVetoFuse();
+    /** Whether the crosshair is parked somewhere nothing can break, and the turn away
+     *  from it is therefore free. See DeadAimPolicy. */
+    private final DeadAimPolicy deadAim = new DeadAimPolicy();
     /** "Pushing forward, going nowhere" — the wedge the two watchdogs above cannot
      *  see because it keeps breaking blocks. See BodyPinPolicy. */
     private final BodyPinPolicy bodyPin = new BodyPinPolicy(PIN_WINDOW_TICKS, PIN_PROGRESS_EPS_SQ);
@@ -411,6 +416,7 @@ public final class MinerStateMachine {
         noBreakMiningTicks = 0;
         wedgeEscape.clear();
         turnFuse.clear();
+        deadAim.clear();
         bodyPin.reset();
         pinTargetId = Long.MIN_VALUE;
         pinTriedId = Long.MIN_VALUE;
@@ -495,23 +501,6 @@ public final class MinerStateMachine {
             return;
         }
 
-        // The mine is worked out: every band is written off and there is none left
-        // below to drop into. Stand still and wait for it to reset. Picking the last
-        // three blocks off a written-off band is the slowest mining there is and the
-        // most obvious tell there is — a player who has emptied a mine waits or
-        // teleports, and waiting is the only one of those available here. The layer
-        // planner keeps running (SuperMiner ticks it before this) and hands the mine
-        // back on its own the moment the reset lifts the player or a band refills.
-        if (layersExhausted.getAsBoolean()) {
-            if (state != MinerState.IDLE) setState(MinerState.IDLE);
-            targetBlock = null;
-            nextTarget = null;
-            walker.releaseAllKeys();
-            releaseCreepForward();
-            diag.tick();
-            return;
-        }
-
         // Speed-first + anti-detection (see superminer-design-priority): in Sweep,
         // once ONLY scattered crumbs remain nearby (no viable dense cluster anywhere
         // in scan range), STOP entirely instead of grinding / spinning on the
@@ -520,8 +509,7 @@ public final class MinerStateMachine {
         // there is nothing worth mining. Short hysteresis avoids stopping on a
         // one-tick scan blip; resumes automatically when a real mass reappears
         // (regen) or the player repositions.
-        if (cfg.mineMode.get() == MineMode.Sweep && !(cfg.useArea.get() && cfg.layerMining.get())
-                && selector.sweepOnlyCrumbsLeft()) {
+        if (cfg.mineMode.get() == MineMode.Sweep && selector.sweepOnlyCrumbsLeft()) {
             if (++crumbStopTicks >= STRAGGLER_ABANDON_TICKS) {
                 if (state != MinerState.IDLE) setState(MinerState.IDLE);
                 targetBlock = null;
@@ -869,13 +857,22 @@ public final class MinerStateMachine {
             // Endpoint pitch clamp follows the target's needed pitch when it
             // legitimately exceeds max-pitch (own-column straight-down digs,
             // which the reachability filter exempts) so the crosshair can land.
+            // Symmetrically upward, for the ceiling targets the same filter exempts
+            // via CeilingReachPolicy — without the mirror the endpoint would be
+            // clamped straight back to min-pitch and the head would never reach them.
+            boolean haveTarget = d.targetId() != SweepAimController.NO_TARGET;
             float clampMax = maxP;
-            if (d.targetId() != SweepAimController.NO_TARGET && d.pitch() > clampMax) {
+            if (haveTarget && d.pitch() > clampMax) {
                 clampMax = Math.min(90f, d.pitch());
             }
+            float clampMin = minP;
+            if (haveTarget && d.pitch() < clampMin) {
+                clampMin = Math.max(-90f, d.pitch());
+            }
             head.clampMaxPitch = clampMax;
+            head.clampMinPitch = clampMin;
             head.rotTargetYaw = d.yaw();
-            head.rotTargetPitch = MathHelper.clamp(d.pitch(), minP, clampMax);
+            head.rotTargetPitch = MathHelper.clamp(d.pitch(), clampMin, clampMax);
 
             // Block->block switch: schedule a fresh MightyMiner-style eased
             // transition to the new block (timed ease + scattered aim point +
@@ -1160,6 +1157,13 @@ public final class MinerStateMachine {
                             aim.yaw(), aim.pitch()) > SWEEP_ENDPOINT_REACHED_DEG) {
                 aim = null;
             }
+            // ...and let go of a pass that is paying nothing WHERE THE CROSSHAIR ACTUALLY
+            // IS. The harvest test above counts CANDIDATES along the corridor, and
+            // protected mass was never a candidate — so a corridor made of WorldGuard rim
+            // scores identically to one made of air, and the glide across it is held to
+            // the endpoint. That is the second half of the 14-tick `wl` runs; the veto
+            // exemption below is the first. See DeadAimPolicy.
+            if (aim != null && deadAim.dead()) aim = null;
         }
         // Fresh endpoint pick. Selection depends on how much mass is in reach:
         //  • Dense face (>= LOCAL_MASS_MIN candidates): sweep a PASS across the
@@ -1190,7 +1194,12 @@ public final class MinerStateMachine {
             // on offer here and the only thing a second refusal buys is another second of
             // standing still. Take the cheap pass; the fuse re-arms as soon as the body
             // has gone somewhere. See TurnVetoFuse.
-            float worthFloor = (sweepReaimNearest || turnFuse.vetoSuspended()) ? 0f
+            // A dead aim is exempt for the same reason again, one layer in: the floor
+            // prices this turn against what the head would do instead, and what it would
+            // do instead is go on resting on mass that cannot break. Measured 2026-08-04
+            // in runs of 9 and 14 ticks, in the windows that scored 8.0 and 4.0 BPS
+            // against a 20.0 ceiling. See DeadAimPolicy.
+            float worthFloor = (sweepReaimNearest || turnFuse.vetoSuspended() || deadAim.dead()) ? 0f
                 : TurnWorthPolicy.floor(SweepPassPolicy.MIN_TURN_VALUE,
                                         TurnWorthPolicy.JITTER, passRandom.nextDouble());
             // Whether the dense branch had a pool and still came back with nothing —
@@ -1303,10 +1312,12 @@ public final class MinerStateMachine {
 
         float minP = cfg.minPitch.get().floatValue();
         float maxP = cfg.maxPitch.get().floatValue();
-        // Follow a steep own-column pitch when the target legitimately needs it.
+        // Follow a steep own-column pitch when the target legitimately needs it, and a
+        // steep ceiling pitch the same way — see CeilingReachPolicy.
         head.clampMaxPitch = aim.pitch() > maxP ? Math.min(90f, aim.pitch()) : maxP;
+        head.clampMinPitch = aim.pitch() < minP ? Math.max(-90f, aim.pitch()) : minP;
         head.rotTargetYaw = aim.yaw();
-        head.rotTargetPitch = MathHelper.clamp(aim.pitch(), minP, head.clampMaxPitch);
+        head.rotTargetPitch = MathHelper.clamp(aim.pitch(), head.clampMinPitch, head.clampMaxPitch);
         // Speed for this pass, fixed when the endpoint is chosen and held for the
         // whole glide (so the head never changes pace mid-turn). A normal pass runs
         // at sweep-speed — that is what keeps the crosshair crossing ~one block per
@@ -1489,11 +1500,62 @@ public final class MinerStateMachine {
         // band. Each of those was a released key on a live face.
         BlockPos cross = scanner.getCrosshairBlock();
         boolean releaseForWhitelist = cross != null && !scanner.wantedAt(cross);
+        // ...and the same question the SELECTORS ask about a below-feet block, asked
+        // where the block actually breaks. The key is held continuously and vanilla
+        // breaks whatever the crosshair crosses, so a pass between two perfectly legal
+        // endpoints takes the ground out from under the player in passing — with the
+        // depth cap engaged on every tick of the window. That is half of `depth 10/5
+        // c100%`; see StepDownPolicy for the other half.
+        boolean releaseForFloor = !releaseForWhitelist && floorRefuses(cross);
+        // ...and the block a committed carve is sparing, asked where the block actually
+        // breaks. The selectors never aim at it, which is exactly why this is needed: the
+        // key is held continuously, so a pass crossing it breaks it with no decision behind
+        // the break. See BreakBlocker.STEP.
+        boolean releaseForStep = !releaseForWhitelist && !releaseForFloor && stepRefuses(cross);
+        // Feed the aim economy its missing premise. These three — outside the wanted set,
+        // a floor block the brakes refuse, no block under the crosshair at all — are the
+        // states in which holding this aim breaks nothing NOW and nothing LATER, so the
+        // turn away from it is free. breakPaused and the attack latch are deliberately not
+        // here: those are timing, they clear themselves in a tick or two, and turning the
+        // head does not help them. See DeadAimPolicy.
+        deadAim.tick(releaseForWhitelist || releaseForFloor || releaseForStep || cross == null);
         if (mc.options != null) {
             mc.options.attackKey.setPressed(
-                !breakPaused && !releaseForWhitelist && !breaker.attackLatched);
+                !breakPaused && !releaseForWhitelist && !releaseForFloor && !releaseForStep
+                    && !breaker.attackLatched);
         }
-        recordBreakGate(breakPaused, releaseForWhitelist);
+        recordBreakGate(breakPaused, releaseForWhitelist, releaseForFloor, releaseForStep);
+    }
+
+    /**
+     * Whether the vertical brakes refuse the block the crosshair is resting on.
+     *
+     * <p>Deliberately {@link FloorScopePolicy} and not a rule of its own: the candidate
+     * set, the break gate and the body must refuse the same blocks, or the miner simply
+     * does through one what it was forbidden through another. That is exactly how the
+     * depth cap came to read {@code c100%} while the player sank a layer a second.
+     */
+    private boolean floorRefuses(BlockPos cross) {
+        if (cross == null || mc.player == null) return false;
+        BlockPos feet = mc.player.getBlockPos();
+        if (cross.getY() >= feet.getY()) return false;      // not the floor at all
+        return !FloorScopePolicy.mineable(
+            descent.floorAllowed(selector.findWalkTarget()),
+            cross.getX() == feet.getX() && cross.getZ() == feet.getZ(),
+            feet.getY() - cross.getY());
+    }
+
+    /**
+     * Whether the crosshair is resting on the step a committed ascent carve is sparing.
+     *
+     * <p>Deliberately asked of {@code AscentGovernor} and not re-derived here: the candidate
+     * set, the break gate and the body must refuse the same block, or the miner simply does
+     * through one what it was forbidden through another.
+     */
+    private boolean stepRefuses(BlockPos cross) {
+        if (cross == null) return false;
+        AscentGovernor.Carve carve = ascent.carve();
+        return carve != null && cross.equals(carve.step());
     }
 
     /**
@@ -1547,16 +1609,19 @@ public final class MinerStateMachine {
     /**
      * Census one sweep tick against every gate that can stop break progress.
      *
-     * <p>The three key-up terms are passed in because only the caller knows them;
-     * the vanilla terms are probed here. All of it is read straight off the client
+     * <p>The key-up terms are passed in because only the caller knows them; the
+     * vanilla terms are probed here. All of it is read straight off the client
      * — no inference — so the diagnostics line names the actual gate rather than
      * the most recently suspected one. See {@link BreakGatePolicy}.
      */
-    private void recordBreakGate(boolean breakPaused, boolean releaseForWhitelist) {
+    private void recordBreakGate(boolean breakPaused, boolean releaseForWhitelist,
+                                 boolean releaseForFloor, boolean releaseForStep) {
         if (mc.player == null) return;
         BreakBlocker blocker = BreakGatePolicy.classify(
             breakPaused,
             releaseForWhitelist,
+            releaseForFloor,
+            releaseForStep,
             breaker.attackLatched,
             mc.mouse != null && mc.mouse.isCursorLocked(),
             mc.player.isUsingItem(),
@@ -1653,10 +1718,19 @@ public final class MinerStateMachine {
      */
     private void tickCreepIntoWall(boolean breakPaused) {
         if (mc.options == null) return;
-        boolean creep = cfg.creepIntoWall.get()
+        boolean wall = cfg.creepIntoWall.get()
             && !breakPaused
             && !cfg.pauseMiningWhileMoving.get()
             && wallInFront();
+        // ...and the BACKSTOP for a drop the miner did not dig itself. wallInFront only asks
+        // whether there is mass ahead; it never looked at what is under the cell the body is
+        // walking into, so the body stepped off one-block ledges a layer per advance with
+        // `c100% dw100%` in the same diag window. The pace itself now lives on the floor
+        // (StepDownPolicy#mayMineFooting) precisely so this rarely fires: holding the body
+        // paces the descent perfectly and costs a third of the throughput doing it, because
+        // the creep is what keeps a face feeding the sweep. `ledge` counts what got through.
+        boolean creep = wall && StepDownPolicy.mayAdvance(groundAhead(), descent.dwelling());
+        if (wall && !creep && cfg.diagnostics.get()) diag.ledgeHolds++;
         mc.options.forwardKey.setPressed(creep);
         // Own the strafe/back keys too. tickDigDownStance is the only other MINING path
         // that presses them and it returns without clearing them, so on the tick the sweep
@@ -1793,13 +1867,18 @@ public final class MinerStateMachine {
     }
 
     /**
-     * True when a solid, wanted (in {@link #blocksToMineSet}) block sits directly
-     * ahead of the body within ~1.3 blocks at feet or eye height — i.e. we are
-     * pressed against a wall face to eat into, as opposed to facing open air or
-     * aiming down at the floor. Probing the mine set (not raw collision) ties the
-     * creep to blocks we actually intend to break: on a dig-down the blocks ahead
-     * at body height are air, so this returns false and the creep never trundles
-     * around the pit rim.
+     * True when a solid, wanted (in {@link #blocksToMineSet}) block sits ahead of the
+     * body inside the worked band — i.e. we are facing a face to close on and eat
+     * into, as opposed to facing open air or aiming down at the floor. Probing the
+     * mine set (not raw collision) ties the creep to blocks we actually intend to
+     * break: on a dig-down the blocks ahead are air, so this returns false and the
+     * creep never trundles around the pit rim (and the dig-down stance returns before
+     * the creep is reached at all).
+     *
+     * <p>The band is {@link CreepProbePolicy}'s, not the body's own 1x2 slot. Probing
+     * only the feet and eye cells is what produced {@code fwd 0%} for a whole session
+     * once the body slot had been cleared and the remaining mass sat at {@code feet+2}
+     * and above — see that class for the full reading of it.
      */
     private boolean wallInFront() {
         if (mc.player == null || scanner.blockSet.isEmpty()) return false;
@@ -1823,6 +1902,17 @@ public final class MinerStateMachine {
             BlockPos feetCell = BlockPos.ofFloored(ax, feetY, az);
             BlockPos eyeCell = BlockPos.ofFloored(ax, eyeY, az);
             if (scanner.blockSet.contains(feetCell) || scanner.blockSet.contains(eyeCell)) return true;
+            // ...and the rest of the worked band above them. Nothing collides with a
+            // ceiling, so this half of the probe carries its own stop condition: it goes
+            // quiet once the body is under the mass, or the creep would walk straight out
+            // from under the shelf it is mining. See CreepProbePolicy.
+            for (int dy = CreepProbePolicy.OVERHEAD_MIN; dy <= CreepProbePolicy.PROBE_ABOVE; dy++) {
+                if (!CreepProbePolicy.counts(dy, d)) continue;
+                if (scanner.blockSet.contains(
+                        new BlockPos(feetCell.getX(), feetCell.getY() + dy, feetCell.getZ()))) {
+                    return true;
+                }
+            }
             // Stop at the first cell the body cannot pass and we will never break.
             // The probe reads the mine set straight THROUGH solid matter, so without
             // this a perfectly good block three cells away — behind a bedrock rim, an
@@ -1833,6 +1923,28 @@ public final class MinerStateMachine {
             if (blocksTheBody(feetCell) || blocksTheBody(eyeCell)) return false;
         }
         return false;
+    }
+
+    /**
+     * Whether the cell the creep is about to walk into has solid footing under it.
+     *
+     * <p>Two conditions, and the second one is what keeps this from costing throughput.
+     * The cell has to be one the body can actually ENTER — if solid mass is standing in
+     * it, the body is not going anywhere and the creep is doing its real job, pressing
+     * into the face, so there is no step down to refuse and this answers yes. Only when
+     * the way is open does the floor under it matter.
+     *
+     * <p>Probed along the live yaw, exactly like {@link #wallInFront()} — the creep pushes
+     * the body along the live head, so that is the cell it is walking into.
+     */
+    private boolean groundAhead() {
+        if (mc.player == null || mc.world == null) return true;
+        double yawRad = Math.toRadians(mc.player.getYaw());
+        double ax = mc.player.getX() - Math.sin(yawRad) * StepDownPolicy.PROBE_AHEAD;
+        double az = mc.player.getZ() + Math.cos(yawRad) * StepDownPolicy.PROBE_AHEAD;
+        BlockPos cell = BlockPos.ofFloored(ax, mc.player.getY(), az);
+        if (blocksTheBody(cell)) return true;               // not going in there anyway
+        return blocksTheBody(cell.down());
     }
 
     /** A cell that stops the body and is not in the mine set — i.e. one leaning on
@@ -1947,12 +2059,11 @@ public final class MinerStateMachine {
             // Throughput gate: a stand spot more than one block above the feet is
             // a climb this walker cannot make (its only climbing move is a single
             // forward+jump step), so approaching it can only end in the obstacle
-            // branch. Under layer mining that is the whole failure: blocksToMine is
-            // clamped to the current layer, so when the layer sits above the feet
-            // there is no other mass to fall back to and the miner fixates on the
-            // unclimbable one at 0 BPS. Drop the cluster instead — giveUpWalk mines
-            // whatever is workable here, and layer progression then advances rather
-            // than trying to scale the layer above. See ClimbPolicy.
+            // branch. With the scan band clamped around the feet there may be no
+            // other mass to fall back to either, and the miner then fixates on the
+            // unclimbable cluster at 0 BPS. Drop it instead — giveUpWalk mines
+            // whatever is workable here, and the descent carries on rather than
+            // trying to scale the mass above. See ClimbPolicy.
             if (!ClimbPolicy.chaseWorthwhile(mc.player.getBlockPos().getY(), standSpot.getY())) {
                 diag.walkBranch(WalkBranch.GIVE_UP);
                 giveUpWalk(walkTarget);

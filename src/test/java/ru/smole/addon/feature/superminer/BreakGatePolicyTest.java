@@ -19,8 +19,37 @@ class BreakGatePolicyTest {
     private static BreakBlocker classify(boolean paused, boolean whitelist, boolean latched,
                                          boolean cursorLocked, boolean usingItem,
                                          boolean piercing, boolean blockTarget) {
-        return BreakGatePolicy.classify(paused, whitelist, latched, cursorLocked,
+        return BreakGatePolicy.classify(paused, whitelist, false, false, latched, cursorLocked,
             usingItem, piercing, blockTarget);
+    }
+
+    /** As above, with the floor release — the gate that keeps a braked descent braked. */
+    private static BreakBlocker classifyFloor(boolean paused, boolean whitelist, boolean floor,
+                                              boolean latched) {
+        return BreakGatePolicy.classify(paused, whitelist, floor, false, latched, true, false, false, true);
+    }
+
+    @Test
+    @DisplayName("a floor block the brakes refuse releases the key")
+    void refusedFloorBlockReportsFloor() {
+        // The crosshair rests on a block the selectors already refused — in the reported
+        // case the one under the player's own feet, crossed in passing by a sweep whose
+        // endpoints were both legal. The key is held CONTINUOUSLY and vanilla breaks
+        // whatever is under it, so without this the depth cap could be fully engaged
+        // (`c100%`) while the sweep dug the player down anyway.
+        assertEquals(BreakBlocker.FLOOR, classifyFloor(false, false, true, false));
+    }
+
+    @Test
+    @DisplayName("the floor release ranks with our other key-up reasons")
+    void floorReleaseRanksAmongOwnReleases() {
+        // Press-site order: !paused && !whitelist && !floor && !latched. Whitelist is
+        // tested first because an un-whitelisted block is refused whatever its height,
+        // and the latch after because a released key makes the latch moot.
+        assertEquals(BreakBlocker.PAUSED, classifyFloor(true, true, true, true));
+        assertEquals(BreakBlocker.WHITELIST, classifyFloor(false, true, true, true));
+        assertEquals(BreakBlocker.FLOOR, classifyFloor(false, false, true, true));
+        assertEquals(BreakBlocker.LATCH, classifyFloor(false, false, false, true));
     }
 
     private static BreakBlocker healthy() {
@@ -217,5 +246,33 @@ class BreakGatePolicyTest {
         Map<String, Integer> types = new LinkedHashMap<>();
         types.put("bare_id", 1);
         assertEquals(" {bare_id 1}", BreakGatePolicy.typeTally(types));
+    }
+
+    // --- STEP: the block a committed ascent carve is sparing ---
+
+    @Test
+    void the_step_a_carve_is_sparing_names_its_own_gate() {
+        // The climb needs the block in front of the feet to survive, and the attack key is
+        // held continuously — so a pass crossing it would break it without any decision
+        // having been made. Same shape as the FLOOR release, same reason.
+        assertEquals(BreakBlocker.STEP,
+            BreakGatePolicy.classify(false, false, false, true, false, true, false, false, true));
+    }
+
+    @Test
+    void a_whitelist_or_floor_refusal_still_outranks_the_step() {
+        // Ordering is press-site order, and the step release is evaluated last of our three.
+        assertEquals(BreakBlocker.WHITELIST,
+            BreakGatePolicy.classify(false, true, false, true, false, true, false, false, true));
+        assertEquals(BreakBlocker.FLOOR,
+            BreakGatePolicy.classify(false, false, true, true, false, true, false, false, true));
+    }
+
+    @Test
+    void the_step_release_outranks_every_vanilla_refusal() {
+        // With our key up, vanilla's terms are moot; reporting one would point the next
+        // investigation at the wrong layer.
+        assertEquals(BreakBlocker.STEP,
+            BreakGatePolicy.classify(false, false, false, true, true, false, true, true, false));
     }
 }
