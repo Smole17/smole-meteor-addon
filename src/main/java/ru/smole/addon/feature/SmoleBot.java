@@ -156,7 +156,7 @@ public class SmoleBot extends Module {
         //   - every disconnect (/disconnect, a kick, a timeout) tears the bot down —
         //     gateway stopped, timers shut down, rest nulled — exactly when it is needed;
         //   - /reconnect cannot work, because CommandExecutor.reconnect() disconnects and
-        //     hands the reconnect to scheduleReconnect(), which schedules it on `timers`
+        //     hands the reconnect to scheduleConnect(), which schedules it on `timers`
         //     three seconds out, and timers.shutdownNow() cancels it two ticks later;
         //   - enabling the module from the title screen does nothing, because toggle()
         //     skips onActivate();
@@ -583,7 +583,7 @@ public class SmoleBot extends Module {
         }
 
         @Override
-        public void scheduleReconnect(ServerInfo server) {
+        public void scheduleConnect(ServerInfo server) {
             ScheduledExecutorService scheduler = timers;
             if (scheduler == null || server == null) return;
             try {

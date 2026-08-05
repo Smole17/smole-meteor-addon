@@ -12,6 +12,7 @@ import ru.smole.addon.feature.SuperMiner;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 
 /**
  * The only class in this package that knows Minecraft exists.
@@ -57,7 +58,7 @@ public final class CommandExecutor {
         /** The server we were last connected to, remembered across a disconnect. */
         ServerInfo lastServer();
         /** Connect to this server shortly, off the current tick. */
-        void scheduleReconnect(ServerInfo server);
+        void scheduleConnect(ServerInfo server);
     }
 
     private static final int MIN_PAUSE_MINUTES = 1;
@@ -80,6 +81,7 @@ public final class CommandExecutor {
                 case CommandCatalog.SAY -> say(cmd.option("text", ""));
                 case CommandCatalog.DISCONNECT -> disconnect(cmd.option("reason", ""));
                 case CommandCatalog.RECONNECT -> reconnect();
+                case CommandCatalog.CONNECT -> connect(cmd.option("address", ""));
                 case CommandCatalog.SHOT -> shot(cmd.optionBool("inventory", false));
                 case CommandCatalog.MODULES -> modules(cmd.option("filter", ""));
                 case CommandCatalog.TOGGLE -> toggle(cmd.option("module", ""));
@@ -172,8 +174,37 @@ public final class CommandExecutor {
         }
         // Not inline: connecting in the same tick as the disconnect races the client's
         // own teardown. The host waits a moment and hops back to the client thread.
-        host.scheduleReconnect(target);
+        host.scheduleConnect(target);
         return CommandReply.text("Reconnecting to " + target.address + "…");
+    }
+
+    private CommandReply connect(String address) {
+        String wanted = address == null ? "" : address.trim();
+        if (wanted.isEmpty()) return CommandReply.text("Which server?");
+
+        Optional<ServerTarget> parsed = ServerTarget.parse(wanted);
+        if (parsed.isEmpty()) {
+            return CommandReply.text("\"" + wanted + "\" is not a server address.");
+        }
+
+        // The name field is the address because nothing displays it but the connect
+        // screen, where the address is the most useful thing to show.
+        String addr = parsed.get().address();
+        ServerInfo server = new ServerInfo(addr, addr, ServerInfo.ServerType.OTHER);
+
+        if (mc.getNetworkHandler() != null) {
+            mc.getNetworkHandler().getConnection().disconnect(Text.literal("Switching servers"));
+        }
+        // Not inline, for the same reason as reconnect(): connecting in the same tick as
+        // the disconnect races the client's own teardown. The host waits a moment and
+        // hops back to the client thread.
+        //
+        // `lastServer` is deliberately not written here. It is refreshed on tick from
+        // getCurrentServerEntry(), so it only ever holds a server we actually reached —
+        // which is what keeps /reconnect a way back to somewhere known-good after a
+        // mistyped address.
+        host.scheduleConnect(server);
+        return CommandReply.text("Connecting to " + addr + "…");
     }
 
     private CommandReply shot(boolean inventory) {
