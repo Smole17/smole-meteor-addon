@@ -5,9 +5,11 @@ import net.minecraft.component.DataComponentTypes;
 import net.minecraft.registry.Registries;
 import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.MathHelper;
 import net.minecraft.util.math.Vec3d;
 import ru.smole.addon.feature.superminer.*;
+import ru.smole.addon.pathfinder.ClimbProbe;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -275,6 +277,13 @@ public final class MinerStateMachine {
     /** "Pushing forward, going nowhere" — the wedge the two watchdogs above cannot
      *  see because it keeps breaking blocks. See BodyPinPolicy. */
     private final BodyPinPolicy bodyPin = new BodyPinPolicy(PIN_WINDOW_TICKS, PIN_PROGRESS_EPS_SQ);
+    /** The committed step-up arc. A hop is not a single-tick decision: ClimbPolicy.mountable
+     *  needs onGround, which is false from the very next tick, so something has to remember
+     *  the arc is in progress. Same class the walker uses, for the same reason. See HopArc. */
+    private final HopArc stepHop = new HopArc();
+    /** The step the arc was taken at; a different step is a different climb and its attempt
+     *  count does not carry over. */
+    private BlockPos stepHopStep = null;
     /** The block the body is pinned against, latched as the aim until it breaks.
      *  Outranks the sweep pass: it is the passage, and nothing else can be worth
      *  more than the one block standing between the body and the rest of the mine. */
@@ -418,6 +427,8 @@ public final class MinerStateMachine {
         turnFuse.clear();
         deadAim.clear();
         bodyPin.reset();
+        stepHop.reset();
+        stepHopStep = null;
         pinTargetId = Long.MIN_VALUE;
         pinTriedId = Long.MIN_VALUE;
         stallAnchor = null;
@@ -1730,6 +1741,82 @@ public final class MinerStateMachine {
     }
 
     /**
+     * Take the step the carve just finished cutting.
+     *
+     * <p>Nothing new is decided here. The carve does not authorise a jump — it changes the
+     * world until {@link ClimbPolicy#climbHop} says yes, asked through {@link ClimbProbe} with
+     * the same four inputs the walker's obstacle branch asks. This is a second CALLER of the
+     * climb model, not a second climb model, and that distinction is the whole reason the two
+     * removed ascent features are not being repeated.
+     *
+     * <p>The take-off is correct by construction: the creep has been pressing the body into
+     * the face, so the jump leaves the ground with real horizontal velocity. A jump taken from
+     * a standstill goes straight up and lands where it started, which is what
+     * {@code ClimbPolicy}'s javadoc warns about and what killed the layer ascent's hop.
+     *
+     * <p>Steering goes through {@link WalkSteerPolicy} rather than pressing plain W: the head
+     * is mining and can point up to 180 degrees away from the step, so a head-relative key
+     * would carry the body past the step instead of onto it.
+     *
+     * @return true when the arc owns this tick's movement keys
+     */
+    private boolean tickStepHop() {
+        if (mc.player == null || mc.world == null || mc.options == null) return false;
+        if (!cfg.allowJump.get()) return false;
+
+        AscentGovernor.Carve carve = ascent.carve();
+        if (carve == null || !carve.step().equals(stepHopStep)) {
+            // A different step is a different climb: nothing about the arcs spent on the
+            // previous one applies here.
+            stepHop.reset();
+            stepHopStep = carve == null ? null : carve.step();
+        }
+
+        BlockPos feet = mc.player.getBlockPos();
+        if (stepHop.advance(mc.player.isOnGround(), feet.getY()) == HopArc.Phase.FLYING) {
+            driveHopKeys(feet, stepHopStep);
+            return true;
+        }
+        if (carve == null || carve.remaining() > 0) return false;
+
+        ClimbProbe.Ahead ahead = ClimbProbe.probe(mc.world, feet, travelTo(feet, carve.step()));
+        if (!ClimbPolicy.climbHop(ahead.rise(), ahead.landingClear(), ahead.headroomClear(),
+                mc.player.isOnGround(), stepHop.attempts())) {
+            return false;
+        }
+        stepHop.takeOff(feet.getY());
+        diag.hopTaken();
+        driveHopKeys(feet, carve.step());
+        return true;
+    }
+
+    /** Hold the body along the step's bearing for the whole arc, jumping only from the
+     *  ground. Sneak is released: it scales the movement input by 0.3 in the AIR too, so a
+     *  sneaked hop has no carry. */
+    private void driveHopKeys(BlockPos feet, BlockPos step) {
+        if (step == null) return;
+        float bearing = WalkSteerPolicy.bearingOf(step.getX() - feet.getX(),
+            step.getZ() - feet.getZ());
+        WalkSteerPolicy.Steer s = WalkSteerPolicy.steer(
+            SweepAimController.wrapDegrees(bearing - mc.player.getYaw()));
+        mc.options.forwardKey.setPressed(s.forward());
+        mc.options.backKey.setPressed(s.back());
+        mc.options.leftKey.setPressed(s.strafe() < 0);
+        mc.options.rightKey.setPressed(s.strafe() > 0);
+        mc.options.sprintKey.setPressed(false);
+        mc.options.sneakKey.setPressed(false);
+        mc.options.jumpKey.setPressed(mc.player.isOnGround());
+    }
+
+    /** The horizontal direction from the feet to an adjacent cell. */
+    private static Direction travelTo(BlockPos feet, BlockPos step) {
+        int dx = step.getX() - feet.getX();
+        if (dx > 0) return Direction.EAST;
+        if (dx < 0) return Direction.WEST;
+        return step.getZ() - feet.getZ() > 0 ? Direction.SOUTH : Direction.NORTH;
+    }
+
+    /**
      * Hold forward into the wall while sweeping so the freshly mined face keeps
      * feeding blocks — the missing half of manual mining (hold LMB <em>and</em>
      * walk forward). Collision pins the body at the face; the instant the front
@@ -1743,6 +1830,10 @@ public final class MinerStateMachine {
      */
     private void tickCreepIntoWall(boolean breakPaused) {
         if (mc.options == null) return;
+        // The arc owns the movement keys while it is in flight. This suspends nothing: the
+        // creep runs LAST in the mining tick, so the head and the attack key are already
+        // driven by the time we get here.
+        if (tickStepHop()) return;
         boolean wall = cfg.creepIntoWall.get()
             && !breakPaused
             && !cfg.pauseMiningWhileMoving.get()
@@ -1771,10 +1862,16 @@ public final class MinerStateMachine {
             mc.options.sprintKey.setPressed(false);
             if (cfg.diagnostics.get()) diag.fwdTicks++;
         }
-        // ...and watch whether the push is achieving anything. Deliberately the last
-        // thing the mining tick does: the keys for this tick are already set, so a
-        // pin that resolves to the walk-away can re-drive them without being undone.
-        if (mc.player != null && bodyPin.advance(creep, mc.player.getX(), mc.player.getZ())) {
+        // ...and watch whether the push is achieving anything — unless a carve is committed,
+        // in which case the body is pressed into a block that is deliberately NOT being
+        // broken, so the pin fires by construction and would latch the very step the climb
+        // needs. Safe to suspend only because the carve carries its own deadline
+        // (AscentGovernor.CARVE_COMMIT_TICKS), after which the pin resumes with nothing
+        // changed.
+        if (ascent.ascendNow()) {
+            bodyPin.reset();
+        } else if (mc.player != null
+                && bodyPin.advance(creep, mc.player.getX(), mc.player.getZ())) {
             onBodyPinned();
         }
     }
