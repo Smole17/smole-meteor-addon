@@ -80,7 +80,9 @@ public final class MinerDiagnostics {
      *  layer-dwell-ticks is the knob for it. See StepDownPolicy. */
     public int ledgeHolds = 0;
     /**
-     * The step-ascent readout, written once a tick by {@code AscentGovernor}.
+     * The step-ascent readout. {@code ascState} itself is written once a tick by
+     * {@code AscentGovernor}; see {@link #ascClimbs} for why one of the two counters below
+     * it is not.
      *
      * <p>{@code ascState} is the important half and the counters are the confirmation.
      * A gate chain that goes quiet is only diagnosable if every rejection past the trigger
@@ -98,9 +100,13 @@ public final class MinerDiagnostics {
      * See {@code AscentGovernor#word} for the source of truth.
      */
     public String ascState = "off";
-    /** Layers actually gained this window — feet Y above the step it took off from. */
+    /** Layers actually gained this window — feet Y above the step it took off from.
+     *  Written by {@code MinerStateMachine#tickStepHop}, on the tick its {@code HopArc}
+     *  reports {@code Phase.LANDED} — deliberately NOT by {@code AscentGovernor}, whose own
+     *  carve has already gone null by then (see {@code AscentGovernor#tick}'s javadoc): the
+     *  arc is the one thing that still has the take-off floor once the carve is gone. */
     public int ascClimbs = 0;
-    /** Carves abandoned on the deadline this window. */
+    /** Carves abandoned on the deadline this window. Written by {@code AscentGovernor}. */
     public int ascAbandons = 0;
     /** Per-tick head-motion profile: ticks the head barely moved / cruised / snapped.
      *  {@code head N deg/s} is a MEAN, and a mean cannot tell a steady glide from a

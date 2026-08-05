@@ -567,6 +567,13 @@ public final class MinerStateMachine {
                 if (sweep != null) sweep.reset();
                 if (head.miningRot != null) head.miningRot.clear();
                 targetBlock = null;
+                // A frozen arc must not resume in whatever state comes next: tickStepHop is
+                // only reached from MINING, so leaving it mid-flight would otherwise stop
+                // advancing the arc and pick it back up — forward and jump toward a step the
+                // body may have long since walked away from — on the next MINING entry.
+                // cancel(), not reset(): the attempt count is keyed to the destination and
+                // must outlive one interrupted arc, per HopArc.cancel's own contract.
+                stepHop.cancel();
             }
             case WALKING, RETURNING -> {
                 if (path.pathExecutor != null) {
@@ -1758,26 +1765,48 @@ public final class MinerStateMachine {
      * is mining and can point up to 180 degrees away from the step, so a head-relative key
      * would carry the body past the step instead of onto it.
      *
+     * <p>The arc is advanced BEFORE the carve is re-read, and that order is load-bearing.
+     * {@link AscentGovernor} drops the carve the instant the feet's Y changes — the layer
+     * dwell restarts on any change of feet Y, including the one the hop itself causes, and
+     * {@code LayerDwellPolicy}'s unconditional gap ({@code BURST_GAP_TICKS}, 12) happens to
+     * equal {@link ClimbPolicy#HOP_TICKS}, so {@code ascent.carve()} reads null for
+     * essentially the whole flight, not just the tick it lands. Reading the carve first would
+     * discard {@link #stepHop}'s bookkeeping — its ticks remaining, its attempt count — one
+     * tick after take-off on almost every real hop, which is exactly the "starts jumping and
+     * hangs" failure this whole model exists to prevent. Asking the arc first means a flight
+     * already in progress is never re-decided by a carve that vanished for a reason that has
+     * nothing to do with whether the jump is still good. {@link Walker#moveToward} is the
+     * sibling this mirrors and it asks the same way, for the same reason.
+     *
      * @return true when the arc owns this tick's movement keys
      */
     private boolean tickStepHop() {
         if (mc.player == null || mc.world == null || mc.options == null) return false;
         if (!cfg.allowJump.get()) return false;
 
-        AscentGovernor.Carve carve = ascent.carve();
-        if (carve == null || !carve.step().equals(stepHopStep)) {
-            // A different step is a different climb: nothing about the arcs spent on the
-            // previous one applies here.
-            stepHop.reset();
-            stepHopStep = carve == null ? null : carve.step();
-        }
-
         BlockPos feet = mc.player.getBlockPos();
-        if (stepHop.advance(mc.player.isOnGround(), feet.getY()) == HopArc.Phase.FLYING) {
+
+        HopArc.Phase phase = stepHop.advance(mc.player.isOnGround(), feet.getY());
+        if (phase == HopArc.Phase.FLYING) {
             driveHopKeys(feet, stepHopStep);
             return true;
         }
-        if (carve == null || carve.remaining() > 0) return false;
+        // The one place that still has the take-off floor once the carve is gone — see
+        // AscentGovernor's own javadoc for why counting this there went dead.
+        if (phase == HopArc.Phase.LANDED) diag.ascClimbs++;
+
+        AscentGovernor.Carve carve = ascent.carve();
+        if (carve == null) return false;
+        if (!carve.step().equals(stepHopStep)) {
+            // A different step is a different climb: nothing about the arcs spent at the
+            // previous one applies here. Deliberately NOT reset when carve merely reads null
+            // (see the javadoc above) — a written-off attempt count must survive the governor
+            // re-committing to the SAME column after dropping it mid-flight, or
+            // MAX_HOP_ATTEMPTS bounds nothing.
+            stepHop.reset();
+            stepHopStep = carve.step();
+        }
+        if (carve.remaining() > 0) return false;
 
         ClimbProbe.Ahead ahead = ClimbProbe.probe(mc.world, feet, travelTo(feet, carve.step()));
         if (!ClimbPolicy.climbHop(ahead.rise(), ahead.landingClear(), ahead.headroomClear(),

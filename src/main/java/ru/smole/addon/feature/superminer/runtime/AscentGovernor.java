@@ -6,7 +6,6 @@ import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.Vec3d;
 import ru.smole.addon.feature.superminer.AscentStepPolicy;
 import ru.smole.addon.feature.superminer.BlockEval;
-import ru.smole.addon.feature.superminer.ClimbPolicy;
 import ru.smole.addon.pathfinder.MovementHelper;
 
 import java.util.function.BooleanSupplier;
@@ -144,38 +143,34 @@ public final class AscentGovernor {
         reset();
     }
 
-    /** Age the commitment and the cooldown, notice a completed climb, and prime the
-     *  decision. Must run before any decision reads them, next to
-     *  {@link DescentGovernor#tick()}. */
+    /** Age the commitment and the cooldown, and prime the decision. Must run before any
+     *  decision reads them, next to {@link DescentGovernor#tick()}. */
     public void tick() {
         carveValid = lowerReachableValid = false;
         if (cooldownTicks > 0) cooldownTicks--;
 
-        // A climb is finished once the feet have SETTLED on the new layer, not the moment
-        // they first rise above it: a vanilla jump raises getBlockPos().getY() for several
-        // ticks of the arc, including a jump that bounces off the un-carved face and lands
-        // back where it started, so mid-air feet Y alone cannot tell a gained layer from a
-        // failed hop. isOnGround is load-bearing for exactly that reason. hopLanded is
-        // borrowed from ClimbPolicy — the same test HopArc uses to notice a landed hop —
-        // rather than re-derived, so "gained a layer" means the same thing everywhere it
-        // is asked.
-        if (step != null && mc.player != null && mc.player.isOnGround()
-                && ClimbPolicy.hopLanded(step.getY(), mc.player.getBlockPos().getY())) {
-            diag.ascClimbs++;
-            clearCarve();
-        } else if (commitTicks > 0 && --commitTicks == 0) {
+        // A completed climb used to be diagnosed right here, on the tick the feet settled
+        // onto the new layer — it never actually fired. compute()'s own dwell veto (reached
+        // through carve() below) clears `step` from the very first tick the feet's Y changes
+        // AT ALL, because LayerDwellPolicy restarts the layer clock on any change of feet Y
+        // and its unconditional BURST_GAP_TICKS gap (12) happens to equal
+        // ClimbPolicy.HOP_TICKS (12) — so the carve is gone for essentially the whole flight,
+        // not just the landing tick. stillAhead's Y-equality check (below, in compute()) is a
+        // second, independent route to the same place: a jump's floored feet Y crosses the
+        // layer boundary on the way UP as well as on the way down, well before touchdown. By
+        // the time isOnGround() is true again, `step` had already been null for most of the
+        // arc. The one place that still has the take-off floor once the carve is gone is the
+        // arc itself; the completed-climb count now lives in
+        // {@code MinerStateMachine#tickStepHop}, the tick HopArc reports Phase.LANDED.
+        if (commitTicks > 0 && --commitTicks == 0) {
             abandon();
         }
 
-        // Prime the memo once per tick, AFTER the ageing above (not before it): compute()'s
-        // held-column branch treats a step whose Y no longer matches the feet as stale and
-        // drops it, which is exactly what a just-landed climb looks like from here too — if
-        // this ran before the completed-climb check above, it would clear `step` first and
-        // the check above would find nothing to report, silently eating every climb. Priming
-        // here (rather than leaving the decision lazy) is what makes AscentGovernor a
-        // decision-maker with a stable per-tick answer instead of a lazy oracle whose state
-        // word depends on whether a consumer happened to ask — see MinerDiagnostics#ascState
-        // for why an unchanging word across windows is exactly the failure mode this guards.
+        // Prime the memo once per tick (rather than leaving the decision lazy) so the `asc`
+        // token reads a stable word regardless of which consumer — the aim chain, the break
+        // gate, the creep — happens to ask first this tick. See MinerDiagnostics#ascState for
+        // why an unchanging word ACROSS WINDOWS is the failure mode that matters, and note
+        // this is the opposite concern: a word that is internally consistent WITHIN one tick.
         carve();
     }
 
