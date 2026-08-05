@@ -360,6 +360,13 @@ public class SuperMiner extends Module {
         // against minutes-old state. A staff member can also rotate you while you
         // have a menu open, which is exactly when it must still be watching.
         long failsafeNow = nowMs();
+        // Sampled BEFORE failsafeLayer.tick() below, which can itself commit and set
+        // resumeAtMs: read after that call, holdsControl would read true for even the
+        // very first trip of an episode. Read here it means "was there already an open
+        // episode walking into this tick", which is what tells a repeat commit under a
+        // sustained trigger (a player standing nearby) from the trip that opens a fresh
+        // one — see FailsafeCommandRunner's class doc.
+        boolean failsafeHeldControlBeforeTick = failsafeLayer != null && failsafeLayer.holdsControl(failsafeNow);
         FailsafeType tripped = failsafeLayer == null ? null
             : failsafeLayer.tick(failsafeConfig(), failsafeNow);
         diag.failsafeToken = failsafeLayer == null ? "off" : failsafeLayer.diagToken(failsafeNow);
@@ -382,7 +389,8 @@ public class SuperMiner extends Module {
             notifications.failsafeTripped(tripped, failsafeLayer.effectiveReaction(), disabling, failsafeNow);
             // After the alert, never before: the alert is what reaches the operator, and
             // a command list must not delay it.
-            failsafeCommandRunner.onCommit(failsafeLayer.effectiveReaction(), failsafeNow);
+            failsafeCommandRunner.onCommit(failsafeLayer.effectiveReaction(), failsafeNow,
+                failsafeHeldControlBeforeTick);
         }
         // Ahead of the holdsControl gate below, which returns during a Pause and would
         // leave the list frozen mid-way. Nothing mines while it drains, whatever the
@@ -528,9 +536,15 @@ public class SuperMiner extends Module {
         selector.startTick();
         diag.startTick();
         descent.tick();
-        ascent.tick();
 
         scanner.tickScan();
+
+        // After the scan, not before it. tick() primes the carve (it calls carve() itself so
+        // every consumer on the tick reads one stable word), and the carve classifies its
+        // cells against the scan set — so priming ahead of tickScan decided this tick's
+        // commitment from the PREVIOUS tick's set. Nothing between the two reads the ascent,
+        // so the move costs nothing.
+        ascent.tick();
 
         exclusions.tick();
 

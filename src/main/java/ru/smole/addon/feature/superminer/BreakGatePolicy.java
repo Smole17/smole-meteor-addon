@@ -9,10 +9,11 @@ import java.util.Map;
  * Why a sweeping head is breaking nothing.
  *
  * <p>"Sweep stops holding LMB and just glides over the face" is the single most
- * reported SuperMiner failure, and it has <em>seven</em> distinct causes that are
- * indistinguishable to an observer — three of them ours, four of them vanilla's.
- * Fixing one on a hunch and shipping it has already cost a session, so this
- * classifier names the gate instead, and the diagnostics line counts it.
+ * reported SuperMiner failure, and it has <em>nine</em> distinct causes that are
+ * indistinguishable to an observer — four of them ours (the key-up reasons below),
+ * five of them vanilla's. Fixing one on a hunch and shipping it has already cost a
+ * session, so this classifier names the gate instead, and the diagnostics line
+ * counts it.
  *
  * <p>The vanilla half is read out of 1.21.11 {@code MinecraftClient} bytecode,
  * not guessed:
@@ -46,7 +47,7 @@ public final class BreakGatePolicy {
      * Names the first gate that stops break progress this tick, or
      * {@link BreakBlocker#NONE}.
      *
-     * <p>Our own three key-up reasons are tested first on purpose: with the attack
+     * <p>Our own four key-up reasons are tested first on purpose: with the attack
      * key released, every vanilla term below is moot, so reporting one of those
      * would point the next investigation at the wrong layer.
      *

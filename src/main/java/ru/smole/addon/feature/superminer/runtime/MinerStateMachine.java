@@ -1602,9 +1602,23 @@ public final class MinerStateMachine {
      * <p>Deliberately asked of {@code AscentGovernor} and not re-derived here: the candidate
      * set, the break gate and the body must refuse the same block, or the miner simply does
      * through one what it was forbidden through another.
+     *
+     * <p><b>The in-flight arc protects the step too, and it has to.</b> A committed carve is
+     * not the protection's whole window — it is barely a quarter of it. The governor's own
+     * dwell veto clears the carve on the FIRST tick the hop's floored feet Y changes, which
+     * on a 12-tick arc is about tick 3 ({@code LayerDwellPolicy#track} restarts the layer
+     * clock on any change of feet Y, and its {@code BURST_GAP_TICKS} of 12 happens to equal
+     * {@link ClimbPolicy#HOP_TICKS}). For the remaining nine ticks the body is airborne over
+     * its own take-off column and nothing else in the gate names the step —
+     * {@link #floorRefuses} resolves {@code FloorScopePolicy.mineable} to <em>true</em> there,
+     * so it does not refuse either — while the attack key is still held and the sweep is still
+     * flying the head. One graze takes the step out from under the landing and the body drops
+     * back exactly where it started. So the arc carries the protection for the rest of the
+     * flight; both fields below already hold exactly the right values for exactly that window.
      */
     private boolean stepRefuses(BlockPos cross) {
         if (cross == null) return false;
+        if (stepHop.flying() && cross.equals(stepHopStep)) return true;
         AscentGovernor.Carve carve = ascent.carve();
         return carve != null && cross.equals(carve.step());
     }
@@ -1729,6 +1743,12 @@ public final class MinerStateMachine {
      */
     private void tickDigDownStance() {
         if (mc.options == null || mc.player == null) return;
+        // This branch owns the movement keys and returns without ever reaching
+        // tickCreepIntoWall, so an arc in flight stops being advanced here — and it can hold
+        // MINING for many ticks, long enough for the resumed arc to drive forward and jump
+        // along a bearing latched at a position the body left. Drop it. cancel(), not reset():
+        // the attempt count is keyed to the destination and must outlive one interrupted arc.
+        stepHop.cancel();
         mc.options.jumpKey.setPressed(false);
         mc.options.sprintKey.setPressed(false);
 
@@ -1828,6 +1848,19 @@ public final class MinerStateMachine {
             stepHopStep = carve.step();
         }
         if (carve.remaining() > 0) return false;
+
+        // Out of attempts at this step: the climb is over, and the governor is the only thing
+        // that can end the commitment. It cannot see this for itself — the carve is complete
+        // and correct, the world says yes, and it is the BODY that could not make it — so
+        // without this the carve would hold its whole 60-tick deadline at `remaining 0`, with
+        // the step protected, the body pressed into a block that will not break, and the
+        // body-pin watchdog held reset through three seconds of exactly the "pushing forward,
+        // going nowhere" it exists to catch. Asked before the probe because it is a fact about
+        // us, not about the world ahead.
+        if (!ClimbPolicy.hopAllowed(stepHop.attempts())) {
+            ascent.hopWrittenOff();
+            return false;
+        }
 
         ClimbProbe.Ahead ahead = ClimbProbe.probe(mc.world, feet, travelTo(feet, carve.step()));
         if (!ClimbPolicy.climbHop(ahead.rise(), ahead.landingClear(), ahead.headroomClear(),
@@ -2040,6 +2073,15 @@ public final class MinerStateMachine {
         // the next push. (Every early exit from the sweep tick comes through here,
         // which is why the pin does not need a release path of its own.)
         bodyPin.reset();
+        // ...and neither does the arc, now. This method drops forwardKey, and an arc that
+        // loses forward air-control mid-flight goes straight up and lands exactly where it
+        // started — the failure ClimbPolicy#HOP_TICKS exists to prevent. Two MINING paths
+        // reach here while STAYING in MINING (tickMining's candidates-empty grace and the
+        // turn-refusal park), so tickStepHop is not reached to advance the arc and would
+        // otherwise pick a stale one back up ticks later along a bearing latched elsewhere.
+        // cancel(), not reset(): the attempt count is keyed to the destination and must
+        // outlive one interrupted arc, per HopArc.cancel's contract.
+        stepHop.cancel();
         if (mc.options == null) return;
         mc.options.forwardKey.setPressed(false);
         mc.options.sprintKey.setPressed(false);

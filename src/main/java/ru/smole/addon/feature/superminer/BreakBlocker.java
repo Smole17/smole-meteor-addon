@@ -8,7 +8,7 @@ package ru.smole.addon.feature.superminer;
  * key up, so its own terms are moot then), and vanilla's own refusals follow in
  * the order {@code MinecraftClient} evaluates them.
  *
- * <p>Exists because "head sweeps, nothing breaks" has seven distinct causes that
+ * <p>Exists because "head sweeps, nothing breaks" has nine distinct causes that
  * look identical from the outside. See {@link BreakGatePolicy}.
  */
 public enum BreakBlocker {

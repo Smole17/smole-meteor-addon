@@ -90,14 +90,20 @@ public final class MinerDiagnostics {
      * 45 consecutive windows of an unchanging state word, and nothing else in the log could
      * have said so.
      *
-     * <p>One of: {@code off} (no player/world yet — the only genuinely uninformative case),
-     * {@code off:cfg} (the setting is off, or the feet band does not govern), {@code
-     * off:state} (not MINING), {@code off:dwell} (the descent/dwell veto is holding — what a
-     * correctly paced, WORKING ascent looks like for most of every layer, not a failure),
-     * {@code cool} (the column ahead is inside its post-abandon cooldown), {@code arm} (the
-     * trigger fired and the column ahead is genuinely not carvable), {@code c n/3} (carving,
-     * n of 3 cells still solid) or {@code hop} (the carve is done; only the jump is left).
-     * See {@code AscentGovernor#word} for the source of truth.
+     * <p>Eleven words, and no two live paths share one — a word that stands for three
+     * different things is a readout that cannot be read. {@code off} (no player/world yet —
+     * the only genuinely uninformative case), {@code off:cfg} (the setting is off, or the feet
+     * band does not govern), {@code off:state} (not MINING), {@code off:dwell} (the
+     * descent/dwell veto is holding — what a correctly paced, WORKING ascent looks like for
+     * most of every layer, not a failure), {@code off:creep} (the forward creep is not
+     * running, so there would be no run-up to jump with), {@code off:work} (the body slot at
+     * the miner's own working level still has work in it — the term that dominates a healthy
+     * session), {@code off:drift} (the body left its own frozen column, so the commitment was
+     * realigned away — routine, not a failure), {@code cool} (the column ahead is inside its
+     * post-abandon cooldown), {@code arm} (the trigger fired and the column ahead is genuinely
+     * not carvable), {@code c n/3} (carving, n of 3 cells still solid) or {@code hop} (the
+     * carve is done; only the jump is left). {@code AscentStepPolicy#stateWord} is the source
+     * of truth and is unit-tested; {@code AscentGovernor} names the silent causes.
      */
     public String ascState = "off";
     /** Layers actually gained this window — feet Y above the step it took off from.

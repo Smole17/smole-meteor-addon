@@ -32,7 +32,10 @@ package ru.smole.addon.feature.superminer;
  * changes the world until the existing model says yes.
  *
  * <p>Pure so it can be unit-tested without Minecraft classes. The world probes that classify
- * the cells live in {@code AscentGovernor}, next to the block scanner they ask.
+ * the cells live in {@code AscentGovernor}, next to the block scanner they ask — and so does
+ * nothing else: the commitment's own geometry ({@link #stillAhead}) and the diagnostics state
+ * word ({@link #stateWord}) live here too, because both are decisions and the governor is
+ * where decisions go to become untestable.
  */
 public final class AscentStepPolicy {
 
@@ -93,15 +96,22 @@ public final class AscentStepPolicy {
     }
 
     /**
-     * Whether to prefer climbing right now — the exact mirror of
+     * Whether to prefer climbing right now — the counterpart of
      * {@link LayerDescentPolicy#descendNow}, and deliberately shaped the same way so the two
      * cannot drift.
      *
      * <p>Descent fires when the reachable mass at or above the feet has thinned to a scatter
-     * while a solid column sits underfoot. Ascent fires when the reachable mass at or below
-     * the feet has thinned to a scatter while a step can be carved ahead. The miner goes up
-     * instead of standing there grinding the last crumbs, which is the design priority for
-     * this module stated in the terms of one decision.
+     * while a solid column sits underfoot. Ascent fires when the reachable mass in the
+     * <b>body slot</b> — the two cells the miner actually works from where it stands, feet
+     * and feet+1 — has thinned to a scatter while a step can be carved ahead. "The face at my
+     * own working level is worked out" is what justifies climbing; the miner goes up instead
+     * of standing there grinding the last crumbs, which is the design priority for this module
+     * stated in the terms of one decision.
+     *
+     * <p><b>Not "at or below the feet", which is what this measured first and why it never
+     * fired.</b> See {@code AscentGovernor#computeWorkHereReachable}: below the feet is the
+     * floor, the floor is always there, and a count that includes it saturates above every
+     * threshold on every tick of every mine.
      *
      * <p><b>Not arguments here:</b> the layer dwell and the descend decision. They sit in
      * {@code AscentGovernor}, above the call to this method, exactly as {@code capped()} and
@@ -109,12 +119,79 @@ public final class AscentStepPolicy {
      * {@link LayerDescentPolicy}. Keeping the arithmetic separate from the brakes is what
      * makes both of them testable.
      *
-     * @param lowerReachableCount reachable, still-mineable, in-list blocks at or below the
-     *                            feet within mining range
-     * @param lowerThinMax        at or below this count the layer counts as thinned out
-     * @param carvable            {@link #carvable} for the column the body is facing
+     * @param workHereCount reachable, still-mineable, in-list blocks in the body slot (feet
+     *                      and feet+1) within mining range
+     * @param workHereMax   at or below this count the working level counts as worked out
+     * @param carvable      {@link #carvable} for the column the body is facing
      */
-    public static boolean ascendNow(int lowerReachableCount, int lowerThinMax, boolean carvable) {
-        return carvable && lowerReachableCount <= lowerThinMax;
+    public static boolean ascendNow(int workHereCount, int workHereMax, boolean carvable) {
+        return carvable && workHereCount <= workHereMax;
+    }
+
+    // ------------------------------------------------------------ commitment geometry
+
+    /**
+     * Whether a frozen step cell is still the cell dead ahead at feet level.
+     *
+     * <p>The commitment names an ABSOLUTE cell, so it has to be re-checked against a body that
+     * creeps, is shoved and is carried by its own hop. Same layer (a step is only a step from
+     * the floor it is one block above) and orthogonally adjacent (a diagonal is not a cell the
+     * hop can be aimed at, and distance 0 means the body is standing inside the step it meant
+     * to climb).
+     *
+     * @param dx step X minus feet X
+     * @param dy step Y minus feet Y
+     * @param dz step Z minus feet Z
+     */
+    public static boolean stillAhead(int dx, int dy, int dz) {
+        return dy == 0 && Math.abs(dx) + Math.abs(dz) == 1;
+    }
+
+    // ------------------------------------------------------------------ state word
+
+    /** No player or world yet — the only genuinely uninformative word in the vocabulary. */
+    public static final String OFF = "off";
+    /** {@code climb-steps} is off, or the feet band does not govern this mine mode. */
+    public static final String OFF_CFG = "off:cfg";
+    /** Not MINING: the aim slot, the break gate and the hop are all MINING-only. */
+    public static final String OFF_STATE = "off:state";
+    /** The layer dwell or a live descend decision is holding — what a correctly paced,
+     *  WORKING ascent looks like for most of every layer. */
+    public static final String OFF_DWELL = "off:dwell";
+    /** The forward creep is not running ({@code creep-into-wall} off, or
+     *  {@code pause-mining-while-moving} on), so there would be no run-up to jump with. */
+    public static final String OFF_CREEP = "off:creep";
+    /** The body slot still has work in it: mine the face you are standing at. */
+    public static final String OFF_WORK = "off:work";
+    /** The body drifted off its own frozen column, so the commitment was realigned away. */
+    public static final String OFF_DRIFT = "off:drift";
+    /** The column ahead is inside its post-abandon cooldown. */
+    public static final String COOL = "cool";
+    /** The trigger held and the column ahead is genuinely not carvable. */
+    public static final String ARM = "arm";
+    /** The carve is complete; only the jump is left. */
+    public static final String HOP = "hop";
+
+    /**
+     * The live state word for the {@code asc} diagnostics token.
+     *
+     * <p>Pure, and separated from the governor for one reason: every refusal past the trigger
+     * has to leave a DISTINGUISHABLE mark, a predecessor of this feature was proved dead
+     * purely by elimination from an unchanging word, and "bare {@code off} silently meant
+     * three different things" is a defect a unit test catches and no in-game session does.
+     *
+     * <p>The eleven words, in the order this decides them: {@link #HOP}, {@code c n/3},
+     * {@link #ARM}, then whichever of {@link #OFF}, {@link #OFF_CFG}, {@link #OFF_STATE},
+     * {@link #OFF_DWELL}, {@link #OFF_CREEP}, {@link #OFF_WORK}, {@link #OFF_DRIFT} or
+     * {@link #COOL} the governor named as the silent cause.
+     *
+     * @param carving   a carve is committed this tick
+     * @param remaining cells of that carve still to clear; ignored unless {@code carving}
+     * @param armed     the trigger's own half held, but no column was carvable
+     * @param reason    the silent cause the governor named; used only when nothing above holds
+     */
+    public static String stateWord(boolean carving, int remaining, boolean armed, String reason) {
+        if (carving) return remaining == 0 ? HOP : "c " + remaining + "/" + CARVE_CELLS;
+        return armed ? ARM : reason;
     }
 }
