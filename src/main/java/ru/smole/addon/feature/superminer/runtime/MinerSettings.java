@@ -7,7 +7,6 @@ import net.minecraft.block.Block;
 import net.minecraft.util.math.BlockPos;
 import ru.smole.addon.feature.superminer.ListMode;
 import ru.smole.addon.feature.superminer.MineMode;
-import ru.smole.addon.feature.superminer.VerticalBoundsPolicy;
 import ru.smole.addon.feature.superminer.failsafe.FailsafeReaction;
 import ru.smole.addon.feature.superminer.notify.ChatKeywords;
 import ru.smole.addon.feature.superminer.notify.NotifySettings;
@@ -64,10 +63,6 @@ public final class MinerSettings {
     public final Setting<Boolean> useArea;
     public final Setting<BlockPos> pos1;
     public final Setting<BlockPos> pos2;
-    public final Setting<Boolean> layerMining;
-    public final Setting<Integer> layerHeight;
-    public final Setting<Boolean> topToBottom;
-    public final Setting<Integer> layerClearPercent;
 
     // --- Rotation ---
 
@@ -90,6 +85,7 @@ public final class MinerSettings {
     public final Setting<Boolean> returnToArea;
     public final Setting<Boolean> pauseMiningWhileMoving;
     public final Setting<Boolean> creepIntoWall;
+    public final Setting<Boolean> climbSteps;
     public final Setting<Boolean> renderPath;
 
     // --- Block Filter ---
@@ -153,8 +149,8 @@ public final class MinerSettings {
 
         mineMode = sgGeneral.add(new EnumSetting.Builder<MineMode>()
             .name("mine-mode")
-            .description("Adaptive = tap instant blocks, hold slow ones (human-like). Hold/Click = manual override. Sweep = max throughput: the head glides across the mass at a constant speed with LMB held, breaking blocks as the crosshair crosses them (like a human sweeping) instead of aiming at each block one at a time — much faster in dense areas, but the least human-like.")
-            .defaultValue(MineMode.Adaptive)
+            .description("Adaptive = tap instant blocks, hold slow ones (human-like). Hold/Click = manual override. Sweep = max throughput: the head glides across the mass at a constant speed with LMB held, breaking blocks as the crosshair crosses them (like a human sweeping) instead of aiming at each block one at a time — much faster in dense areas, but the least human-like. Sweep is the default because it is the only mode that reaches the vanilla ceiling (~18-20 BPS against Adaptive's ~5-7); switch to Adaptive plus humanize when cadence matters more than throughput.")
+            .defaultValue(MineMode.Sweep)
             .build()
         );
 
@@ -264,40 +260,6 @@ public final class MinerSettings {
             .build()
         );
 
-        layerMining = sgArea.add(new BoolSetting.Builder()
-            .name("layer-mining")
-            .description("Mine area in layers from top to bottom.")
-            .defaultValue(false)
-            .visible(useArea::get)
-            .build()
-        );
-
-        layerHeight = sgArea.add(new IntSetting.Builder()
-            .name("layer-height")
-            .description("Number of Y levels per layer.")
-            .defaultValue(2)
-            .min(1).max(5).sliderRange(1, 5)
-            .visible(() -> useArea.get() && layerMining.get())
-            .build()
-        );
-
-        topToBottom = sgArea.add(new BoolSetting.Builder()
-            .name("top-to-bottom")
-            .description("Mine from top to bottom (ON) or bottom to top (OFF).")
-            .defaultValue(true)
-            .visible(() -> useArea.get() && layerMining.get())
-            .build()
-        );
-
-        layerClearPercent = sgArea.add(new IntSetting.Builder()
-            .name("layer-clear-percent")
-            .description("How much of the current layer has to be gone before the bot may drop to the next one. It does not drop the instant the threshold is met: it drops once the threshold is met AND there is nothing left to mine within reach, so it finishes the face around it and falls, instead of trekking across the mine picking off the last scattered blocks one at a time - the slowest and least human part of every layer. Mining a layer perfectly is not the goal; ~20 blocks a second is, and grazing the layer below on the way down is fine. A layer left with a remnant is written off and never returned to (the bot cannot climb back up), and when there is no layer left below it, the bot stands still and waits for the mine to reset rather than scavenging the last three blocks. 100 = mine every layer clean, exactly as before. 0 = mine what is in reach, then drop.")
-            .defaultValue(75)
-            .min(0).max(100).sliderRange(0, 100)
-            .visible(() -> useArea.get() && layerMining.get())
-            .build()
-        );
-
         // --- Rotation ---
 
         rotate = sgRotation.add(new BoolSetting.Builder()
@@ -346,8 +308,8 @@ public final class MinerSettings {
 
         usePathfinder = sgPathfinder.add(new BoolSetting.Builder()
             .name("use-pathfinder")
-            .description("Use pathfinder to walk to mining area.")
-            .defaultValue(false)
+            .description("Use pathfinder to walk to mining area. On by default: a reposition inside a mine is usually flat or one block up, and that case takes the direct fast-path rather than A* anyway, so what this actually buys is a route around the obstacle the fast-path cannot cross.")
+            .defaultValue(true)
             .build()
         );
 
@@ -384,7 +346,7 @@ public final class MinerSettings {
 
         maxDescentDepth = sgPathfinder.add(new IntSetting.Builder()
             .name("max-descent-depth")
-            .description("How many layers below the TOP of the mine the bot may dig before descent is blocked. It then strip-mines the top band and lets the mine's reset teleport it back up, instead of boring to the bottom and stalling at ~1 BPS. If the band runs out of blocks in range it descends anyway (no lock-up). 0 disables the cap (legacy descent). Sweep mode, whenever layer-mining is not already bounding the descent.")
+            .description("How many layers below the TOP of the mine the bot may dig before descent is blocked. It then strip-mines the top band and lets the mine's reset teleport it back up, instead of boring to the bottom and stalling at ~1 BPS. If the band runs out of blocks in range it descends anyway (no lock-up). 0 disables the cap (legacy descent). Sweep mode only.")
             .defaultValue(5)
             .min(0).max(64).sliderRange(0, 32)
             .visible(() -> feetBandGoverns())
@@ -393,7 +355,7 @@ public final class MinerSettings {
 
         layerDwellTicks = sgPathfinder.add(new IntSetting.Builder()
             .name("layer-dwell-ticks")
-            .description("How long (in ticks, 20 = 1s) the bot works a layer before dropping to the next, WHILE that layer still has reachable blocks left at or above your feet. max-descent-depth says how DEEP it may go and nothing said how FAST: with no brake the bot drills six layers in a second and strands itself at a worked-out bottom. Once the layer is spent within reach the dwell lifts at once and the bot digs down instead of trekking after the last scattered blocks - chasing crumbs is the slower answer and it is not what a player does. A short hard gap (12 ticks) between layers always applies, so the plunge stays impossible either way. 0 disables the brake. Sweep mode, whenever layer-mining is not already bounding the descent.")
+            .description("How long (in ticks, 20 = 1s) the bot works a layer before dropping to the next, WHILE that layer still has reachable blocks left at or above your feet. max-descent-depth says how DEEP it may go and nothing said how FAST: with no brake the bot drills six layers in a second and strands itself at a worked-out bottom. Once the layer is spent within reach the dwell lifts at once and the bot digs down instead of trekking after the last scattered blocks - chasing crumbs is the slower answer and it is not what a player does. A short hard gap (12 ticks) between layers always applies, so the plunge stays impossible either way. 0 disables the brake. Sweep mode only.")
             .defaultValue(60)
             .min(0).max(400).sliderRange(0, 200)
             .visible(() -> feetBandGoverns())
@@ -429,6 +391,14 @@ public final class MinerSettings {
             .description("Sweep mode: hold forward INTO the wall while mining so the face keeps feeding new blocks at ideal reach (this is what manual mining does — hold LMB AND walk forward, ~20 BPS). Without it the bot mines the static reachable strip then hands off to a WALKING reposition every ~0.5s (the \"spins more than it digs\" churn). Only pushes when a solid mineable block is right in front (never off ledges / while digging straight down). Auto-disabled while pause-mining-while-moving is on.")
             .defaultValue(true)
             .visible(() -> mineMode.get() == MineMode.Sweep)
+            .build()
+        );
+
+        climbSteps = sgPathfinder.add(new BoolSetting.Builder()
+            .name("climb-steps")
+            .description("Let the bot gain a layer while mining: when the work at and below its feet has thinned out, it clears the two blocks above the block in front and the one over its own head, then steps up onto what is left. Three ordinary breaks and one jump - it never goes anywhere to climb, it only climbs where it is already digging. The layer-dwell-ticks pace governs it exactly as it governs digging down, so it cannot ride up and down. Sweep mode only.")
+            .defaultValue(true)
+            .visible(() -> feetBandGoverns())
             .build()
         );
 
@@ -532,8 +502,8 @@ public final class MinerSettings {
 
         failsafeDesktopAlert = sgFailsafe.add(new BoolSetting.Builder()
             .name("failsafe-desktop-alert")
-            .description("Pop a native OS notification with a sound when a failsafe trips — macOS Notification Center, Windows toast. Fires whatever the reaction is, and independently of the Discord notifications, so it works with no bot configured. This is the one that reaches you when the game is minimised.")
-            .defaultValue(false)
+            .description("Pop a native OS notification with a sound when a failsafe trips — macOS Notification Center, Windows toast. Fires whatever the reaction is, and independently of the Discord notifications, so it works with no bot configured. This is the one that reaches you when the game is minimised, which is why it is on: it costs nothing when nothing trips, and a tripped failsafe nobody sees is a session spent paused.")
+            .defaultValue(true)
             .visible(failsafe::get)
             .build()
         );
@@ -548,8 +518,8 @@ public final class MinerSettings {
 
         failsafeChatCheck = sgFailsafe.add(new BoolSetting.Builder()
             .name("failsafe-chat")
-            .description("Trip when a chat line names you, or matches one of the keywords below. On a live server this is the FIRST thing that happens — somebody types your name long before anybody turns your head. OFF by default because the false positives are server-specific: an auto-sell plugin broadcasting your name every minute would wedge the module. If that happens the trigger disarms itself for the session and says so.")
-            .defaultValue(false)
+            .description("Trip when a chat line names you, or matches one of the keywords below. On a live server this is the FIRST thing that happens — somebody types your name long before anybody turns your head, so it is on by default. The false positives are server-specific: an auto-sell plugin broadcasting your name every minute would otherwise wedge the module, and the trigger disarms itself for the session and says so when it sees that. Keep the keyword list below narrow, or turn this off outright on a server that shouts your name.")
+            .defaultValue(true)
             .visible(failsafe::get)
             .build()
         );
@@ -619,8 +589,8 @@ public final class MinerSettings {
 
         sessionLimitHours = sgSession.add(new DoubleSetting.Builder()
             .name("session-limit-hours")
-            .description("Stop after this many hours of module uptime: the miner stands down, runs session-end-commands and switches itself off. Fractions work - 0.5 is half an hour. The budget ACCUMULATES across toggles (a /pause from Discord, a failsafe pause, a reconnect) and only resets once the limit has fired, so stopping and starting is not a way to get a fresh session. 0 = no limit.")
-            .defaultValue(0.0)
+            .description("Stop after this many hours of module uptime: the miner stands down, runs session-end-commands and switches itself off. Fractions work - 0.5 is half an hour. The budget ACCUMULATES across toggles (a /pause from Discord, a failsafe pause, a reconnect) and only resets once the limit has fired, so stopping and starting is not a way to get a fresh session. Defaults to 3.5 hours because an unbounded session is the one thing a log review always sees; 0 = no limit.")
+            .defaultValue(3.5)
             .min(0).max(24).sliderRange(0, 12)
             .build()
         );
@@ -654,16 +624,20 @@ public final class MinerSettings {
     }
 
     /**
-     * Whether the feet-anchored vertical regime — scan band, depth cap, layer dwell —
-     * governs for the current settings. @see VerticalBoundsPolicy
+     * Whether the feet-anchored vertical regime — the {@code BlockScanner} scan band,
+     * {@code DescentDepthPolicy}'s depth cap and {@code LayerDwellPolicy}'s rate brake
+     * — governs for the current settings.
      *
-     * <p>Lives here so the two sliders' visibility, the runtime gates and the diag
-     * token all read the same predicate. Four hand-written copies of it are what let
-     * use-area-without-layer-mining fall through every vertical control at once.
+     * <p>Since layer mining was cut this is simply "the mode is Sweep": the band is
+     * the ONLY thing bounding descent, in area mode and free mining alike. It stays a
+     * named predicate because the sliders' visibility, the runtime gates and the diag
+     * token must all read the same answer. Four hand-written copies of an earlier,
+     * richer version of this question are what once let a whole configuration fall
+     * through every vertical control at once ("спустился в самый низ шахты",
+     * 2026-08-04, diag {@code depth off | dwell off | layer off}). Do not re-scatter it.
      */
     public boolean feetBandGoverns() {
-        return VerticalBoundsPolicy.feetBandGoverns(
-            mineMode.get() == MineMode.Sweep, useArea.get(), layerMining.get());
+        return mineMode.get() == MineMode.Sweep;
     }
 
     /** The failsafe chat triggers, compiled. Mirrors NotifySettings' cache: chat is

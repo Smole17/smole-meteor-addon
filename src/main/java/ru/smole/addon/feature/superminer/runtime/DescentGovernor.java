@@ -42,7 +42,10 @@ public final class DescentGovernor {
     // blocks sit in the column underfoot, abandon the scattered crumbs of this
     // layer (the allowed <20% remnant) and dig straight down instead of trekking
     // across the layer picking them off one by one.
-    private static final int DESCEND_UPPER_THIN_MAX = 3;
+    // Package-visible for the same reason DESCEND_FLOOR_SOLID_MIN is: AscentGovernor's
+    // threshold is defined AS this one, so the two halves of the mirror cannot drift apart
+    // into a miner that leaves a layer downward at one density and upward at another.
+    static final int DESCEND_UPPER_THIN_MAX = 3;
     // Contiguity in the column underfoot IS the safety guarantee: every block mined drops
     // the player onto the next solid one, so a descent can never breach a thin crust over
     // a cave, a void or lava. Three is the shallowest depth that still keeps two solid
@@ -223,13 +226,13 @@ public final class DescentGovernor {
     /**
      * Whether the cap and the dwell govern this tick.
      *
-     * <p>Only when nothing else bounds descent — see {@link VerticalBoundsPolicy}. It
-     * used to read {@code Sweep && !useArea}, on the grounds that area mode has its own
-     * vertical control in the scanner's layer bounds. It has, but only with
-     * {@code layerMining} on; {@code useArea} alone left this the one configuration with
-     * no vertical control at all, which is the "bores straight to the bottom of the box"
-     * report. Area mode stays exempt where it is genuinely bounded, so the wedge that
-     * followed wiring the cap into layered area mode cannot come back.
+     * <p>Read from {@code MinerSettings#feetBandGoverns} so this, the scan band and the
+     * diag token can never disagree. It used to read {@code Sweep && !useArea}, on the
+     * grounds that area mode had vertical control of its own in the scanner's layer
+     * bounds — it did, but only with layer mining on, and {@code useArea} alone was left
+     * with no vertical control at all, which is the "bores straight to the bottom of the
+     * box" report. Layer mining is gone; the feet band is now the only regime, and area
+     * mode is no longer exempt from anything.
      */
     private boolean capGoverns() {
         return cfg.feetBandGoverns();
