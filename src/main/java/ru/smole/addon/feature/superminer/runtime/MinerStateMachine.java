@@ -2031,7 +2031,8 @@ public final class MinerStateMachine {
         // (StepDownPolicy#mayMineFooting) precisely so this rarely fires: holding the body
         // paces the descent perfectly and costs a third of the throughput doing it, because
         // the creep is what keeps a face feeding the sweep. `ledge` counts what got through.
-        boolean creep = wall && StepDownPolicy.mayAdvance(groundAhead(), descent.dwelling());
+        boolean creep = wall && StepDownPolicy.mayAdvance(
+            groundAhead(mc.player == null ? 0f : mc.player.getYaw()), descent.dwelling());
         if (wall && !creep && cfg.diagnostics.get()) diag.ledgeHolds++;
         mc.options.forwardKey.setPressed(creep);
         // Own the strafe/back keys too. tickDigDownStance is the only other MINING path
@@ -2235,7 +2236,7 @@ public final class MinerStateMachine {
     }
 
     /**
-     * Whether the cell the creep is about to walk into has solid footing under it.
+     * Whether the cell the body is about to walk into has solid footing under it.
      *
      * <p>Two conditions, and the second one is what keeps this from costing throughput.
      * The cell has to be one the body can actually ENTER — if solid mass is standing in
@@ -2243,14 +2244,20 @@ public final class MinerStateMachine {
      * into the face, so there is no step down to refuse and this answers yes. Only when
      * the way is open does the floor under it matter.
      *
-     * <p>Probed along the live yaw, exactly like {@link #wallInFront()} — the creep pushes
-     * the body along the live head, so that is the cell it is walking into.
+     * <p><b>The bearing is a parameter and not the live yaw.</b> The creep passes the yaw,
+     * because the creep pushes the body along the live head and that is the cell it walks
+     * into — the same reading {@link #wallInFront()} makes. {@link #tickCeilingStance}
+     * travels on a bearing of its own, which is the whole point of it (the head is looking
+     * straight up), so reading the yaw here would have tested the footing of a cell the
+     * body was never going to enter.
+     *
+     * @param bearingDeg Minecraft yaw of the direction the body is travelling
      */
-    private boolean groundAhead() {
+    private boolean groundAhead(float bearingDeg) {
         if (mc.player == null || mc.world == null) return true;
-        double yawRad = Math.toRadians(mc.player.getYaw());
-        double ax = mc.player.getX() - Math.sin(yawRad) * StepDownPolicy.PROBE_AHEAD;
-        double az = mc.player.getZ() + Math.cos(yawRad) * StepDownPolicy.PROBE_AHEAD;
+        double rad = Math.toRadians(bearingDeg);
+        double ax = mc.player.getX() - Math.sin(rad) * StepDownPolicy.PROBE_AHEAD;
+        double az = mc.player.getZ() + Math.cos(rad) * StepDownPolicy.PROBE_AHEAD;
         BlockPos cell = BlockPos.ofFloored(ax, mc.player.getY(), az);
         if (blocksTheBody(cell)) return true;               // not going in there anyway
         return blocksTheBody(cell.down());
