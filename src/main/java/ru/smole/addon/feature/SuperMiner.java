@@ -15,6 +15,7 @@ import meteordevelopment.meteorclient.utils.player.ChatUtils;
 import meteordevelopment.orbit.EventHandler;
 import net.minecraft.block.Block;
 import net.minecraft.network.packet.s2c.play.PlayerPositionLookS2CPacket;
+import net.minecraft.registry.Registries;
 import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.BlockPos;
@@ -128,6 +129,13 @@ public class SuperMiner extends Module {
     final MinerDiagnostics diag = new MinerDiagnostics(cfg, descent, exclusions,
         () -> this.stateMachine.state());
     private long bpsWatchId = Long.MIN_VALUE; // block under the crosshair we're breaking (accurate BPS count)
+    /** Whether the watched block is a breakthrough door rather than wanted mass. Read on
+     *  the tick the break is DETECTED, written on the tick the watch is ARMED — the two
+     *  are a tick apart, which is why this is a field and not a local. */
+    private boolean bpsWatchDoor = false;
+    /** The door's registry id, captured while the block still exists — by the tick the
+     *  break is detected the position is air and a read there would name air. */
+    private String bpsWatchDoorId = null;
 
     /** Whether to climb a layer, and which column to carve. @see AscentGovernor */
     final AscentGovernor ascent = new AscentGovernor(cfg, scanner, descent, diag,
@@ -247,6 +255,8 @@ public class SuperMiner extends Module {
 
         diag.reset();
         bpsWatchId = Long.MIN_VALUE;
+        bpsWatchDoor = false;
+        bpsWatchDoorId = null;
         stuckWatchTicks = 0;
         relocation.reset();
         relocated = false;
@@ -528,6 +538,16 @@ public class SuperMiner extends Module {
                 BlockPos feet = mc.player.getBlockPos();
                 diag.onBlockBroke(w.getX() - feet.getX(), w.getY() - feet.getY(),
                                   w.getZ() - feet.getZ());
+                // A door spends budget and never refills it; wanted mass refills it.
+                // This is the entire cap — see BreakthroughPolicy.
+                if (bpsWatchDoor) selector.onDoorBroke(); else selector.onGenuineBreak();
+                if (cfg.diagnostics.get() && bpsWatchDoor) {
+                    // bpsWatchDoorId, not a live block-state read: by this line the
+                    // position is air and a read here would name minecraft:air. The id
+                    // is captured on the ARMING side below, a tick earlier.
+                    diag.onDoorBroke(bpsWatchDoorId, w.getX() - feet.getX(),
+                                     w.getY() - feet.getY(), w.getZ() - feet.getZ());
+                }
             }
         }
         BlockPos crossNow = scanner.getCrosshairBlock();
@@ -542,8 +562,21 @@ public class SuperMiner extends Module {
                     || mc.crosshairTarget.getType() != HitResult.Type.BLOCK)) {
             diag.noBlockTargetTicks++;
         }
-        long newWatchId = (attacking && crossNow != null && scanner.wantedAt(crossNow))
+        // The breakthrough door has to be watched too. This watch is what DETECTS the
+        // break, and a door is by definition not wantedAt — without it the budget never
+        // decrements and the three-block cap does not exist. It also hands the door to
+        // the stuck watchdog below, which is what makes a server-protected door
+        // self-excluding rather than a permanent freeze. committedDoor() reads the
+        // selector's memo and never fills it, so this costs nothing on an ordinary tick.
+        boolean crossIsDoor = crossNow != null && crossNow.equals(selector.committedDoor());
+        long newWatchId = (attacking && crossNow != null
+                && (scanner.wantedAt(crossNow) || crossIsDoor))
             ? crossNow.asLong() : Long.MIN_VALUE;
+        boolean newWatchDoor = newWatchId != Long.MIN_VALUE && crossIsDoor
+            && !scanner.wantedAt(crossNow);
+        String newWatchDoorId = newWatchDoor
+            ? Registries.BLOCK.getId(mc.world.getBlockState(crossNow).getBlock()).toString()
+            : null;
 
         // Unbreakable-block escape: while the SAME wanted block sits under the
         // held crosshair and keeps not breaking, count ticks; once the freeze
@@ -572,6 +605,8 @@ public class SuperMiner extends Module {
             stuckWatchTicks = 0;
         }
         bpsWatchId = newWatchId;
+        bpsWatchDoor = newWatchDoor;
+        bpsWatchDoorId = newWatchDoorId;
 
         selector.startTick();
         diag.startTick();
@@ -636,6 +671,8 @@ public class SuperMiner extends Module {
         // both would fire, and doing it now keeps the ordering obvious.
         scanner.rescan();
         bpsWatchId = Long.MIN_VALUE;
+        bpsWatchDoor = false;
+        bpsWatchDoorId = null;
         stuckWatchTicks = 0;
     }
 

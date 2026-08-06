@@ -295,6 +295,19 @@ public final class MinerStateMachine {
      *  Outranks the sweep pass: it is the passage, and nothing else can be worth
      *  more than the one block standing between the body and the rest of the mine. */
     private long pinTargetId = Long.MIN_VALUE;
+    /** A target smaller than a block, latched as the aim until it leaves the candidate
+     *  pool — which is what breaking it does.
+     *
+     *  <p>The sweep is a glide-and-cross machine and its release condition is ARRIVAL:
+     *  come within {@link #SWEEP_ENDPOINT_REACHED_DEG} of the endpoint and a fresh pass
+     *  is picked. That is a sound definition of "done with this block" only while a
+     *  block is a full block wide, i.e. wider than the tolerance itself — see
+     *  {@link SubCubeAimPolicy}. A skull is 3.6 degrees of half-width at four blocks, so
+     *  the sweep arrived, released and glided away without the crosshair ever landing on
+     *  it. Worse, decoration is not ore: a player head is hardness 1.0 with no preferred
+     *  tool, so it needs a RUN of consecutive ticks that a pass which leaves on arrival
+     *  can never give it. Hence a latch and not merely a tighter tolerance. */
+    private long subCubeCommitId = Long.MIN_VALUE;
     /** The block the last pin ALREADY tried to drill through, remembered separately
      *  from the live aim latch above. The latch drops itself the moment the block
      *  leaves the candidate pool — which happens both when it breaks (resolved) and
@@ -373,6 +386,10 @@ public final class MinerStateMachine {
         // will not break however long the body leans on it, so the next pin has to be
         // free to take the walk-away branch instead of re-latching the same block.
         pinTargetId = Long.MIN_VALUE;
+        // ...and the sub-cube commit, for exactly the same reason: it holds until the
+        // block leaves the pool, and an excluded block is one the pool will keep
+        // offering (exclusion is a selector filter, not a scan filter).
+        subCubeCommitId = Long.MIN_VALUE;
     }
 
     /** Fresh activation: no state survives a toggle. */
@@ -439,6 +456,7 @@ public final class MinerStateMachine {
         stepHopBearing = Float.NaN;
         pinTargetId = Long.MIN_VALUE;
         pinTriedId = Long.MIN_VALUE;
+        subCubeCommitId = Long.MIN_VALUE;
         stallAnchor = null;
         walkingStuckTicks = 0;
         progressDest = null;
@@ -718,6 +736,15 @@ public final class MinerStateMachine {
         List<SweepAimController.Candidate> candidates = selector.collectAimCandidates();
 
         if (candidates.isEmpty()) {
+            // A dead-end tick that produced no candidate AND no door: the breakthrough
+            // wanted to fire and had nothing workable to fire at. When a door IS found
+            // collectAimCandidates returns it and this branch is never reached, so this
+            // counts only genuine misses — which is the whole reason the token carries
+            // `miss`. See BreakthroughPolicy.
+            if (cfg.diagnostics.get()
+                    && BreakthroughPolicy.mayOpen(true, selector.doorsOpened())) {
+                diag.doorMissTicks++;
+            }
             // No face to eat into this tick — stop creeping (the sweep resumes
             // pressing forward once a wanted block is back in front).
             releaseCreepForward();
@@ -1119,6 +1146,29 @@ public final class MinerStateMachine {
             if (aim == null) pinTargetId = Long.MIN_VALUE;
         }
 
+        // SUB-CUBE COMMIT (below the pin, above front-drill). A block smaller than a
+        // block has to be finished once started: it is narrower than the sweep's own
+        // arrival tolerance, so releasing it the way a pass is released means letting go
+        // of a block the crosshair has not reached yet, and re-picking it later only
+        // repeats that. Outranks front-drill because front-drill is a preference about
+        // WHICH block to take next, and this is the block already under the crosshair.
+        //
+        // Held until it leaves the candidate pool — it breaks, or it stops being
+        // selectable — with the dead-aim watch as the escape hatch: if the crosshair is
+        // resting on nothing (or on mass the gate refuses) for a run of ticks, then this
+        // aim is not producing and the commit is what would keep it there.
+        if (aim == null && subCubeCommitId != Long.MIN_VALUE) {
+            if (deadAim.dead()) {
+                subCubeCommitId = Long.MIN_VALUE;
+            } else {
+                for (SweepAimController.Candidate c : candidates) {
+                    if (c.id() == subCubeCommitId) { aim = c; break; }
+                }
+                if (aim == null) subCubeCommitId = Long.MIN_VALUE;
+                else if (cfg.diagnostics.get()) diag.subCubeTicks++;
+            }
+        }
+
         // FRONT-DRILL (next in priority; the own-column dig above outranks it, and when it
         // does the front latch is left standing so the dip resumes after the descent).
         // The wide farthest-by-angle lawnmower below
@@ -1193,8 +1243,15 @@ public final class MinerStateMachine {
             // steeply-pitched endpoint the yaw term is nearly free, and scoring it at
             // face value left the head "not yet arrived" while the crosshair was sitting
             // on the block — the endpoint then held for the whole travel cap.
+            // "Within a block" is measured against THIS block's angular size, not
+            // against a full cube's. The constant is the full-cube answer and stays
+            // exactly that for every full cube; a smaller target gets a tolerance
+            // scaled to what it actually subtends, because a tolerance wider than the
+            // block is a release condition that fires before the crosshair arrives.
+            // See SubCubeAimPolicy.
+            float reachedDeg = aim == null ? SWEEP_ENDPOINT_REACHED_DEG : arrivalDegFor(aim);
             if (aim != null && AimConditioningPolicy.screenAngle(
-                    head.serverYaw, head.serverPitch, aim.yaw(), aim.pitch()) <= SWEEP_ENDPOINT_REACHED_DEG) {
+                    head.serverYaw, head.serverPitch, aim.yaw(), aim.pitch()) <= reachedDeg) {
                 aim = null;
             }
             // ...and let go early once the pass has stopped paying. The latch exists so a
@@ -1205,7 +1262,7 @@ public final class MinerStateMachine {
             if (aim != null && SweepPassPolicy.harvest(candidates, head.serverYaw, head.serverPitch, aim)
                     <= SWEEP_SPENT_PASS_HARVEST
                     && AimConditioningPolicy.screenAngle(head.serverYaw, head.serverPitch,
-                            aim.yaw(), aim.pitch()) > SWEEP_ENDPOINT_REACHED_DEG) {
+                            aim.yaw(), aim.pitch()) > reachedDeg) {
                 aim = null;
             }
             // ...and let go of a pass that is paying nothing WHERE THE CROSSHAIR ACTUALLY
@@ -1550,7 +1607,14 @@ public final class MinerStateMachine {
         // most of the face after every reset — and to anything a layer outside the
         // band. Each of those was a released key on a live face.
         BlockPos cross = scanner.getCrosshairBlock();
-        boolean releaseForWhitelist = cross != null && !scanner.wantedAt(cross);
+        // ...and the one block outside the wanted set the miner may still break: the door
+        // a dead-end breakthrough committed to this tick. committedDoor() READS the
+        // selector's memo and never fills it, so an ordinary mining tick pays nothing and
+        // a tick that never ran a candidate pass can never open this gate by accident.
+        // Everything below — the floor, the step, the latch — still applies to a door
+        // exactly as it applies to wanted mass. See BreakthroughPolicy.
+        boolean releaseForWhitelist = cross != null && !scanner.wantedAt(cross)
+            && !cross.equals(selector.committedDoor());
         // ...and the same question the SELECTORS ask about a below-feet block, asked
         // where the block actually breaks. The key is held continuously and vanilla
         // breaks whatever the crosshair crosses, so a pass between two perfectly legal

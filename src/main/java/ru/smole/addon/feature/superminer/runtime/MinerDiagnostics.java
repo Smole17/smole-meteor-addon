@@ -70,6 +70,33 @@ public final class MinerDiagnostics {
     public int cappedTicks = 0;                // ticks the depth cap actively refused the floor
     public int dwellTicks = 0;                 // ticks the layer dwell held the floor
     public int walkPastReachable = 0;          // times mine-vs-walk chose WALK with a reachable block present
+    /**
+     * Times the approach commitment held the walk on because the block in reach was
+     * only the leading crescent of the face being walked to.
+     *
+     * <p>Kept apart from {@code wpr} on purpose: that token means "abandoned what was
+     * in reach for a DENSER mass elsewhere", this one means "did not stop short of the
+     * mass it is already walking into". They want opposite readings — a large `wpr` is
+     * a miner pacing between crumbs, a large `appr` is a miner refusing to nibble. The
+     * bug this proves gone read {@code wpr 0} in every window precisely because the
+     * refusal it counts was the one NOT happening. See ApproachCommitPolicy.
+     */
+    public int approachHolds = 0;
+    /**
+     * Doors broken this window, dead-end ticks that wanted a door and found none, and
+     * the last door named.
+     *
+     * <p>Three readings, and only the trio tells them apart: {@code door 0/3 miss 0}
+     * means the breakthrough was never needed; {@code door 0/3 miss 40} means it was
+     * needed for two solid seconds and every candidate door was refused (protected, out
+     * of the box, under the feet); {@code door 3/3 miss 5} means it punched its whole
+     * budget and the mass behind it was still not worth reaching. See
+     * BreakthroughPolicy.
+     */
+    public int doorsBroke = 0;
+    public int doorMissTicks = 0;
+    public String doorBlockId = null;
+    public int doorDx, doorDy, doorDz;
     public int fwdTicks = 0;                   // MINING ticks the creep-into-wall pressed forward
     /** MINING ticks the creep found a face to eat into and was held back anyway, because
      *  the cell ahead had no floor and this layer had not yet been worked its dwell. Read
@@ -284,6 +311,19 @@ public final class MinerDiagnostics {
     public String gateBlockId = null;
     public int gateDx, gateDy, gateDz;
 
+    /**
+     * Times the mouse grab had to be forced back this window — appended to {@code blk}
+     * because it is the cure for that census's {@code cur} entry.
+     *
+     * <p>Reads three ways, and they are told apart by size. Absent: the client was
+     * grabbed all window, which rules the whole {@code cur} class out. {@code grab 1}:
+     * a screen closed on an unfocused window and the recovery took it back — exactly one
+     * per episode, because {@code lockCursor()} sets the flag before anything else can
+     * fail. A count climbing with the tick count: {@code MouseMixin} did not apply, so
+     * every call is bouncing off vanilla's focus guard and the miner is still dead.
+     */
+    public int cursorGrabs = 0;
+
     /** WALKING/RETURNING ticks the body did not move horizontally. Separates "a
      *  legitimate trek" from "standing on the stand spot running out the
      *  no-progress clock" — {@code wlk dir 20} renders both identically. */
@@ -409,6 +449,18 @@ public final class MinerDiagnostics {
         shapeColumns.add((((long) dx) << 32) ^ (dz & 0xffffffffL));
         shapeDy[dy < 0 ? 0 : dy >= 2 ? 3 : dy + 1]++;   // below | feet | +1 | +2 and up
         if (dy >= 2 && Math.abs(dx) <= 1 && Math.abs(dz) <= 1) ceilingBreaks++;
+    }
+
+    /** A breakthrough door came down. Named the same way the whitelist offender is
+     *  named, because the two answer the same kind of question: which block was the
+     *  crosshair actually on. */
+    public void onDoorBroke(String blockId, int dx, int dy, int dz) {
+        if (!enabled()) return;
+        doorsBroke++;
+        doorBlockId = blockId;
+        doorDx = dx;
+        doorDy = dy;
+        doorDz = dz;
     }
 
     /** A step-up hop left the ground this tick. */
@@ -596,7 +648,8 @@ public final class MinerDiagnostics {
         // whole class of "head sweeps, nothing breaks" bugs out for that second.
         String blkStr = BreakGatePolicy.census(blocked)
             + BreakGatePolicy.typeTally(wlTypes)
-            + BreakGatePolicy.offenderTag(wlBlockId, wlDx, wlDy, wlDz);
+            + BreakGatePolicy.offenderTag(wlBlockId, wlDx, wlDy, wlDz)
+            + (cursorGrabs > 0 ? " grab " + cursorGrabs : "");
         // ...and what the head was TRYING to look at while that gate fired. Read as a
         // pair with `blk`: same block means the gate and the scan disagree about one
         // block, different block means the head is not where the aim asked. See the
@@ -664,13 +717,18 @@ public final class MinerDiagnostics {
         double yRange = Double.isNaN(windowStartY) ? 0 : yMax - yMin;
         double speed = travelled * 1000.0 / elapsed;
         int airPct = winTicks > 0 ? airTicks * 100 / winTicks : 0;
+        // door <broke>/<budget> miss <ticks> <last door>. The offender tag is shared with
+        // the whitelist gate's on purpose — same question, same rendering.
+        String doorStr = doorsBroke + "/" + BreakthroughPolicy.DOOR_BUDGET
+            + " miss " + doorMissTicks
+            + BreakGatePolicy.offenderTag(doorBlockId, doorDx, doorDy, doorDz);
         ChatUtils.info("[SM diag %.1fs] %.1f BPS (down %d / flat %d) | eases/blk %.1f snap %d/%d | "
                 + "head %.0f deg/s | "
                 + "stall %d | state M%d W%d I%d flips %d | shape %s | fwd %d%% ledge %d front %d%% reseed %d turn %s depth %s "
                 + "| dwell %s | cand~%.1f | stuck %d/%d | latch %d xtgt %d "
                 + "| dead %s | hd %s | yaw %.0f pitch %.0f..%.0f | spd %.1f b/s | dist %.1f "
                 + "| air %d%% jmp %d takeoff %d dY %+.1f Yrng %.1f "
-                + "| blk %s | aim %s | wpr %d | wlk %s | froze %d | why %s | pin %s | hop %s | asc %s | fs %s",
+                + "| blk %s | aim %s | wpr %d appr %d door %s | wlk %s | froze %d | why %s | pin %s | hop %s | asc %s | fs %s",
             elapsed / 1000.0, bps, brokeDown, brokeFlat, easesPerBlock,
             snaps, transitions, headDegPerSec,
             stallTicks, miningTicks, walkingTicks, idleTicks,
@@ -679,7 +737,7 @@ public final class MinerDiagnostics {
             avgCand, stuckExcluded, exclusions.stuckSize(), latchTicks,
             noBlockTargetTicks, deadStr, headShape, yawMax - yawMin, pitchMin, pitchMax,
             speed, meanDist, airPct, jumpTicks, takeoffs, dY, yRange, blkStr, aimStr,
-            walkPastReachable, wlkStr,
+            walkPastReachable, approachHolds, doorStr, wlkStr,
             walkFrozenTicks, gateStr, pinStr, hopStr, ascStr, failsafeToken);
 
         winStartMs = now;
@@ -707,7 +765,10 @@ public final class MinerDiagnostics {
         ceilingBreaks = 0;
         miningTicks = walkingTicks = idleTicks = 0;
         stateFlips = stallTicks = transitions = snaps = 0;
-        candSum = walkPastReachable = fwdTicks = ledgeHolds = 0;
+        candSum = walkPastReachable = approachHolds = fwdTicks = ledgeHolds = 0;
+        doorsBroke = doorMissTicks = 0;
+        doorBlockId = null;
+        cursorGrabs = 0;
         headStillTicks = headGlideTicks = headSnapTicks = 0;
         breakDistSum = 0;
         breakDistN = 0;
