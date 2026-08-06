@@ -21,6 +21,7 @@ import net.minecraft.util.math.BlockPos;
 import ru.smole.addon.SmoleAddon;
 import ru.smole.addon.event.inventory.InventoryOpenEvent;
 import ru.smole.addon.event.network.DisconnectEvent;
+import ru.smole.addon.feature.superminer.CursorGrabPolicy;
 import ru.smole.addon.feature.superminer.ListMode;
 import ru.smole.addon.feature.superminer.MinerState;
 import ru.smole.addon.feature.superminer.RelocationWatch;
@@ -174,7 +175,7 @@ public class SuperMiner extends Module {
     final Walker walker = new Walker(cfg, head, diag);
 
     /** What to mine and where to walk. @see TargetSelector */
-    final TargetSelector selector = new TargetSelector(cfg, scanner, descent, exclusions, head, diag);
+    final TargetSelector selector = new TargetSelector(cfg, scanner, descent, exclusions, head, diag, ascent);
 
     /** Getting the body to a block worth mining. @see PathPilot */
     final PathPilot path = new PathPilot(cfg, scanner, walker, head, diag);
@@ -190,6 +191,11 @@ public class SuperMiner extends Module {
      *  those gates {@code return}, and a relocation that arrives while a screen is
      *  open is still a relocation when the screen closes. */
     private boolean relocated = false;
+
+    /** Simple name of the last screen seen open, for the mouse-grab recovery to name in
+     *  its log line. Null until one is seen; not cleared, because the screen that ungrabbed
+     *  the cursor is by definition already closed by the time the recovery notices. */
+    private String lastScreenName = null;
 
     /** The IDLE/MINING/WALKING/RETURNING machine; see {@link MinerStateMachine}. */
     private final MinerStateMachine stateMachine = new MinerStateMachine(
@@ -342,6 +348,40 @@ public class SuperMiner extends Module {
 
         notifications.recordPosition(mc.player.getX(), mc.player.getY(), mc.player.getZ());
         notifications.poll(notifyNow);
+
+        // The client's mouse grab (see CursorGrabPolicy). ONE instruction in the whole
+        // client writes cursorLocked = false — the unlockCursor() inside setScreen(nonNull) —
+        // and the close that should grab it back is refused outright while the window is
+        // unfocused, which an unattended session always is. Nothing retries: regaining focus
+        // writes one field, and the only remaining re-lock path is a PHYSICAL mouse click.
+        // So one screen is enough to make handleBlockBreaking refuse for the rest of the
+        // session while rotation, walking, failsafes and alerts all keep working.
+        //
+        // Ahead of sampleLatch() on purpose: lockCursor() stamps attackCooldown = 10000 as
+        // its second-to-last act, and the sample below is what turns that into ONE released
+        // tick instead of a tick spent holding the key into a fresh latch (which, holding
+        // `breaking` true, would skip vanilla's only reset and cost another). Observation
+        // mode is exempt for the same reason it controls nothing else.
+        boolean screenOpen = mc.currentScreen != null || mc.getOverlay() != null;
+        // Which screen it was is the one thing the census cannot say — the module stands
+        // down while a screen is up, so the open/close is invisible in `blk` — and it is
+        // the whole question, because the answer picks the culprit: a ReconfiguringScreen
+        // means the server moved us between worlds, an InventoryScreen means our own
+        // notify capture (screenshot-inventory), anything else means a server menu.
+        // Carrying the name to the recovery costs one field.
+        if (mc.currentScreen != null) lastScreenName = mc.currentScreen.getClass().getSimpleName();
+        if (!cfg.debugObserveManual.get()
+            && CursorGrabPolicy.mustRegrab(screenOpen, mc.mouse != null && mc.mouse.isCursorLocked())) {
+            diag.cursorGrabs++;
+            if (CursorGrab.force(mc)) {
+                // INFO, not debug: a MC client does not print debug, and this is a rare,
+                // discrete event whose absence from the log is itself the diagnosis.
+                SmoleAddon.LOG.info("[SuperMiner] cursor was ungrabbed with no screen open"
+                        + " — grab forced back (last screen: {}, window focused: {})",
+                    lastScreenName == null ? "none seen this activation" : lastScreenName,
+                    mc.isWindowFocused());
+            }
+        }
 
         // Vanilla attack-cooldown latch (see AttackLatchPolicy). Sampled once per
         // tick, before any path that can press the attack key, because EVERY press
@@ -779,7 +819,7 @@ public class SuperMiner extends Module {
     // Render
     // =========================================================================
 
-    /** Draws the boxes; @see MinerRenderer */
+
     private final MinerRenderer renderer = new MinerRenderer(cfg, scanner, path);
 
     @EventHandler

@@ -44,6 +44,12 @@ public final class TargetSelector {
     // to dig straight down into, or an occluded/excluded pocket — so stopping
     // would strand legitimate descent.
     private static final int CRUMB_STOP_MIN = 8;
+    /** How many occluded wanted blocks are probed for a door on a dead-end tick.
+     *  {@code scanner.blocks} is nearest-first, and each probe is a raycast no memo can
+     *  serve, so the search stops after the nearest few rather than casting across the
+     *  whole range*3 scan sphere. A door further out than this is a door the body should
+     *  walk to, not punch from here. */
+    private static final int DOOR_PROBE_LIMIT = 12;
     private static final int WALK_TARGET_CACHE_TICKS = 40; // 2s: cluster scoring is O(n * 125)
     /** ...and the cached winner is also dropped after this much travel, squared. The score
      *  is distance-weighted off the live eye, so two blocks of walking can already have
@@ -58,6 +64,7 @@ public final class TargetSelector {
     private final MinerSettings cfg;
     private final BlockScanner scanner;
     private final DescentGovernor descent;
+    private final AscentGovernor ascent;
     private final MinerExclusions exclusions;
     private final HeadDriver head;
     private final MinerDiagnostics diag;
@@ -73,6 +80,14 @@ public final class TargetSelector {
     private boolean stuckOverrideTick = false;
     private boolean stuckOverrideValid = false;
 
+    // Per-tick memo of the breakthrough door: read by the candidate passes, the break
+    // gate and the break watch, and they MUST see the same block or the gate opens on
+    // something no selector nominated.
+    private BlockPos doorTick = null;
+    private boolean doorTickValid = false;
+    /** Doors broken since the last genuine break. @see BreakthroughPolicy */
+    private int doorsOpened = 0;
+
     private BlockPos walkTargetCached = null;
     private int walkTargetCacheAge = 0;
     /** Where the player stood when the cached walk target was scored. */
@@ -86,19 +101,27 @@ public final class TargetSelector {
     private boolean walkTargetCachedViable = false;
 
     public TargetSelector(MinerSettings cfg, BlockScanner scanner, DescentGovernor descent,
-                          MinerExclusions exclusions, HeadDriver head, MinerDiagnostics diag) {
+                          MinerExclusions exclusions, HeadDriver head, MinerDiagnostics diag,
+                          AscentGovernor ascent) {
         this.cfg = cfg;
         this.scanner = scanner;
         this.descent = descent;
         this.exclusions = exclusions;
         this.head = head;
         this.diag = diag;
+        this.ascent = ascent;
     }
 
     public void reset() {
         walkTargetTick = null;
         walkTargetTickValid = false;
         stuckOverrideValid = false;
+        // Refills the door budget. reset() is called on module activation and on
+        // relocation, and both mean "this is a different mine now" — see
+        // BreakthroughPolicy for why nothing else refills it.
+        doorTick = null;
+        doorTickValid = false;
+        doorsOpened = 0;
         walkTargetCached = null;
         walkTargetCacheAge = 0;
         walkTargetCachedAtX = Double.MAX_VALUE;
@@ -121,6 +144,7 @@ public final class TargetSelector {
     public void startTick() {
         walkTargetTickValid = false;
         stuckOverrideValid = false;
+        doorTickValid = false;
     }
 
     /** Whether the last {@link #findWalkTarget()} found a genuine dense mass
@@ -415,6 +439,21 @@ public final class TargetSelector {
             candidates.add(new SweepAimController.Candidate(
                 pos.asLong(), head.yawTo(aimPoint, pos), head.pitchTo(aimPoint), costBias, breakTicks));
         }
+        // Nothing aimable, but something wanted is sitting behind something else: offer
+        // the door as the single candidate. One candidate is all the sweep needs — it
+        // flies the head there, the creep pushes the body in, and the break gate
+        // recognises the same memoized block. See BreakthroughPolicy.
+        if (candidates.isEmpty()) {
+            BlockPos door = breakthroughDoor();
+            if (door != null) {
+                Vec3d doorAim = scanner.visibleAimPoint(door);
+                if (doorAim != null) {
+                    candidates.add(new SweepAimController.Candidate(
+                        door.asLong(), head.yawTo(doorAim, door), head.pitchTo(doorAim),
+                        0f, scanner.evalAt(mc.player.getBlockPos(), door).breakTicks));
+                }
+            }
+        }
         return candidates;
     }
     /**
@@ -427,8 +466,13 @@ public final class TargetSelector {
      * MINING with nothing to do. Gating here guarantees an unworkable walk
      * target instead falls through to the walk/exclusion path (forward progress)
      * rather than flapping MINING<->WALKING while mining nothing.
+     *
+     * <p>"Ordinary" because the breakthrough door is deliberately NOT counted here:
+     * {@link #computeBreakthroughDoor} asks this method what a dead end is, so folding
+     * the door in would make the two mutually recursive. The public gate that does
+     * count it is {@link #hasMineableCandidate}.
      */
-    public boolean hasMineableCandidate() {
+    public boolean hasOrdinaryCandidate() {
         if (mc.player == null || mc.world == null) return false;
 
         Vec3d eyePos = mc.player.getEyePos();
@@ -462,6 +506,133 @@ public final class TargetSelector {
             return true;
         }
         return false;
+    }
+
+    /**
+     * Whether MINING has anything to do — an ordinary candidate, or a door to open.
+     *
+     * <p>The door has to be counted here as well as in {@link #collectAimCandidates},
+     * or the two disagree and the machine flaps MINING&lt;-&gt;WALKING while breaking
+     * nothing, which is the documented reason this gate exists at all.
+     */
+    public boolean hasMineableCandidate() {
+        return hasOrdinaryCandidate() || breakthroughDoor() != null;
+    }
+
+    /**
+     * The block to break in order to get at wanted mass that nothing can aim at.
+     *
+     * <p>Resolved at most once per tick and memoized, because three consumers read it
+     * — both candidate passes and the break gate — and a gate opening on a block the
+     * selectors did not nominate is a key held on something nobody decided to break.
+     *
+     * <p>Computes only on a dead-end tick and only while the budget lasts, so on an
+     * ordinary mining tick this costs one integer comparison. See
+     * {@link BreakthroughPolicy}.
+     */
+    public BlockPos breakthroughDoor() {
+        if (doorTickValid) return doorTick;
+        doorTickValid = true;
+        doorTick = computeBreakthroughDoor();
+        return doorTick;
+    }
+
+    /**
+     * The door already resolved this tick, without resolving one. The break gate and
+     * the break watch read this: they run on every tick, including the great majority
+     * that are not dead ends, and must not pay for a scan to be told "no door".
+     */
+    public BlockPos committedDoor() {
+        return doorTickValid ? doorTick : null;
+    }
+
+    /** Doors broken since the last genuine break — the diagnostics token. */
+    public int doorsOpened() {
+        return doorsOpened;
+    }
+
+    /** A door came down: spend one unit of budget. */
+    public void onDoorBroke() {
+        doorsOpened = BreakthroughPolicy.afterDoorBroke(doorsOpened);
+    }
+
+    /** A block the list wants came down: the episode paid off, refill. */
+    public void onGenuineBreak() {
+        doorsOpened = BreakthroughPolicy.afterGenuineBreak();
+    }
+
+    private BlockPos computeBreakthroughDoor() {
+        if (mc.player == null || mc.world == null) return null;
+        // Budget first: on a spent episode this is the whole cost of the feature.
+        if (!BreakthroughPolicy.mayOpen(true, doorsOpened)) return null;
+        // ...then the dead end. hasOrdinaryCandidate, NOT hasMineableCandidate — the
+        // latter calls back into this method. Both callers reach here only after their
+        // own pass came out empty, so this second scan runs on dead-end ticks and
+        // nowhere else, and its raycasts are served by the aim-point memo the first
+        // pass just filled.
+        if (hasOrdinaryCandidate()) return null;
+
+        Vec3d eyePos = mc.player.getEyePos();
+        BlockPos playerPos = mc.player.getBlockPos();
+        double rangeSq = cfg.range.get() * cfg.range.get();
+        boolean descend = descent.descendNow();
+        boolean digDownAllowed = descent.floorAllowed(findWalkTarget());
+        boolean dwelling = descent.dwelling();
+        double nearGateSq = cfg.nearMassGate() * cfg.nearMassGate();
+        int probed = 0;
+
+        for (BlockPos pos : scanner.blocks) {
+            if (probed >= DOOR_PROBE_LIMIT) break;
+            // Every filter hasOrdinaryCandidate applies, in its order — a door onto a
+            // block the sweep would drop anyway buys nothing and spends budget.
+            if (isStuckSkipped(pos)) continue;
+            if (!stanceAllows(pos, playerPos, digDownAllowed, dwelling)) continue;
+            double distSq = eyePos.squaredDistanceTo(Vec3d.ofCenter(pos));
+            if (distSq > rangeSq) continue;
+            if (descend && pos.getY() >= playerPos.getY() && distSq > nearGateSq) continue;
+            BlockEval e = scanner.evalAt(playerPos, pos);
+            if (e.state.isAir() || e.hardness < 0 || e.breakDelta <= 0f || !e.accessible) continue;
+            // ...except the last one, inverted. Only blocks refused for OCCLUSION have a
+            // door; anything the filters above dropped was dropped for a reason no
+            // amount of breaking can fix.
+            if (scanner.visibleAimPoint(pos) != null) continue;
+
+            probed++;
+            BlockPos door = scanner.findOccluder(eyePos, pos);
+            if (door != null && doorWorkable(door, playerPos, eyePos, rangeSq,
+                                             digDownAllowed, dwelling)) {
+                return door;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Whether this door may be broken. The list filter and the scan band are the only
+     * two gates a door is exempt from — everything below is either physics or a
+     * protection the user asked for, and overriding any of it would be doing through
+     * the breakthrough what the miner is forbidden through the sweep.
+     */
+    private boolean doorWorkable(BlockPos door, BlockPos playerPos, Vec3d eyePos,
+                                 double rangeSq, boolean digDownAllowed, boolean dwelling) {
+        // Held the crosshair on it and it did not break: server-protected, and it will
+        // not break this time either.
+        if (exclusions.stuckExcluded(door.asLong())) return false;
+        // The user drew a box. A door outside it is someone else's block.
+        if (!scanner.insideArea(door)) return false;
+        if (eyePos.squaredDistanceTo(Vec3d.ofCenter(door)) > rangeSq) return false;
+        BlockEval e = scanner.evalAt(playerPos, door);
+        if (e.state.isAir() || e.hardness < 0 || e.breakDelta <= 0f || !e.accessible) return false;
+        // Descent brakes: a door under the feet is still the ground under the feet.
+        if (!stanceAllows(door, playerPos, digDownAllowed, dwelling)) return false;
+        // The step a committed carve is sparing. Taking it out drops the landing and the
+        // body falls back exactly where it started. See AscentGovernor.
+        AscentGovernor.Carve carve = ascent.carve();
+        if (carve != null && door.equals(carve.step())) return false;
+        // And it has to be aimable itself, or this trades one unreachable block for
+        // another. A second layer of wall is opened by the NEXT dead-end tick, on the
+        // next unit of budget — never by recursing here.
+        return scanner.visibleAimPoint(door) != null;
     }
     /**
      * Diagnostics only: which {@link #hasMineableCandidate()} filter refuses
