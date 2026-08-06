@@ -806,8 +806,24 @@ git commit -m "feat(superminer): climb the cheapest of four routes, free steps f
 - Consumes: `AscentGovernor#ascendNow()` (already public).
 - Produces: `DescentGovernor#bindAscent(BooleanSupplier)`.
 
-**Context for the implementer.** Without this the miner gains a layer and immediately mines itself
-back down through the step it just made. `DescentGovernor`'s class javadoc carries a standing
+**Context for the implementer.** The window this protects is the **carve**, not the landing.
+
+> Corrected 2026-08-06, after the Task 2 review. This plan originally justified the change as
+> "otherwise the miner gains a layer and immediately mines itself back down", and that reasoning
+> was wrong: `AscentStepPolicy.stillAhead` requires `dy == 0`, and the floored feet Y crosses the
+> layer boundary on the way UP, so the carve is already gone before the body lands. The landing is
+> covered by a different brake — `LayerDwellPolicy.track` restarts on any feet-Y change, so
+> `dwelling` shuts the floor for at least `BURST_GAP_TICKS` after every climb.
+
+What is left uncovered, and what this task is actually for: while `remaining > 0` the body stands
+still on the old layer breaking three cells, feet Y constant, carve committed — and `floorAllowed`
+is wide open, because `DigDownPolicy.allowed` returns true whenever there is no near at-or-above
+walk target, which is the common case in free-Sweep MINING. Nothing stops the aim chain nominating
+the block under the body's own feet in the middle of that. Digging the take-off platform out from
+under yourself while cutting the landing is the failure; the step ahead is protected separately, by
+`stepRefuses` in `MinerStateMachine`.
+
+`DescentGovernor`'s class javadoc carries a standing
 instruction — "Every floor permission is combined in `floorAllowed` and nowhere else... Do not
 re-scatter it" — written after a permission added in one place slipped through three copies of it
 and was inert for three weeks. So this goes in `floorAllowed` and is delivered by injection, not
@@ -852,18 +868,24 @@ Add the setter directly below the constructor:
 In `floorAllowed`, insert immediately after the `if (mc.player == null) return true;` line:
 
 ```java
-        // A committed carve outranks every floor permission below. Without this the miner gains
-        // a layer and immediately mines itself back down through the step it just cut, which is
-        // not a slow failure — the step is one break away for the whole climb.
+        // A committed carve outranks every floor permission below. While the three cells are
+        // being cut the body stands still on the old layer, and DigDownPolicy hands the floor
+        // out freely whenever no near at-or-above walk target exists — so without this the aim
+        // chain can nominate the block under the body's own feet and dig the take-off platform
+        // away while the landing is still being opened. The step ahead is protected elsewhere
+        // (stepRefuses); this protects the ground the jump leaves from.
         if (ascending.getAsBoolean()) return false;
 ```
 
 Add to the class javadoc's bullet list of brakes, after the descent-commitment bullet:
 
 ```java
- *   <li><b>A committed carve</b> shuts the floor outright while the miner is climbing. It is the
- *       only brake here that is not about descending at all: the step being cut is one block from
- *       the crosshair for the whole climb, and a floor permission granted mid-carve undoes it.
+ *   <li><b>A committed carve</b> shuts the floor outright while the three cells of a climb are
+ *       being cut. It is the only brake here that is not about descending at all: the body stands
+ *       still on the old layer for that whole window, and the permission below hands out the
+ *       floor freely with no near walk target — so the take-off platform is exactly what would
+ *       get mined away. The landing needs no help from here: the layer dwell restarts on the
+ *       feet-Y change the hop itself causes.
 ```
 
 - [ ] **Step 3: Bind the two governors in `SuperMiner`**

@@ -267,9 +267,44 @@ The band arithmetic (which `dy` falls in which band) is tested wherever it lands
   the floor permission where it is. The only behavioural deltas are the new UP windows and the
   floor shut during a carve.
 
-## Known risk
+## Known risk: rule 4 is biased against firing, and the bias is structural
 
-Rule 4 is behaviour nobody has seen in-game. `carvable` is restrictive (a solid step ahead, three
-clearable cells, nothing `BLOCKED`), `dwelling` paces it and `depth <= 0` caps it — but if the bot
-climbs too eagerly, rule 4 is the term to tighten, and the `m<up>/<here>/<down>` readout is what
-says by how much.
+> Written before implementation: "if the bot climbs too eagerly, rule 4 is the term to tighten."
+> **That was backwards.** Corrected 2026-08-06 after the whole-branch review, which found the bias
+> runs the other way and named the reason.
+
+The self-normalisation argument above says two counts taken the same way over the same geometry
+saturate together. It has an unstated second half: they must also be **worked** the same way. They
+are not.
+
+- **The `-2` layer is structurally never mined.** Reaching it requires breaking `-1` under the
+  body first, which drops the body a layer and re-bases every band. So within any one stance
+  `massDown` has a hard floor of roughly one intact layer — at the default `range 4.5` the disc
+  `dx² + dz² <= 20.25` is 69 columns, so `massDown >= ~69` essentially always, against a maximum
+  of 138.
+- **The `+2..+3` band is actively harvested.** Ceiling reach made overhead mining routine and the
+  sweep works it, so `massUp` decays as a layer is mined.
+
+The comparison therefore starts tied in fresh rock and drifts *against* UP as the miner does its
+job — the opposite of when climbing is the right move. Rule 4 fires where the geometry itself is
+unusual: an area-mode box floor, a natural ledge or cave, a bottom someone else excavated.
+
+**The feature does not depend on it.** Rule 2 — the depth cap escalating to a climb — needs no mass
+comparison and fires exactly where this module's history says it should: the bottomed-out cap that
+previously had nowhere to escalate to. That is the real deliverable.
+
+### Falsifying this in one look
+
+Read `asc <word> m<up>/<here>/<down>` against the `depth` token:
+
+- **Rule 4 healthy** — the third number visibly moves and sometimes drops below the first, and at
+  least one climb window carries a `depth` **strictly below the cap**. Only rule 4 can produce
+  that, since rule 2 requires `depth >= max-descent-depth`.
+- **Rule 4 dead** — the third number never falls below ~69, the first is always at or under it,
+  `off:mass` in every window, and every climb coincides with `depth N/5` at or past the cap. A
+  readout of `m<any>/<any>/138` window after window is "the floor is always there" reappearing
+  inside a comparison instead of inside a threshold — the same signal, one abstraction up.
+
+**If every non-`off:mass` word in a session sits beside a capped `depth`, rule 4 contributed
+nothing.** The honest fix then is to compare `massUp` against `massHere` alone — the band the body
+can actually work — and keep `massDown` as instrumentation only.
