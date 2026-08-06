@@ -63,17 +63,19 @@ class CeilingStancePolicyTest {
     @Test
     void every_guard_has_its_own_word() {
         assertEquals(CeilingStancePolicy.OFF_CFG,
-            CeilingStancePolicy.stateWord(false, true, true, false, true));
+            CeilingStancePolicy.stateWord(false, true, false, true, false, true));
         assertEquals(CeilingStancePolicy.OFF_AIM,
-            CeilingStancePolicy.stateWord(true, false, true, false, true));
+            CeilingStancePolicy.stateWord(true, false, false, true, false, true));
+        assertEquals(CeilingStancePolicy.OFF_CARVE,
+            CeilingStancePolicy.stateWord(true, true, true, true, false, true));
         assertEquals(CeilingStancePolicy.OFF_NONE,
-            CeilingStancePolicy.stateWord(true, true, false, false, true));
+            CeilingStancePolicy.stateWord(true, true, false, false, false, true));
         assertEquals(CeilingStancePolicy.UNDER,
-            CeilingStancePolicy.stateWord(true, true, true, true, true));
+            CeilingStancePolicy.stateWord(true, true, false, true, true, true));
         assertEquals(CeilingStancePolicy.OFF_FOOT,
-            CeilingStancePolicy.stateWord(true, true, true, false, false));
+            CeilingStancePolicy.stateWord(true, true, false, true, false, false));
         assertEquals(CeilingStancePolicy.WALK,
-            CeilingStancePolicy.stateWord(true, true, true, false, true));
+            CeilingStancePolicy.stateWord(true, true, false, true, false, true));
     }
 
     @Test
@@ -82,30 +84,44 @@ class CeilingStancePolicyTest {
         // there would name a guard that never fired. Same requirement
         // VerticalChoicePolicy.refusalWord carries.
         assertEquals(CeilingStancePolicy.UNDER,
-            CeilingStancePolicy.stateWord(true, true, true, true, false));
+            CeilingStancePolicy.stateWord(true, true, false, true, true, false));
+    }
+
+    @Test
+    void a_committed_carve_outranks_every_goal_the_stance_could_have() {
+        // Two of a carve's three cells sit at feet+2, so this stance engages on them —
+        // and on the headroom cell, which is the OWN column, it would engage as UNDER
+        // and stand the body down. tickStepHop takes off on the creep's forward press,
+        // so standing down there is how a climb loses its horizontal velocity.
+        assertEquals(CeilingStancePolicy.OFF_CARVE,
+            CeilingStancePolicy.stateWord(true, true, true, true, true, true));
+        assertEquals(CeilingStancePolicy.OFF_CARVE,
+            CeilingStancePolicy.stateWord(true, true, true, false, false, false));
     }
 
     @Test
     void the_guard_order_holds_over_the_whole_input_space() {
         // Sweep every combination and assert the word is the FIRST failing guard in
         // the driver's own order, not merely a word consistent with the inputs.
-        for (int bits = 0; bits < 32; bits++) {
+        for (int bits = 0; bits < 64; bits++) {
             boolean enabled = (bits & 1) != 0;
             boolean aimOverhead = (bits & 2) != 0;
-            boolean haveGoal = (bits & 4) != 0;
-            boolean under = (bits & 8) != 0;
-            boolean footed = (bits & 16) != 0;
+            boolean carving = (bits & 4) != 0;
+            boolean haveGoal = (bits & 8) != 0;
+            boolean under = (bits & 16) != 0;
+            boolean footed = (bits & 32) != 0;
 
             String expected;
             if (!enabled) expected = CeilingStancePolicy.OFF_CFG;
             else if (!aimOverhead) expected = CeilingStancePolicy.OFF_AIM;
+            else if (carving) expected = CeilingStancePolicy.OFF_CARVE;
             else if (!haveGoal) expected = CeilingStancePolicy.OFF_NONE;
             else if (under) expected = CeilingStancePolicy.UNDER;
             else if (!footed) expected = CeilingStancePolicy.OFF_FOOT;
             else expected = CeilingStancePolicy.WALK;
 
             assertEquals(expected,
-                CeilingStancePolicy.stateWord(enabled, aimOverhead, haveGoal, under, footed),
+                CeilingStancePolicy.stateWord(enabled, aimOverhead, carving, haveGoal, under, footed),
                 "bits=" + bits);
         }
     }

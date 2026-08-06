@@ -1907,6 +1907,15 @@ public final class MinerStateMachine {
             recordRoof(CeilingStancePolicy.OFF_CFG, false);
             return false;
         }
+        // A committed carve owns the body. Two of its three cells sit at feet+2, so this
+        // stance engages on them — and the headroom cell is the OWN column, where it would
+        // engage as UNDER and stand the body down on exactly the ticks tickStepHop needs
+        // the creep's forward press to take off with. Hand the tick back rather than
+        // reinvent the run-up: the carve carries its own deadline.
+        if (ascent.carve() != null) {
+            recordRoof(CeilingStancePolicy.OFF_CARVE, false);
+            return false;
+        }
         BlockPos goal = ceilingGoal();
         if (goal == null) {
             recordRoof(CeilingStancePolicy.OFF_NONE, false);

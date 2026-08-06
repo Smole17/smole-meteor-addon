@@ -73,6 +73,12 @@ public final class CeilingStancePolicy {
     public static final String OFF_CFG = "off:cfg";
     /** The committed aim is not overhead: the creep owns this tick, as it always did. */
     public static final String OFF_AIM = "off:aim";
+    /** A step carve is committed, so the body belongs to the climb. Two of a carve's
+     *  cells sit at {@code feet+2} and would otherwise engage this stance — and the one
+     *  in the own column would engage it as {@link #UNDER}, standing the body down at
+     *  exactly the moment {@code tickStepHop} needs the creep's forward press to take
+     *  off with ("the take-off is correct by construction"). */
+    public static final String OFF_CARVE = "off:carve";
     /** Nothing overhead inside the working sector has a column the body could stand in. */
     public static final String OFF_NONE = "off:none";
     /** Already under the goal. The terminal state, and the correct answer — pressing
@@ -97,14 +103,16 @@ public final class CeilingStancePolicy {
      *
      * @param enabled     the settings that gate the creep also permit the stance
      * @param aimOverhead {@link #engages} held for this tick's committed aim
+     * @param carving     a step carve is committed, so the climb owns the body
      * @param haveGoal    a standable overhead column was found in the sector
      * @param under       {@link #underneath} that goal
      * @param footed      {@code StepDownPolicy.mayAdvance} permits the next cell
      */
-    public static String stateWord(boolean enabled, boolean aimOverhead,
+    public static String stateWord(boolean enabled, boolean aimOverhead, boolean carving,
                                    boolean haveGoal, boolean under, boolean footed) {
         if (!enabled) return OFF_CFG;
         if (!aimOverhead) return OFF_AIM;
+        if (carving) return OFF_CARVE;
         if (!haveGoal) return OFF_NONE;
         if (under) return UNDER;
         if (!footed) return OFF_FOOT;
