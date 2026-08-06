@@ -1885,17 +1885,18 @@ public final class MinerStateMachine {
      * would carry the body past the step instead of onto it.
      *
      * <p>The arc is advanced BEFORE the carve is re-read, and that order is load-bearing.
-     * {@link AscentGovernor} drops the carve the instant the feet's Y changes — the layer
-     * dwell restarts on any change of feet Y, including the one the hop itself causes, and
-     * {@code LayerDwellPolicy}'s unconditional gap ({@code BURST_GAP_TICKS}, 12) happens to
-     * equal {@link ClimbPolicy#HOP_TICKS}, so {@code ascent.carve()} reads null for
-     * essentially the whole flight, not just the tick it lands. Reading the carve first would
-     * discard {@link #stepHop}'s bookkeeping — its ticks remaining, its attempt count — one
-     * tick after take-off on almost every real hop, which is exactly the "starts jumping and
-     * hangs" failure this whole model exists to prevent. Asking the arc first means a flight
-     * already in progress is never re-decided by a carve that vanished for a reason that has
-     * nothing to do with whether the jump is still good. {@link Walker#moveToward} is the
-     * sibling this mirrors and it asks the same way, for the same reason.
+     * {@code step} names a cell on the OLD layer, and {@link AscentStepPolicy#stillAhead}'s
+     * {@code dy == 0} requirement — checked in {@code AscentGovernor#compute}'s
+     * {@code step != null} branch — drops the carve the moment the hop's floored feet Y
+     * leaves that layer, which a jump crosses on the way UP, well before touchdown, not just
+     * on landing. So {@code ascent.carve()} reads null for essentially the whole flight, not
+     * just the tick it lands. Reading the carve first would discard {@link #stepHop}'s
+     * bookkeeping — its ticks remaining, its attempt count — one tick after take-off on
+     * almost every real hop, which is exactly the "starts jumping and hangs" failure this
+     * whole model exists to prevent. Asking the arc first means a flight already in progress
+     * is never re-decided by a carve that vanished for a reason that has nothing to do with
+     * whether the jump is still good. {@link Walker#moveToward} is the sibling this mirrors
+     * and it asks the same way, for the same reason.
      *
      * <p>This method is the only MINING driver that ever presses {@code jumpKey}, which makes
      * it the only thing that can put it back down. The ordinary creep body below writes
@@ -2194,10 +2195,10 @@ public final class MinerStateMachine {
      * creep never trundles around the pit rim (and the dig-down stance returns before
      * the creep is reached at all).
      *
-     * <p>The band is {@link CreepProbePolicy}'s, not the body's own 1x2 slot. Probing
-     * only the feet and eye cells is what produced {@code fwd 0%} for a whole session
-     * once the body slot had been cleared and the remaining mass sat at {@code feet+2}
-     * and above — see that class for the full reading of it.
+     * <p>The band is the body's own 1x2 slot. It probed {@code feet+2} and {@code feet+3}
+     * too between 2026-08-05 and 2026-08-06; that half moved to
+     * {@link CeilingStancePolicy}, which walks the body UNDER overhead mass rather than
+     * toward it and so cannot stop short of it. See {@link CreepProbePolicy}.
      */
     private boolean wallInFront() {
         if (mc.player == null || scanner.blockSet.isEmpty()) return false;
@@ -2221,17 +2222,6 @@ public final class MinerStateMachine {
             BlockPos feetCell = BlockPos.ofFloored(ax, feetY, az);
             BlockPos eyeCell = BlockPos.ofFloored(ax, eyeY, az);
             if (scanner.blockSet.contains(feetCell) || scanner.blockSet.contains(eyeCell)) return true;
-            // ...and the rest of the worked band above them. Nothing collides with a
-            // ceiling, so this half of the probe carries its own stop condition: it goes
-            // quiet once the body is under the mass, or the creep would walk straight out
-            // from under the shelf it is mining. See CreepProbePolicy.
-            for (int dy = CreepProbePolicy.OVERHEAD_MIN; dy <= CreepProbePolicy.PROBE_ABOVE; dy++) {
-                if (!CreepProbePolicy.counts(dy, d)) continue;
-                if (scanner.blockSet.contains(
-                        new BlockPos(feetCell.getX(), feetCell.getY() + dy, feetCell.getZ()))) {
-                    return true;
-                }
-            }
             // Stop at the first cell the body cannot pass and we will never break.
             // The probe reads the mine set straight THROUGH solid matter, so without
             // this a perfectly good block three cells away — behind a bedrock rim, an
