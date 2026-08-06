@@ -98,6 +98,19 @@ public final class MinerDiagnostics {
     public String doorBlockId = null;
     public int doorDx, doorDy, doorDz;
     public int fwdTicks = 0;                   // MINING ticks the creep-into-wall pressed forward
+    /**
+     * The ceiling-stance readout, and the reason it cannot be inferred from {@code fwd}.
+     *
+     * <p>{@code fwdTicks} counts ticks the CREEP pressed forward, and on every tick the
+     * stance owns, the creep never runs — so a working stance and a dead one both read
+     * {@code fwd 0%}. This is the stance's own half of the same measurement.
+     *
+     * <p>{@code roofState} is the important one. Read beside {@code ceil} in {@code shape}
+     * (breaks in the 3x3 of columns overhead): {@code roof 0% off:none} with a non-zero
+     * {@code ceil} is the 2026-08-06 bug back — the head working a ceiling the body is not
+     * standing under.
+     */
+    public int roofTicks = 0;
     /** MINING ticks the creep found a face to eat into and was held back anyway, because
      *  the cell ahead had no floor and this layer had not yet been worked its dwell. Read
      *  as a pair with {@code fwd}: the two together account for every tick there was a wall
@@ -133,6 +146,11 @@ public final class MinerDiagnostics {
      * source of truth and is unit-tested; {@code AscentGovernor} names the silent causes.
      */
     public String ascState = "off";
+    /** Live ceiling-stance word — see {@link CeilingStancePolicy}. Deliberately NOT
+     *  cleared in {@link #clearWindow()}, for the same reason {@code ascState} is not:
+     *  the window boundary falls on an arbitrary tick and a blanked word reads as a
+     *  state that never occurred. */
+    public String roofState = CeilingStancePolicy.OFF_AIM;
     /** Layers actually gained this window — feet Y above the step it took off from.
      *  Written by {@code MinerStateMachine#tickStepHop}, on the tick its {@code HopArc}
      *  reports {@code Phase.LANDED} — deliberately NOT by {@code AscentGovernor}, whose own
@@ -644,6 +662,7 @@ public final class MinerDiagnostics {
         double easesPerBlock = broke > 0 ? (double) transitions / broke : 0.0;
         double avgCand = miningTicks > 0 ? (double) candSum / miningTicks : 0.0;
         int fwdPct = miningTicks > 0 ? fwdTicks * 100 / miningTicks : 0;
+        int roofPct = miningTicks > 0 ? roofTicks * 100 / miningTicks : 0;
         int frontPct = miningTicks > 0 ? frontDrillTicks * 100 / miningTicks : 0;
         // Depth-cap readout: "layers-below-top / cap c<pct>", where pct is the share
         // of the window the cap actually refused the floor. Both halves are needed:
@@ -762,7 +781,7 @@ public final class MinerDiagnostics {
             + BreakGatePolicy.offenderTag(doorBlockId, doorDx, doorDy, doorDz);
         ChatUtils.info("[SM diag %.1fs] %.1f BPS (down %d / flat %d) | eases/blk %.1f snap %d/%d | "
                 + "head %.0f deg/s | "
-                + "stall %d | state M%d W%d I%d flips %d | shape %s | fwd %d%% ledge %d front %d%% sub %d reseed %d turn %s depth %s "
+                + "stall %d | state M%d W%d I%d flips %d | shape %s | fwd %d%% ledge %d roof %d%% %s front %d%% sub %d reseed %d turn %s depth %s "
                 + "| dwell %s | cand~%.1f | stuck %d/%d | latch %d xtgt %d "
                 + "| dead %s | hd %s | yaw %.0f pitch %.0f..%.0f | spd %.1f b/s | dist %.1f "
                 + "| air %d%% jmp %d takeoff %d dY %+.1f Yrng %.1f "
@@ -770,7 +789,8 @@ public final class MinerDiagnostics {
             elapsed / 1000.0, bps, brokeDown, brokeFlat, easesPerBlock,
             snaps, transitions, headDegPerSec,
             stallTicks, miningTicks, walkingTicks, idleTicks,
-            stateFlips, shapeStr, fwdPct, ledgeHolds, frontPct, subCubeTicks, reseeds, turnStr,
+            stateFlips, shapeStr, fwdPct, ledgeHolds, roofPct, roofState,
+            frontPct, subCubeTicks, reseeds, turnStr,
             depthStr, dwellStr,
             avgCand, stuckExcluded, exclusions.stuckSize(), latchTicks,
             noBlockTargetTicks, deadStr, headShape, yawMax - yawMin, pitchMin, pitchMax,
@@ -803,7 +823,7 @@ public final class MinerDiagnostics {
         ceilingBreaks = 0;
         miningTicks = walkingTicks = idleTicks = 0;
         stateFlips = stallTicks = transitions = snaps = 0;
-        candSum = walkPastReachable = approachHolds = fwdTicks = ledgeHolds = 0;
+        candSum = walkPastReachable = approachHolds = fwdTicks = ledgeHolds = roofTicks = 0;
         doorsBroke = doorMissTicks = 0;
         doorBlockId = null;
         cursorGrabs = 0;
