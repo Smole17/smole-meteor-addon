@@ -12,7 +12,11 @@ import java.util.Map;
  * there seconds later is watching.
  *
  * <p>Pure; the caller supplies the entity ids currently inside the radius, so the
- * distance test and the entity list stay on the Minecraft side.
+ * distance test and the entity list stay on the Minecraft side. Friends are filtered
+ * out there too and never appear here at all — which is also why a player added to
+ * the friends list mid-dwell simply loses their accumulated time: they drop out of
+ * the supplied list, and the {@code retainAll} below evicts them like anyone who
+ * walked away.
  */
 public final class ProximityProbe {
 

@@ -749,6 +749,7 @@ public class SuperMiner extends Module {
             cfg.failsafeRotationCheck.get(),
             cfg.failsafeTeleportCheck.get(),
             cfg.failsafeProximityCheck.get(),
+            cfg.failsafeIgnoreFriends.get(),
             cfg.failsafeWorldChangeCheck.get(),
             cfg.failsafeServerScreenCheck.get(),
             cfg.failsafeChatCheck.get(),

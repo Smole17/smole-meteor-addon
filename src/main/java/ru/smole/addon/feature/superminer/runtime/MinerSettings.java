@@ -103,6 +103,7 @@ public final class MinerSettings {
     public final Setting<Boolean> failsafeRotationCheck;
     public final Setting<Boolean> failsafeTeleportCheck;
     public final Setting<Boolean> failsafeProximityCheck;
+    public final Setting<Boolean> failsafeIgnoreFriends;
     public final Setting<Boolean> failsafeWorldChangeCheck;
     public final Setting<Boolean> failsafeDesktopAlert;
     public final Setting<Boolean> failsafeServerScreenCheck;
@@ -490,6 +491,19 @@ public final class MinerSettings {
             .description("Trip when another player has stood close for the hold time. OFF by default: on a shared public mine somebody is always nearby, and pausing every few minutes is a pattern of its own.")
             .defaultValue(false)
             .visible(failsafe::get)
+            .build()
+        );
+
+        // Stricter visibility than the .visible(failsafe::get) every other row in
+        // this group uses, and deliberately so: those are independent detectors,
+        // while this one only modifies failsafe-player-nearby — which is itself off
+        // by default. Showing it while that check is off would advertise a knob that
+        // changes nothing.
+        failsafeIgnoreFriends = sgFailsafe.add(new BoolSetting.Builder()
+            .name("failsafe-ignore-friends")
+            .description("Do not count players on your Meteor friends list toward failsafe-player-nearby. The detector exists to catch somebody watching, and a friend standing in a shared mine is the one nearby player who is not that. Note that Meteor matches a friend by NAME, not by UUID: on a server with nick or disguise plugins a stranger wearing a friend's name inherits the exemption, so turn this off there.")
+            .defaultValue(true)
+            .visible(() -> failsafe.get() && failsafeProximityCheck.get())
             .build()
         );
 

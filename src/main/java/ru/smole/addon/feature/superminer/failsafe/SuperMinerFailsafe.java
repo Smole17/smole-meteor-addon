@@ -8,6 +8,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.function.Consumer;
 
+import meteordevelopment.meteorclient.systems.friends.Friends;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.network.AbstractClientPlayerEntity;
 import net.minecraft.client.network.ClientPlayerEntity;
@@ -54,6 +55,9 @@ public final class SuperMinerFailsafe {
         boolean rotationCheck,
         boolean teleportCheck,
         boolean proximityCheck,
+        /** Skip players on Meteor's friends list when deciding who is standing
+         *  nearby. Only meaningful while {@link #proximityCheck} is on. */
+        boolean ignoreFriends,
         boolean worldChangeCheck,
         boolean serverScreenCheck,
         boolean chatCheck,
@@ -494,7 +498,13 @@ public final class SuperMinerFailsafe {
         List<Integer> nearby = new ArrayList<>();
         for (AbstractClientPlayerEntity other : mc.world.getPlayers()) {
             if (other == self) continue;
-            if (other.squaredDistanceTo(self) <= radiusSq) nearby.add(other.getId());
+            if (other.squaredDistanceTo(self) > radiusSq) continue;
+            // The distance test gates the friends lookup, never the reverse.
+            // getPlayers() is every player on the server, while isFriend is a
+            // linear scan of the friends list with a string compare per entry;
+            // only the handful actually inside the radius pay for it.
+            if (cfg.ignoreFriends() && Friends.get().isFriend(other)) continue;
+            nearby.add(other.getId());
         }
         if (proximityProbe.tick(nearby, nowMs, cfg.proximityHoldMs())) {
             arbiter.suspect(FailsafeType.PLAYER_NEARBY, nowMs, cfg.reactDelayMs(), cfg.reactDelayRandomMs());
