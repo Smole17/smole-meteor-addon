@@ -125,8 +125,8 @@ public final class AscentStepPolicy {
     public static final String OFF_CFG = "off:cfg";
     /** Not MINING: the aim slot, the break gate and the hop are all MINING-only. */
     public static final String OFF_STATE = "off:state";
-    /** The layer dwell or a live descend decision is holding — what a correctly paced,
-     *  WORKING ascent looks like for most of every layer. */
+    /** The layer dwell is holding — what a correctly paced, WORKING ascent looks like for
+     *  most of every layer. */
     public static final String OFF_DWELL = "off:dwell";
     /** The forward creep is not running ({@code creep-into-wall} off, or
      *  {@code pause-mining-while-moving} on), so there would be no run-up to jump with. */

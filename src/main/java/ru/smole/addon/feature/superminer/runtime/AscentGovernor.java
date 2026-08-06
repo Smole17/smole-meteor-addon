@@ -30,14 +30,20 @@ import java.util.function.BooleanSupplier;
  * dead-trigger outcome both removed predecessors died of. <b>A signal that is always present
  * is not a signal.</b>
  *
- * <p>What is counted instead is the BODY SLOT — the cells at the feet and one above them —
- * so the trigger means "the face at my own working level is worked out", which is what
- * actually justifies climbing. See {@link #measureMass}.
+ * <p>What shipped instead counted the BODY SLOT — the cells at the feet and one above them —
+ * against a fixed threshold, so the trigger meant "the face at my own working level is worked
+ * out". That never fired either: a mine's tunnel walls saturate the count on the fourth block
+ * of the loop, every tick, forever — the defect this class was rewritten to fix. Since
+ * 2026-08-06 there is no threshold to saturate against: {@link #measureMass} still counts that
+ * same body slot, now as one of three bands (also above and below it), and
+ * {@link VerticalChoicePolicy#choose} decides by comparing the three instead of testing one
+ * against a constant.
  *
- * <p><b>It holds no decision.</b> The geometry and the trigger arithmetic are
- * {@link AscentStepPolicy}; the jump is {@code ClimbPolicy}; the pace is
- * {@code DescentGovernor#dwelling}. What is left here is the world probes and the memo, which
- * is exactly the split that makes {@code DescentGovernor} untestable and everything it decides
+ * <p><b>It holds no decision.</b> The decision is {@link VerticalChoicePolicy}'s; the carve
+ * geometry is {@link AscentStepPolicy}'s; the jump is {@code ClimbPolicy}; the pace is
+ * {@code DescentGovernor#dwelling}. What is left here is the world probes and the memo —
+ * {@link #measureMass} for the measurement, {@link #probeAt} for feasibility — which is
+ * exactly the split that makes {@code DescentGovernor} untestable and everything it decides
  * tested.
  *
  * <p><b>Why the column is frozen.</b> The head roams the sweep sector while the body creeps
@@ -180,18 +186,14 @@ public final class AscentGovernor {
         if (cooldownTicks > 0) cooldownTicks--;
 
         // A completed climb used to be diagnosed right here, on the tick the feet settled
-        // onto the new layer — it never actually fired. compute()'s own dwell veto (reached
-        // through carve() below) clears `step` from the very first tick the feet's Y changes
-        // AT ALL, because LayerDwellPolicy restarts the layer clock on any change of feet Y
-        // and its unconditional BURST_GAP_TICKS gap (12) happens to equal
-        // ClimbPolicy.HOP_TICKS (12) — so the carve is gone for essentially the whole flight,
-        // not just the landing tick. stillAhead's Y-equality check (below, in compute()) is a
-        // second, independent route to the same place: a jump's floored feet Y crosses the
-        // layer boundary on the way UP as well as on the way down, well before touchdown. By
-        // the time isOnGround() is true again, `step` had already been null for most of the
-        // arc. The one place that still has the take-off floor once the carve is gone is the
-        // arc itself; the completed-climb count now lives in
-        // {@code MinerStateMachine#tickStepHop}, the tick HopArc reports Phase.LANDED.
+        // onto the new layer — it never actually fired. `step` names a cell on the OLD layer,
+        // and stillAhead's dy == 0 requirement (checked in the `step != null` branch of
+        // compute(), below) drops it the moment the feet's floored Y leaves that layer — which
+        // a jump crosses on the way UP, well before touchdown, not just on landing. By the time
+        // isOnGround() is true again, `step` had already been null for most of the arc. The one
+        // place that still has the take-off floor once the carve is gone is the arc itself; the
+        // completed-climb count now lives in {@code MinerStateMachine#tickStepHop}, the tick
+        // HopArc reports Phase.LANDED.
         if (commitTicks > 0 && --commitTicks == 0) {
             abandon();
         }

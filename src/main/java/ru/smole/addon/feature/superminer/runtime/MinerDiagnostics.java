@@ -117,20 +117,20 @@ public final class MinerDiagnostics {
      * 45 consecutive windows of an unchanging state word, and nothing else in the log could
      * have said so.
      *
-     * <p>Eleven words, and no two live paths share one — a word that stands for three
+     * <p>Twelve words, and no two live paths share one — a word that stands for three
      * different things is a readout that cannot be read. {@code off} (no player/world yet —
      * the only genuinely uninformative case), {@code off:cfg} (the setting is off, or the feet
-     * band does not govern), {@code off:state} (not MINING), {@code off:dwell} (the
-     * descent/dwell veto is holding — what a correctly paced, WORKING ascent looks like for
-     * most of every layer, not a failure), {@code off:creep} (the forward creep is not
-     * running, so there would be no run-up to jump with), {@code off:work} (the body slot at
-     * the miner's own working level still has work in it — the term that dominates a healthy
-     * session), {@code off:drift} (the body left its own frozen column, so the commitment was
-     * realigned away — routine, not a failure), {@code cool} (the column ahead is inside its
-     * post-abandon cooldown), {@code arm} (the trigger fired and the column ahead is genuinely
-     * not carvable), {@code c n/3} (carving, n of 3 cells still solid) or {@code hop} (the
-     * carve is done; only the jump is left). {@code AscentStepPolicy#stateWord} is the source
-     * of truth and is unit-tested; {@code AscentGovernor} names the silent causes.
+     * band does not govern), {@code off:state} (not MINING), {@code off:dwell} (the layer pace
+     * is holding — what a correctly paced, WORKING ascent looks like for most of every layer,
+     * not a failure), {@code off:creep} (the forward creep is not running, so there would be no
+     * run-up to jump with), {@code off:mass} (the vertical comparison lost — the term that
+     * dominates a healthy session), {@code off:top} (the feet are at or above the tracked top
+     * of the mine), {@code off:drift} (the body left its own frozen column, so the commitment
+     * was realigned away — routine, not a failure), {@code cool} (the column ahead is inside
+     * its post-abandon cooldown), {@code arm} (the trigger fired and the column ahead is
+     * genuinely not carvable), {@code c n/3} (carving, n of 3 cells still solid) or {@code hop}
+     * (the carve is done; only the jump is left). {@code AscentStepPolicy#stateWord} is the
+     * source of truth and is unit-tested; {@code AscentGovernor} names the silent causes.
      */
     public String ascState = "off";
     /** Layers actually gained this window — feet Y above the step it took off from.
@@ -190,6 +190,14 @@ public final class MinerDiagnostics {
     public static final double HEAD_STILL_DEG = 1.0, HEAD_SNAP_DEG = 15.0;
     public int stuckExcluded = 0;              // unbreakable blocks excluded this window
     public int frontDrillTicks = 0;            // MINING ticks the front-drill preemption supplied the aim
+    /**
+     * MINING ticks the sub-cube commit held the aim on a target smaller than a block
+     * (skull, slab, pot). Zero in an ordinary stone mine — nothing there is sub-cube —
+     * so a non-zero {@code sub} is the tell that the head is working decoration, and a
+     * {@code sub} that climbs while BPS stays flat is a small target the crosshair is
+     * on and the tool is not getting through. See {@code SubCubeAimPolicy}.
+     */
+    public int subCubeTicks = 0;
     public int reseeds = 0;                    // mid-episode sweep-face re-seeds (stale-face re-aims)
     // The worth veto, printed as "turn <refused>/<rescued>". Refused = the miner
     // walked away from the face; rescued = pick() vetoed its winner but the wider
@@ -724,7 +732,7 @@ public final class MinerDiagnostics {
             + BreakGatePolicy.offenderTag(doorBlockId, doorDx, doorDy, doorDz);
         ChatUtils.info("[SM diag %.1fs] %.1f BPS (down %d / flat %d) | eases/blk %.1f snap %d/%d | "
                 + "head %.0f deg/s | "
-                + "stall %d | state M%d W%d I%d flips %d | shape %s | fwd %d%% ledge %d front %d%% reseed %d turn %s depth %s "
+                + "stall %d | state M%d W%d I%d flips %d | shape %s | fwd %d%% ledge %d front %d%% sub %d reseed %d turn %s depth %s "
                 + "| dwell %s | cand~%.1f | stuck %d/%d | latch %d xtgt %d "
                 + "| dead %s | hd %s | yaw %.0f pitch %.0f..%.0f | spd %.1f b/s | dist %.1f "
                 + "| air %d%% jmp %d takeoff %d dY %+.1f Yrng %.1f "
@@ -732,7 +740,7 @@ public final class MinerDiagnostics {
             elapsed / 1000.0, bps, brokeDown, brokeFlat, easesPerBlock,
             snaps, transitions, headDegPerSec,
             stallTicks, miningTicks, walkingTicks, idleTicks,
-            stateFlips, shapeStr, fwdPct, ledgeHolds, frontPct, reseeds, turnStr,
+            stateFlips, shapeStr, fwdPct, ledgeHolds, frontPct, subCubeTicks, reseeds, turnStr,
             depthStr, dwellStr,
             avgCand, stuckExcluded, exclusions.stuckSize(), latchTicks,
             noBlockTargetTicks, deadStr, headShape, yawMax - yawMin, pitchMin, pitchMax,
@@ -782,7 +790,7 @@ public final class MinerDiagnostics {
         // window boundary would hand the veto back to a head still parked on dead mass
         // once a second for as long as it lasted. See DeadAimPolicy#clearWindow.
         if (deadAim != null) deadAim.clearWindow();
-        stuckExcluded = frontDrillTicks = reseeds = turnRefusals = turnVetoRescued = 0;
+        stuckExcluded = frontDrillTicks = subCubeTicks = reseeds = turnRefusals = turnVetoRescued = 0;
         turnRefusedHarvest = turnRefusedAngle = 0f;
         turnVetoOffTicks = turnParkTicks = 0;
         headTravelDeg = 0;

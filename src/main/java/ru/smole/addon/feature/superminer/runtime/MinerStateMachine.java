@@ -457,6 +457,7 @@ public final class MinerStateMachine {
         pinTargetId = Long.MIN_VALUE;
         pinTriedId = Long.MIN_VALUE;
         subCubeCommitId = Long.MIN_VALUE;
+        head.aimTremorScale = 1f;
         stallAnchor = null;
         walkingStuckTicks = 0;
         progressDest = null;
@@ -802,7 +803,17 @@ public final class MinerStateMachine {
             // never trips the movement watchdog. Count zero-break MINING ticks and
             // unstick on the same path. Paused-while-moving does not count (we are
             // not trying to break then).
-            if (breakPaused) noBreakMiningTicks = 0; else noBreakMiningTicks++;
+            // ...and neither does a tick spent BREAKING a sub-cube target. The watchdog
+            // counts ticks, and its 30 is a wedge threshold borrowed from a mine where
+            // every block falls in one or two — but a player head is hardness 1.0 with
+            // no preferred tool, i.e. about thirty ticks of honest work. Holding the
+            // crosshair on one until it breaks (the whole point of the commit) therefore
+            // walks straight into the backstop and gets the block excluded on the tick it
+            // was about to fall. A tick with the crosshair resting on the committed block
+            // is progress by definition, so it is not a stall tick. The raycast is behind
+            // the latch, which is unset in any ordinary mine.
+            if (breakPaused || breakingCommittedSubCube()) noBreakMiningTicks = 0;
+            else noBreakMiningTicks++;
             // Cheaper-than-walking re-aim: a frozen sweepFaceYaw goes stale as the
             // sweep+creep bore the corridor forward (face points into the dug pocket,
             // mass has shifted to the side → glide crosses air/rim → 0 breaks). Every
@@ -1104,9 +1115,14 @@ public final class MinerStateMachine {
             }
         }
 
-        // STEP CARVE (up). The mirror of the own-column dig above, one rung below it: a
-        // descent decision outranks a climb, and AscentGovernor already refuses to arm while
-        // descendNow() holds, so the ordering only makes explicit what cannot happen anyway.
+        // STEP CARVE (up). The mirror of the own-column dig above, one rung below it — and,
+        // since 2026-08-06, no longer a formality. AscentGovernor no longer refuses to arm
+        // while descendNow() holds: descendNow() can turn true with no feet-Y change at all, so
+        // a committed carve can now coexist with a live descendNow(), and
+        // VerticalChoicePolicy's capped -> UP rule is evaluated before descendNow() is even
+        // read, so a depth-capped mine can arm a NEW carve on the very tick descendNow() holds.
+        // This ordering is what decides which one the head follows when both are live:
+        // own-column dig first, carve second.
         //
         // While a carve is committed the aim is drawn from its three cells, nearest first —
         // which is also how it reads: clear what is in your face, then the ceiling. This is a
@@ -1424,6 +1440,17 @@ public final class MinerStateMachine {
         // steep ceiling pitch the same way — see CeilingReachPolicy.
         head.clampMaxPitch = aim.pitch() > maxP ? Math.min(90f, aim.pitch()) : maxP;
         head.clampMinPitch = aim.pitch() < minP ? Math.max(-90f, aim.pitch()) : minP;
+        // Size the cosmetics and the commitment to THIS target. Both were written in
+        // absolute degrees, and a degree buys more screen distance than a small block is
+        // wide: the humaniser's 3.6 degrees of yaw excursion is a quarter of a block at
+        // reach, harmless against a full cube and the whole width of a skull. Full cubes
+        // get scale 1 and no commit, i.e. the tuned lawnmower, untouched.
+        double aimHalfExtent = scanner.aimHalfExtent(BlockPos.fromLong(aim.id()));
+        double aimDist = Math.sqrt(distSqOf(aim));
+        head.aimTremorScale = SubCubeAimPolicy.tremorScale(
+            aimHalfExtent, aimDist, HeadDriver.SWEEP_EXCURSION_DEG);
+        subCubeCommitId = SubCubeAimPolicy.subCube(aimHalfExtent) ? aim.id() : Long.MIN_VALUE;
+
         head.rotTargetYaw = aim.yaw();
         head.rotTargetPitch = MathHelper.clamp(aim.pitch(), head.clampMinPitch, head.clampMaxPitch);
         // Speed for this pass, fixed when the endpoint is chosen and held for the
@@ -1668,17 +1695,17 @@ public final class MinerStateMachine {
      * through one what it was forbidden through another.
      *
      * <p><b>The in-flight arc protects the step too, and it has to.</b> A committed carve is
-     * not the protection's whole window — it is barely a quarter of it. The governor's own
-     * dwell veto clears the carve on the FIRST tick the hop's floored feet Y changes, which
-     * on a 12-tick arc is about tick 3 ({@code LayerDwellPolicy#track} restarts the layer
-     * clock on any change of feet Y, and its {@code BURST_GAP_TICKS} of 12 happens to equal
-     * {@link ClimbPolicy#HOP_TICKS}). For the remaining nine ticks the body is airborne over
-     * its own take-off column and nothing else in the gate names the step —
-     * {@link #floorRefuses} resolves {@code FloorScopePolicy.mineable} to <em>true</em> there,
-     * so it does not refuse either — while the attack key is still held and the sweep is still
-     * flying the head. One graze takes the step out from under the landing and the body drops
-     * back exactly where it started. So the arc carries the protection for the rest of the
-     * flight; both fields below already hold exactly the right values for exactly that window.
+     * not the protection's whole window — it is only the first part of it. {@code step} names
+     * a cell on the OLD layer, and {@code AscentStepPolicy#stillAhead}'s {@code dy == 0}
+     * requirement drops the carve the moment the hop's floored feet Y leaves that layer, which
+     * happens on the way UP, well before touchdown — not on landing. For the rest of the
+     * flight the body is airborne over its own take-off column and nothing else in the gate
+     * names the step — {@link #floorRefuses} resolves {@code FloorScopePolicy.mineable} to
+     * <em>true</em> there, so it does not refuse either — while the attack key is still held
+     * and the sweep is still flying the head. One graze takes the step out from under the
+     * landing and the body drops back exactly where it started. So the arc carries the
+     * protection for the rest of the flight; both fields below already hold exactly the right
+     * values for exactly that window.
      */
     private boolean stepRefuses(BlockPos cross) {
         if (cross == null) return false;
@@ -2252,6 +2279,31 @@ public final class MinerStateMachine {
      *  front" metric front-drill ranks by (nearest first). */
     private double distSqOf(SweepAimController.Candidate c) {
         return mc.player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(BlockPos.fromLong(c.id())));
+    }
+
+    /**
+     * Whether this tick is being spent breaking the block the sub-cube commit is
+     * holding — the crosshair is on it, so the swing is landing and the block is
+     * coming down, however many ticks that takes.
+     *
+     * <p>Exists for the no-break watchdog, which measures wedges in ticks and cannot
+     * otherwise tell "held on a block that takes thirty ticks" from "held on nothing".
+     */
+    private boolean breakingCommittedSubCube() {
+        if (subCubeCommitId == Long.MIN_VALUE) return false;
+        BlockPos cross = scanner.getCrosshairBlock();
+        return cross != null && cross.asLong() == subCubeCommitId && scanner.wantedAt(cross);
+    }
+
+    /**
+     * How close the crosshair must come to this endpoint before the pass counts as
+     * spent. {@link #SWEEP_ENDPOINT_REACHED_DEG} for a full cube — the tuned value —
+     * and the block's own scaled half-width for anything smaller. See
+     * {@link SubCubeAimPolicy}.
+     */
+    private float arrivalDegFor(SweepAimController.Candidate c) {
+        return SubCubeAimPolicy.arrivalDeg(SWEEP_ENDPOINT_REACHED_DEG,
+            scanner.aimHalfExtent(BlockPos.fromLong(c.id())), Math.sqrt(distSqOf(c)));
     }
 
     /** Candidate lies inside the frozen forward sweep sector (see sweep-arc). */
