@@ -440,7 +440,10 @@ public final class AscentGovernor {
         if (massValid) return;
         massValid = true;
         massUpTick = massHereTick = massDownTick = 0;
-        if (mc.player == null || scanner.isEmpty()) return;
+        if (mc.player == null || scanner.isEmpty()) {
+            publishMass();
+            return;
+        }
 
         BlockPos feet = mc.player.getBlockPos();
         double range = cfg.range.get();
@@ -456,6 +459,15 @@ public final class AscentGovernor {
             else if (dy <= -1 && dy > -1 - BAND_LAYERS) massDownTick++;
         }
 
+        publishMass();
+    }
+
+    /** Publish the counts to the diagnostics gauge. Called on EVERY exit of
+     *  {@link #measureMass}, including the early return: a gauge that keeps the previous
+     *  tick's numbers next to this tick's word is a stale reading dressed as a live one, and
+     *  telling a starved signal from a broken measure is the only reason these numbers are
+     *  printed at all. */
+    private void publishMass() {
         diag.ascMassUp = massUpTick;
         diag.ascMassHere = massHereTick;
         diag.ascMassDown = massDownTick;

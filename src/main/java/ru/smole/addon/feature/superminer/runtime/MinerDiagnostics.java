@@ -151,8 +151,18 @@ public final class MinerDiagnostics {
      * from a trigger that could not fire. With the numbers on the line, "the signal is starving"
      * and "the measure is broken" are one glance apart.
      *
-     * <p>Live gauges, deliberately NOT cleared in {@link #clearWindow()} — same reason
-     * {@link #ascState} is not.
+     * <p>The last measurement the comparison actually took — refreshed on every tick
+     * {@code AscentGovernor#measureMass} runs, including one that measures nothing (an empty
+     * scanner publishes a genuine {@code 0/0/0}, not the previous tick's numbers left in
+     * place). It does NOT run on a tick {@code AscentGovernor#compute} never reaches it: an
+     * earlier gate refused first ({@code off}, {@code off:cfg}, {@code off:state}, {@code
+     * off:creep}), or a carve is already committed ({@code off:drift}, {@code arm}, {@code
+     * c n/3}, {@code hop}). On those ticks the three numbers hold their last reading rather
+     * than this tick's — {@code ascState}'s word is what tells the two cases apart, and
+     * reading the numbers without it is the one way to misread this token.
+     *
+     * <p>Deliberately NOT cleared in {@link #clearWindow()} — same reason {@link #ascState}
+     * is not.
      */
     public int ascMassUp = 0, ascMassHere = 0, ascMassDown = 0;
     /** Per-tick head-motion profile: ticks the head barely moved / cruised / snapped.
