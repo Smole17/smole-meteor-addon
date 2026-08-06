@@ -51,6 +51,10 @@ import java.util.function.BooleanSupplier;
  * finishes — the same reason {@code sweepEndpointId} and {@code frontDrillId} are latched. The
  * step is held as an ABSOLUTE position rather than a direction: the body moves, and a frozen
  * direction re-derived from moved feet names a different cell every time it advances.
+ * Since 2026-08-06 the frozen column is also <em>chosen</em> rather than assumed: all four
+ * orthogonal neighbours are probed and the cheapest route wins, so an already-standing step with
+ * clear cells over it is climbed for no breaks at all. {@link AscentStepPolicy#stillAhead} already
+ * accepted any orthogonal neighbour, so nothing about the commitment had to change.
  *
  * <p><b>Why there is a deadline.</b> Two reasons, and the second is the one that bites. A
  * commitment nobody can finish would hold the step protection open forever; and
@@ -288,14 +292,6 @@ public final class AscentGovernor {
             return null;
         }
 
-        BlockPos ahead = feet.offset(Direction.fromHorizontalDegrees(mc.player.getYaw()));
-        if (cooldownTicks > 0 && ahead.equals(cooldownColumn)) {
-            // Distinct from `arm`: a column written off a moment ago and a column that was
-            // never carvable to begin with are two different diagnoses.
-            reasonTick = AscentStepPolicy.COOL;
-            return null;
-        }
-
         // The direction, from the one place that decides directions. Feasibility is NOT asked
         // here and must not be folded in: `arm` — the trigger fired and there was nowhere to go —
         // is the readout that separates a dead trigger from a starved one, and it only exists
@@ -312,11 +308,63 @@ public final class AscentGovernor {
             return null;
         }
 
-        Carve fresh = probeAt(feet, ahead);
-        if (fresh == null) return null;   // armedTick stands: word() renders `arm`
-        step = ahead;
+        Carve best = null;
+        BlockPos bestStep = null;
+        boolean anyCooled = false;
+        for (Direction d : routeOrder()) {
+            BlockPos cand = feet.offset(d);
+            if (cooldownTicks > 0 && cand.equals(cooldownColumn)) {
+                anyCooled = true;
+                continue;
+            }
+            Carve c = probeAt(feet, cand);
+            if (c == null) continue;
+            // Strictly cheaper, so a tie keeps the earlier candidate — which is the one nearer
+            // the direction the body already faces.
+            if (best == null || c.remaining() < best.remaining()) {
+                best = c;
+                bestStep = cand;
+            }
+            // Nothing can beat free: a step that is already standing with three clear cells over
+            // it costs no breaks at all, which is the whole point of searching more than one cell.
+            if (best.remaining() == 0) break;
+        }
+
+        if (best == null) {
+            if (anyCooled) {
+                // Every route that might have worked is inside its post-abandon cooldown. Report
+                // `cool` rather than `arm`: a cooldown only exists after an abandon, so the word
+                // already implies the trigger fired, and `arm` would claim the columns were tried
+                // and found unusable when they were not tried at all.
+                armedTick = false;
+                reasonTick = AscentStepPolicy.COOL;
+            }
+            return null;   // otherwise armedTick stands and word() renders `arm`
+        }
+
+        step = bestStep;
         commitTicks = CARVE_COMMIT_TICKS;
-        return fresh;
+        return best;
+    }
+
+    /**
+     * The four orthogonal neighbours to try, nearest the body's own facing first.
+     *
+     * <p>Order is the tie-break, and the tie-break is the only humanising control this search has:
+     * with strictly-cheaper wins, equal-cost routes resolve to whichever the body already faces,
+     * so a climb never turns the head for nothing. Behind is last and can therefore only win by
+     * being strictly cheaper than everything in front — in practice, by being free.
+     *
+     * <p>Costs four world probes of four reads each, on a decision memoized once per tick.
+     */
+    private Direction[] routeOrder() {
+        Direction facing = Direction.fromHorizontalDegrees(mc.player.getYaw());
+        return new Direction[] {
+            facing,
+            facing.rotateYClockwise(),
+            facing.rotateYCounterclockwise(),
+            facing.getOpposite()
+        };
     }
 
     /** Whether the frozen step is still the cell dead ahead at feet level. The body creeps
