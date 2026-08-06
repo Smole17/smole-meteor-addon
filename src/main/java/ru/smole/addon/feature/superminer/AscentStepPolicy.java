@@ -161,6 +161,13 @@ public final class AscentStepPolicy {
     /** The forward creep is not running ({@code creep-into-wall} off, or
      *  {@code pause-mining-while-moving} on), so there would be no run-up to jump with. */
     public static final String OFF_CREEP = "off:creep";
+    /** The vertical comparison lost: the mass overhead beat neither the body's own level nor the
+     *  mass underfoot. The term that dominates a healthy session, exactly as {@code off:work}
+     *  did before it — a wall in front of the miner feeds the here band and the up band alike. */
+    public static final String OFF_MASS = "off:mass";
+    /** The feet are at or above the tracked top of the mine, so there is nothing overhead to
+     *  climb into whatever the mass says. See {@code DescentGovernor#cycleTopY}. */
+    public static final String OFF_TOP = "off:top";
     /** The body slot still has work in it: mine the face you are standing at. */
     public static final String OFF_WORK = "off:work";
     /** The body drifted off its own frozen column, so the commitment was realigned away. */
