@@ -397,7 +397,7 @@ public final class MinerSettings {
 
         climbSteps = sgPathfinder.add(new BoolSetting.Builder()
             .name("climb-steps")
-            .description("Let the bot gain a layer while mining: when the work at and below its feet has thinned out, it clears the two blocks above the block in front and the one over its own head, then steps up onto what is left. Three ordinary breaks and one jump - it never goes anywhere to climb, it only climbs where it is already digging. The layer-dwell-ticks pace governs it exactly as it governs digging down, so it cannot ride up and down. Sweep mode only.")
+            .description("Let the bot gain a layer while mining: it compares how much mineable mass sits above its feet, at them, and below them, and climbs when the mass above wins that comparison, or when the depth cap has bottomed out and needs somewhere to go. To do it, it clears the two blocks above the block in front and the one over its own head, then steps up onto what is left. Three ordinary breaks and one jump - it never goes anywhere to climb, it only climbs where it is already digging. The layer-dwell-ticks pace governs it exactly as it governs digging down, so it cannot ride up and down. Sweep mode only.")
             .defaultValue(true)
             .visible(() -> feetBandGoverns())
             .build()

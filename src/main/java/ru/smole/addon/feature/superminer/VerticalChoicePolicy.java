@@ -48,6 +48,13 @@ public final class VerticalChoicePolicy {
     /**
      * The verdict for this tick.
      *
+     * <p>{@link Choice#DOWN} is currently computed and not consumed as such: {@code
+     * AscentGovernor} only compares this method's result against {@link Choice#UP}, and
+     * descent reads {@code DescentGovernor#descendNow} for itself rather than this return
+     * value. So "UP outranks DOWN" is realised purely by rule 4 being checked before rule 5
+     * inside this method — a future edit must not reorder them on the assumption that DOWN
+     * being unread elsewhere makes it inert.
+     *
      * @param dwelling   {@code DescentGovernor#dwelling} — the layer pace is holding
      * @param capped     {@code DescentGovernor#capped} — the depth cap is refusing the floor
      * @param descendNow {@code DescentGovernor#descendNow} — the descent decision

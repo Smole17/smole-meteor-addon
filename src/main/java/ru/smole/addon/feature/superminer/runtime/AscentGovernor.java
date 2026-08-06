@@ -3,10 +3,14 @@ package ru.smole.addon.feature.superminer.runtime;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
+import ru.smole.addon.feature.superminer.AscentRoutePolicy;
 import ru.smole.addon.feature.superminer.AscentStepPolicy;
 import ru.smole.addon.feature.superminer.VerticalChoicePolicy;
 import ru.smole.addon.pathfinder.MovementHelper;
 
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.Map;
 import java.util.function.BooleanSupplier;
 
 /**
@@ -26,9 +30,9 @@ import java.util.function.BooleanSupplier;
  * <b>the floor, and the floor is always there</b>: the surface ring under the body is in the
  * scan set, is unconditionally accessible, and is plainly visible from the eye, so an inverted
  * count saturates over its threshold on the first few blocks it walks, on every tick, in every
- * mine that has a mineable floor. {@code ascendNow} could then never return true — the exact
- * dead-trigger outcome both removed predecessors died of. <b>A signal that is always present
- * is not a signal.</b>
+ * mine that has a mineable floor. {@code AscentStepPolicy#ascendNow (removed)} could then never
+ * return true — the exact dead-trigger outcome both removed predecessors died of. <b>A signal
+ * that is always present is not a signal.</b>
  *
  * <p>What shipped instead counted the BODY SLOT — the cells at the feet and one above them —
  * against a fixed threshold, so the trigger meant "the face at my own working level is worked
@@ -40,11 +44,12 @@ import java.util.function.BooleanSupplier;
  * against a constant.
  *
  * <p><b>It holds no decision.</b> The decision is {@link VerticalChoicePolicy}'s; the carve
- * geometry is {@link AscentStepPolicy}'s; the jump is {@code ClimbPolicy}; the pace is
+ * geometry is {@link AscentStepPolicy}'s; which of the four candidate routes wins is
+ * {@link AscentRoutePolicy}'s; the jump is {@code ClimbPolicy}; the pace is
  * {@code DescentGovernor#dwelling}. What is left here is the world probes and the memo —
- * {@link #measureMass} for the measurement, {@link #probeAt} for feasibility — which is
- * exactly the split that makes {@code DescentGovernor} untestable and everything it decides
- * tested.
+ * {@link #measureMass} for the measurement, {@link #probeAt} for feasibility, classifying each
+ * candidate for {@link AscentRoutePolicy#bestRoute} — which is exactly the split that makes
+ * {@code DescentGovernor} untestable and everything it decides tested.
  *
  * <p><b>Why the column is frozen.</b> The head roams the sweep sector while the body creeps
  * along it, so a column read live off the yaw jitters between neighbours and no carve ever
@@ -114,17 +119,24 @@ public final class AscentGovernor {
     private BlockPos step = null;
     private int commitTicks = 0;
 
-    private BlockPos cooldownColumn = null;
-    private int cooldownTicks = 0;
+    /**
+     * Per-column cooldown ledger: {@link BlockPos#asLong} to ticks remaining. Keyed per
+     * column, not held as a single slot, so that abandoning one candidate cannot overwrite —
+     * and so immediately re-arm — the cooldown on another; see {@link #CARVE_COOLDOWN_TICKS}
+     * for the promise this keeps. Aged by one tick per tick in {@link #tick} via
+     * {@link #ageCooldowns}, which drops entries once they reach zero so the map cannot grow
+     * across a session; cleared in {@link #reset}.
+     */
+    private final Map<Long, Integer> cooldowns = new HashMap<>();
 
     // Per-tick memos. Every consumer on the tick asks the same question, and one of the
     // answers walks the scan set.
     private Carve carveTick = null;
     private boolean carveValid = false;
-    /** The trigger's own half held this tick — the body slot has been worked out — whether or
-     *  not a column turned out to be carvable. Exists purely so the `asc` token can tell
-     *  "never fired" from "fired and found nowhere to go", which are two different bugs with
-     *  two different fixes. */
+    /** The trigger's own half held this tick — {@link VerticalChoicePolicy#choose} returned
+     *  {@link VerticalChoicePolicy.Choice#UP} — whether or not a column turned out to be
+     *  carvable. Exists purely so the `asc` token can tell "never fired" from "fired and found
+     *  nowhere to go", which are two different bugs with two different fixes. */
     private boolean armedTick = false;
     /** The specific silent cause of an {@code off}-family word this tick, named so a bare
      *  {@code off} is never asked to mean four different things at once. See {@link #word}. */
@@ -171,9 +183,12 @@ public final class AscentGovernor {
 
     public void reset() {
         clearCarve();
-        cooldownColumn = null;
-        cooldownTicks = 0;
+        cooldowns.clear();
         carveValid = massValid = false;
+        // Same shape as the empty-scanner staleness already fixed: without this the first
+        // window after a re-toggle prints the previous session's mass gauges beside `off`.
+        massUpTick = massHereTick = massDownTick = 0;
+        publishMass();
         diag.ascState = AscentStepPolicy.OFF;
     }
 
@@ -187,7 +202,7 @@ public final class AscentGovernor {
      *  decision reads them, next to {@link DescentGovernor#tick()}. */
     public void tick() {
         carveValid = massValid = false;
-        if (cooldownTicks > 0) cooldownTicks--;
+        ageCooldowns();
 
         // A completed climb used to be diagnosed right here, on the tick the feet settled
         // onto the new layer — it never actually fired. `step` names a cell on the OLD layer,
@@ -308,50 +323,51 @@ public final class AscentGovernor {
             return null;
         }
 
-        Carve best = null;
-        BlockPos bestStep = null;
-        boolean anyCooled = false;
-        boolean anyRejected = false;
-        for (Direction d : routeOrder()) {
-            BlockPos cand = feet.offset(d);
-            if (cooldownTicks > 0 && cand.equals(cooldownColumn)) {
-                anyCooled = true;
+        // Classify each of the four candidates — a world probe, this class's job — and hand
+        // the arrays to AscentRoutePolicy to decide among them — the cheapest-route tie-break
+        // and the cool/arm arbitration are decisions, not probes, so they live in a pure,
+        // tested class rather than here. See AscentRoutePolicy's own javadoc for the defect
+        // this extraction fixed: a single-slot cooldownColumn could never make `anyCooled &&
+        // !anyRejected` reachable, so `cool` could never print.
+        Direction[] order = routeOrder();
+        AscentRoutePolicy.RouteOutcome[] outcomes = new AscentRoutePolicy.RouteOutcome[order.length];
+        int[] remaining = new int[order.length];
+        BlockPos[] cands = new BlockPos[order.length];
+        Carve[] carves = new Carve[order.length];
+        for (int i = 0; i < order.length; i++) {
+            BlockPos cand = feet.offset(order[i]);
+            cands[i] = cand;
+            if (cooldowns.containsKey(cand.asLong())) {
+                outcomes[i] = AscentRoutePolicy.RouteOutcome.COOLED;
                 continue;
             }
             Carve c = probeAt(feet, cand);
             if (c == null) {
-                anyRejected = true;
+                outcomes[i] = AscentRoutePolicy.RouteOutcome.UNCARVABLE;
                 continue;
             }
-            // Strictly cheaper, so a tie keeps the earlier candidate — which is the one nearer
-            // the direction the body already faces.
-            if (best == null || c.remaining() < best.remaining()) {
-                best = c;
-                bestStep = cand;
-            }
-            // Nothing can beat free: a step that is already standing with three clear cells over
-            // it costs no breaks at all, which is the whole point of searching more than one cell.
-            if (best.remaining() == 0) break;
+            outcomes[i] = AscentRoutePolicy.RouteOutcome.VIABLE;
+            remaining[i] = c.remaining();
+            carves[i] = c;
+            // Nothing can beat free: a step that is already standing with three clear cells
+            // over it costs no breaks at all, and no untried candidate can change that answer,
+            // so the search stops here rather than probing the rest for nothing.
+            if (c.remaining() == 0) break;
         }
 
-        if (best == null) {
-            if (anyCooled && !anyRejected) {
-                // Nothing was tried on its merits: every route the body could have taken was
-                // skipped unprobed, inside its post-abandon cooldown. Report `cool` rather than
-                // `arm` — a cooldown only exists after an abandon, so the word already implies
-                // the trigger fired, and `arm` would claim the columns were tried and found
-                // unusable when they were never tried at all. The moment even ONE candidate is
-                // probed and rejected, `arm` is the honest word: a real carvability failure must
-                // not be masked by an unrelated column's cooldown.
+        int chosen = AscentRoutePolicy.bestRoute(outcomes, remaining);
+        if (chosen == -1) {
+            String refusal = AscentRoutePolicy.routeRefusal(outcomes);
+            if (refusal != null) {
                 armedTick = false;
-                reasonTick = AscentStepPolicy.COOL;
+                reasonTick = refusal;
             }
             return null;   // otherwise armedTick stands and word() renders `arm`
         }
 
-        step = bestStep;
+        step = cands[chosen];
         commitTicks = CARVE_COMMIT_TICKS;
-        return best;
+        return carves[chosen];
     }
 
     /**
@@ -414,8 +430,9 @@ public final class AscentGovernor {
      * <p><b>These are prospects, not a work queue, and the difference is the whole point.</b> The
      * count this replaced asked "what can I reach and see from here" and then compared it against
      * a constant — which in a mine is answered by the tunnel walls on the fourth block of the
-     * loop, every tick, so {@code ascendNow} could never return true. These ask "what would I gain
-     * by moving a layer", which is by definition about mass the body cannot reach yet.
+     * loop, every tick, so {@code AscentStepPolicy#ascendNow (removed)} could never return true.
+     * These ask "what would I gain by moving a layer", which is by definition about mass the body
+     * cannot reach yet.
      *
      * <p>Three properties are load-bearing:
      *
@@ -502,8 +519,7 @@ public final class AscentGovernor {
      *  {@link #dropCarve}'s routine realignment. */
     private void abandon() {
         if (step != null) {
-            cooldownColumn = step;
-            cooldownTicks = CARVE_COOLDOWN_TICKS;
+            cooldowns.put(step.asLong(), CARVE_COOLDOWN_TICKS);
             diag.ascAbandons++;
         }
         clearCarve();
@@ -519,6 +535,20 @@ public final class AscentGovernor {
     private void clearCarve() {
         step = null;
         commitTicks = 0;
+    }
+
+    /** Age every per-column cooldown by one tick and drop the ones that have expired, so
+     *  {@link #cooldowns} cannot grow without bound across a session. Mirrors the single
+     *  {@code cooldownTicks--} this replaced, just per entry instead of for one slot. */
+    private void ageCooldowns() {
+        if (cooldowns.isEmpty()) return;
+        Iterator<Map.Entry<Long, Integer>> it = cooldowns.entrySet().iterator();
+        while (it.hasNext()) {
+            Map.Entry<Long, Integer> e = it.next();
+            int left = e.getValue() - 1;
+            if (left <= 0) it.remove();
+            else e.setValue(left);
+        }
     }
 
     /**

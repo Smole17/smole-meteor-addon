@@ -11,7 +11,7 @@ import java.util.function.BooleanSupplier;
 /**
  * How far down, and how fast.
  *
- * <p>Three brakes sit on the floor, and they exist because each was a separate
+ * <p>Four brakes sit on the floor, and they exist because each was a separate
  * reported failure:
  *
  * <ul>
@@ -48,10 +48,7 @@ public final class DescentGovernor {
     // blocks sit in the column underfoot, abandon the scattered crumbs of this
     // layer (the allowed <20% remnant) and dig straight down instead of trekking
     // across the layer picking them off one by one.
-    // Package-visible for the same reason DESCEND_FLOOR_SOLID_MIN is: AscentGovernor's
-    // threshold is defined AS this one, so the two halves of the mirror cannot drift apart
-    // into a miner that leaves a layer downward at one density and upward at another.
-    static final int DESCEND_UPPER_THIN_MAX = 3;
+    private static final int DESCEND_UPPER_THIN_MAX = 3;
     // Contiguity in the column underfoot IS the safety guarantee: every block mined drops
     // the player onto the next solid one, so a descent can never breach a thin crust over
     // a cave, a void or lava. Three is the shallowest depth that still keeps two solid
@@ -85,7 +82,7 @@ public final class DescentGovernor {
     /**
      * Whether a step-ascent carve is committed right now — see {@code AscentGovernor}.
      *
-     * <p>Injected rather than passed to {@link #floorAllowed} as a parameter. All four call sites
+     * <p>Injected rather than passed to {@link #floorAllowed} as a parameter. Every call site
      * would compute the identical value, and a parameter every caller derives the same way is a
      * parameter that eventually gets derived wrong somewhere; this class's standing rule is that
      * floor permissions are combined in one place. Defaults to "no ascent", so an unbound governor
