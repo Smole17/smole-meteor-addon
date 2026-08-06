@@ -141,6 +141,20 @@ public final class MinerDiagnostics {
     public int ascClimbs = 0;
     /** Carves abandoned on the deadline this window. Written by {@code AscentGovernor}. */
     public int ascAbandons = 0;
+    /**
+     * The three prospect counts behind the vertical verdict: mineable mass two bands above the
+     * feet, at them, and below them. See {@code AscentGovernor#measureMass}.
+     *
+     * <p>Printed because the word alone is not enough. Three ascent triggers have now been killed
+     * by a count that was saturated in every mine, and each time the token read exactly like a
+     * healthy trigger with nothing to do — {@code off:work} in every window was indistinguishable
+     * from a trigger that could not fire. With the numbers on the line, "the signal is starving"
+     * and "the measure is broken" are one glance apart.
+     *
+     * <p>Live gauges, deliberately NOT cleared in {@link #clearWindow()} — same reason
+     * {@link #ascState} is not.
+     */
+    public int ascMassUp = 0, ascMassHere = 0, ascMassDown = 0;
     /** Per-tick head-motion profile: ticks the head barely moved / cruised / snapped.
      *  {@code head N deg/s} is a MEAN, and a mean cannot tell a steady glide from a
      *  human's snap-dwell-snap. The 2026-08-04 side-by-side needed exactly that
@@ -693,7 +707,13 @@ public final class MinerDiagnostics {
         // from `arm` (the trigger fired on a column that was never carvable to begin
         // with); `c n/3` means it is carving; and `hop` with no `up` means the carve
         // works and the jump does not.
-        String ascStr = ascState + " up" + ascClimbs + " x" + ascAbandons;
+        // `m<up>/<here>/<down>` is the vertical comparison's own input: mass two bands above the
+        // feet, at them, below them. `off:mass` with the three roughly equal is the comparison
+        // correctly declining to move on a uniform wall; `off:mass` with `up` pinned at 0 all
+        // session means the band above is genuinely empty, not that the measure is broken.
+        String ascStr = ascState
+            + " m" + ascMassUp + "/" + ascMassHere + "/" + ascMassDown
+            + " up" + ascClimbs + " x" + ascAbandons;
         // Turn-economy readout: refused / rescued, and what the last refusal was about.
         // `park` closes the accounting hole: a refusal used to consume ticks that no
         // token on this line counted, so `state M21` never reconciled with the breaks.

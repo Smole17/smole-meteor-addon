@@ -455,6 +455,10 @@ public final class AscentGovernor {
             else if (dy >= 0 && dy < BAND_LAYERS) massHereTick++;
             else if (dy <= -1 && dy > -1 - BAND_LAYERS) massDownTick++;
         }
+
+        diag.ascMassUp = massUpTick;
+        diag.ascMassHere = massHereTick;
+        diag.ascMassDown = massDownTick;
     }
 
     // ------------------------------------------------------------------ bookkeeping
