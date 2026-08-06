@@ -71,8 +71,14 @@ public final class BlockScanner {
      * above the eye and comfortably inside the 4.5 reach — it is the ceiling of a
      * two-high corridor plus one. Past that the mass is not this layer's work: it is what
      * the miner used to walk away to, and what stranded it below its own diggings.
+     *
+     * <p>Held in {@link CreepProbePolicy} rather than here because the forward creep has to
+     * probe exactly this band — it may close on mass the sweep can aim at and no other — and
+     * a band the two classes agreed on only by coincidence is a band that drifts. Which it
+     * did: the creep probed the body's 1x2 slot alone and stopped firing altogether once the
+     * work moved above it.
      */
-    private static final int BAND_ABOVE = 3;
+    private static final int BAND_ABOVE = CreepProbePolicy.PROBE_ABOVE;
 
     /**
      * Layers BELOW the feet the free-Sweep band keeps.
@@ -156,6 +162,13 @@ public final class BlockScanner {
             state.getHardness(mc.world, pos) < 0,
             listAllows(state.getBlock()),
             area.contains(pos));   // true whenever area mode is off
+    }
+
+    /** Whether area mode is off, or this position is inside the box. The door search
+     *  asks this directly because a door is by definition NOT in the scan set, and the
+     *  scan is where every other consumer's area test already happened. */
+    public boolean insideArea(BlockPos pos) {
+        return area.contains(pos);
     }
 
     /**
@@ -270,25 +283,19 @@ public final class BlockScanner {
             maxZ = playerPos.getZ() + radius;
         }
 
-        // Vertical bounds. Area mode has always had them; free Sweep never did, and that
-        // asymmetry is why area mode descends sensibly and free mode did not. Area gets
-        // its vertical discipline STRUCTURALLY — layerMining clamps the candidate set to
-        // the current layer, so mass far above or far below is not merely deprioritised,
-        // it does not exist. Free Sweep scanned the whole range*3 sphere, some 27 layers
-        // tall, so the selectors could nominate a walk target ten blocks overhead and the
-        // permission gates had to argue it back down one brake at a time.
+        // Vertical bounds. Without them Sweep scanned the whole range*3 sphere, some 27
+        // layers tall, so the selectors could nominate a walk target ten blocks overhead
+        // and the permission gates had to argue it back down one brake at a time. The
+        // band clamps the candidate set instead: mass far above or far below is not
+        // merely deprioritised, it does not exist.
         //
-        // The band is the same idea anchored on the feet instead of on a box.
+        // Anchored on the feet, not on the box — layer mining banded the box itself and
+        // was cut, so this is the only vertical discipline there is, in area mode and
+        // free mining alike.
         int layerMinY = minY;
         int layerMaxY = maxY;
         boolean banded = false;
-        if (cfg.useArea.get() && cfg.layerMining.get()) {
-            int[] bounds = area.currentLayerBounds();
-            if (bounds != null) {
-                layerMinY = bounds[0];
-                layerMaxY = bounds[1];
-            }
-        } else if (freeBandGoverns()) {
+        if (freeBandGoverns()) {
             layerMinY = Math.max(minY, playerPos.getY() - BAND_BELOW);
             layerMaxY = Math.min(maxY, playerPos.getY() + BAND_ABOVE);
             banded = true;
@@ -337,10 +344,10 @@ public final class BlockScanner {
 
     /**
      * Whether the feet-anchored scan band applies. Same gate as the depth cap and the
-     * layer dwell ({@code DescentGovernor.capGoverns}) — see {@link VerticalBoundsPolicy}
-     * for why "area mode is on" was the wrong question and "something else already bounds
-     * me" is the right one. Area mode with layer-mining keeps its own bounds and is
-     * exempt; area mode without it has none, and used to get none from here either.
+     * layer dwell ({@code DescentGovernor.capGoverns}), read from one place so the three
+     * cannot drift apart — see {@code MinerSettings#feetBandGoverns}. Note that "is area
+     * mode on?" is NOT the question: area mode has no vertical bounds of its own and
+     * needs the band exactly as free mining does.
      */
     private boolean freeBandGoverns() {
         return cfg.feetBandGoverns();
@@ -458,6 +465,65 @@ public final class BlockScanner {
      * behind a wall — are rejected outright instead of stalling the sweep.
      */
     public Vec3d findVisibleAimPoint(Vec3d eyePos, BlockPos pos) {
+        List<Vec3d> points = aimCandidatePoints(eyePos, pos);
+        if (points == null) return null;
+
+        for (Vec3d point : points) {
+            if (!pitchWithinLimits(eyePos, point)) continue;
+            // The COLLIDER raycast plus the hit==pos acceptance test (shared with
+            // the off-thread stand-spot search via rayReachesTarget) already
+            // rejects any occluder between the eye and the target, breakable or
+            // not, exactly — no separate unbreakable pre-scan.
+            if (rayReachesTarget(mc.world, eyePos, point, pos, ShapeContext.of(mc.player))) {
+                return point;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Which block the eye-ray stops in on the way to {@code pos} — the block in the
+     * way, the thing {@link #findVisibleAimPoint} already computes and discards.
+     *
+     * <p>Walks the same points in the same order and returns the first one's blocker,
+     * so the door it names is the door that denied the highest-preference aim point.
+     * Returns null when the block is reachable after all, when no aim point is
+     * pitch-legal, or when the ray flies clear — in all three the caller has no door
+     * to open and must fall through to its ordinary behaviour.
+     *
+     * <p>Costs one raycast per pitch-legal point and is deliberately NOT memoized:
+     * {@code TargetSelector} calls it only on a dead-end tick and only for the nearest
+     * few occluded blocks. See {@code TargetSelector.DOOR_PROBE_LIMIT}.
+     */
+    public BlockPos findOccluder(Vec3d eyePos, BlockPos pos) {
+        List<Vec3d> points = aimCandidatePoints(eyePos, pos);
+        if (points == null) return null;
+
+        for (Vec3d point : points) {
+            if (!pitchWithinLimits(eyePos, point)) continue;
+            BlockHitResult hit = mc.world.raycast(new RaycastContext(
+                eyePos, point,
+                RaycastContext.ShapeType.COLLIDER,
+                RaycastContext.FluidHandling.NONE,
+                ShapeContext.of(mc.player)));
+            if (hit == null || hit.getType() != HitResult.Type.BLOCK) continue;
+            BlockPos hitPos = hit.getBlockPos();
+            if (hitPos.equals(pos)) continue;   // this point was never blocked
+            return hitPos;
+        }
+        return null;
+    }
+
+    /**
+     * The points on {@code pos} worth trying to put the crosshair on, in preference
+     * order. Shared by {@link #findVisibleAimPoint} and {@link #findOccluder} so the
+     * two cannot disagree about which ray was cast — the occluder reported by one has
+     * to be the occluder that made the other return null, or the breakthrough opens a
+     * door onto a block that was never actually blocked.
+     *
+     * @return null when the block is refused outright (see the own-column note below)
+     */
+    private List<Vec3d> aimCandidatePoints(Vec3d eyePos, BlockPos pos) {
         if (mc.world == null || mc.player == null) return null;
 
         Vec3d blockCenter = Vec3d.ofCenter(pos);
@@ -466,7 +532,21 @@ public final class BlockScanner {
         double dz = blockCenter.z - eyePos.z;
         double horizontalDist = Math.sqrt(dx * dx + dz * dz);
 
-        if (dy > 0.5 && horizontalDist < 0.3) return null;
+        // No own-column rejection UPWARD. There used to be one here
+        // (`dy > 0.5 && horizontalDist < 0.3`), dating from the module's first commit,
+        // and it is why the block straight overhead was never broken: horizontalDist is
+        // measured to the block CENTRE, and a neighbouring column's centre is never
+        // within 0.3 of a player standing in its own cell, so the rule fired on the own
+        // column and nowhere else — denying it an aim point before the bottom-face
+        // candidate below was ever tried. It was position-dependent too, which is the
+        // tell that it was never a considered rule: refused from the middle of the cell,
+        // allowed from a third of a block to one side.
+        //
+        // What it was guarding against — a near-vertical look whose yaw carries no
+        // information — is now handled where it belongs and precisely, by
+        // AimConditioningPolicy: own column AND near-vertical holds the current yaw and
+        // lets pitch do the work. Rejecting the target outright is strictly worse than
+        // aiming at it.
         if (dy < -4.0 && horizontalDist < 0.3) return null;
 
         // Aim points sit 0.05 inside the face so the raycast unambiguously
@@ -509,17 +589,7 @@ public final class BlockScanner {
             if (!points.contains(point)) points.add(point);
         }
 
-        for (Vec3d point : points) {
-            if (!pitchWithinLimits(eyePos, point)) continue;
-            // The COLLIDER raycast plus the hit==pos acceptance test (shared with
-            // the off-thread stand-spot search via rayReachesTarget) already
-            // rejects any occluder between the eye and the target, breakable or
-            // not, exactly — no separate unbreakable pre-scan.
-            if (rayReachesTarget(mc.world, eyePos, point, pos, ShapeContext.of(mc.player))) {
-                return point;
-            }
-        }
-        return null;
+        return points;
     }
 
     public boolean pitchWithinLimits(Vec3d eyePos, Vec3d point) {
@@ -529,12 +599,19 @@ public final class BlockScanner {
         double horizDist = Math.sqrt(dx * dx + dz * dz);
         float requiredPitch = (float) -Math.toDegrees(Math.atan2(dy, horizDist));
         // Digging straight down in your own column is a normal mining move
-        // (layer mining depends on it), but it needs pitch ~88-90 which any
+        // (the whole descent depends on it), but it needs pitch ~88-90 which any
         // sane max-pitch cuts off — exempt it instead of wedging on the block
         // underfoot forever.
         boolean ownColumnDig = requiredPitch > 0 && horizDist < 0.8;
+        // The same move mirrored: a block two levels up is aimed at through its bottom
+        // face, 0.43 above the eye and a few tenths out, so it needs a look of 55 degrees
+        // or steeper — which any sane min-pitch cuts off exactly as max-pitch cuts off
+        // the dig underfoot. Without this the ceiling sat in the candidate set unaimable.
+        // See CeilingReachPolicy for why the bound, not the steepness, is what keeps this
+        // a rule about the ceiling overhead.
+        boolean ceilingReach = CeilingReachPolicy.overhead(horizDist, dy);
         return (requiredPitch <= cfg.maxPitch.get().floatValue() || ownColumnDig)
-            && requiredPitch >= cfg.minPitch.get().floatValue();
+            && (requiredPitch >= cfg.minPitch.get().floatValue() || ceilingReach);
     }
 
     /**
