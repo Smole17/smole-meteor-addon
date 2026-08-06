@@ -222,19 +222,6 @@ public final class TargetSelector {
         if (reachable == null || mc.player == null) return false;
         if (walkTarget == null) return true;
 
-        // Layer mining: always mine what is in reach. The straggler-abandonment and
-        // dig-down vetoes below are FREE-mining heuristics — they trade a few
-        // leftovers for a denser face elsewhere, and they keep the miner off a
-        // one-way descent. Inside a band neither premise holds: scanBlocks clamps
-        // scanner.blocks to the band, so "elsewhere" is the same band a trek away and
-        // the floor cannot be bored deeper than layerHeight anyway. Applying them
-        // here is what produced W20/20 at 0.0 BPS — the miner crossed the band
-        // toward a "denser" mass, dipped into MINING for 1-4 ticks whenever
-        // something drifted into reach, abandoned it before a break could finish,
-        // and never emptied the band or descended. The crumb-stop already takes
-        // this same layer-mode exemption.
-        if (cfg.useArea.get() && cfg.layerMining.get()) return true;
-
         boolean upper = reachable.getY() >= mc.player.getBlockPos().getY();
         if (upper) {
             // Non-Sweep: strict nearest-first — any at/above block is mined before
@@ -259,11 +246,25 @@ public final class TargetSelector {
             // seconds of WALKING at 0 BPS with wpr == the walking tick count,
             // trekking to a three-block "mass" (cand~2.4 on arrival), mining two,
             // and trekking again. See SweepAbandonPolicy.
-            if (!SweepAbandonPolicy.abandon(clusterAround(reachable), clusterAround(walkTarget))) {
-                return true;
+            // Hoisted: clusterAround is a 125-cell probe and both counts are now read
+            // twice — once by the abandonment, once by the approach commitment.
+            int hereCluster = clusterAround(reachable);
+            int thereCluster = clusterAround(walkTarget);
+            if (SweepAbandonPolicy.abandon(hereCluster, thereCluster)) {
+                if (cfg.diagnostics.get()) diag.walkPastReachable++;
+                return false;
             }
-            if (cfg.diagnostics.get()) diag.walkPastReachable++;
-            return false;
+            // ...and the abandonment cannot answer the case where "here" and "there"
+            // are the SAME face: the counts tie, the ratio is ~1, and the approach
+            // would terminate on the crescent the arm just reaches. Keep closing
+            // until the working gate, where hasLocalMass takes over on its own.
+            // See ApproachCommitPolicy.
+            double reachDist = mc.player.getEyePos().distanceTo(Vec3d.ofCenter(reachable));
+            if (ApproachCommitPolicy.keepClosing(thereCluster, reachDist, cfg.nearMassGate())) {
+                if (cfg.diagnostics.get()) diag.approachHolds++;
+                return false;
+            }
+            return true;
         }
         // Floor-only: defer to the near/local mass (dig-down) decision so a lone
         // floor block does not bore a shaft straight down.
@@ -309,6 +310,37 @@ public final class TargetSelector {
         }
         return n;
     }
+    /**
+     * The below-feet vertical brakes, in one place.
+     *
+     * <p>{@link #collectAimCandidates}, {@link #hasMineableCandidate} and the
+     * breakthrough door search must refuse the same block, or the miner does through
+     * one what it was forbidden through another — which is exactly how the depth cap
+     * came to read {@code c100%} while the player sank a layer a second. The two hot
+     * loops carried this rule twice already, with a comment on the second copy saying
+     * so; a third copy was not survivable.
+     *
+     * <p>At or above the feet this is always true: these are descent brakes and
+     * nothing else.
+     */
+    private boolean stanceAllows(BlockPos pos, BlockPos playerPos,
+                                 boolean digDownAllowed, boolean dwelling) {
+        if (pos.getY() >= playerPos.getY()) return true;
+        // A refused descent refuses the SINKING COLUMN, not every low block in reach.
+        // Applying it to both is what bored the 1x2 corridor: the brakes deleted the
+        // whole low ring, the workspace shrank to the scan band's feet..feet+3, and
+        // passage-first plus the forward creep collapsed that to the walkable slot.
+        // See FloorScopePolicy.
+        if (!FloorScopePolicy.mineable(digDownAllowed,
+                pos.getX() == playerPos.getX() && pos.getZ() == playerPos.getZ(),
+                playerPos.getY() - pos.getY())) return false;
+        // ...and do not dig the ground out from under the body's own path while the
+        // dwell says this layer is unfinished. This is the descent PACE, moved off the
+        // body: holding the creep back paced it perfectly and cost a third of the
+        // throughput doing it. See StepDownPolicy.
+        return StepDownPolicy.mayMineFooting(inWalkPath(pos, playerPos), dwelling);
+    }
+
     public List<SweepAimController.Candidate> collectAimCandidates() {
         List<SweepAimController.Candidate> candidates = new ArrayList<>();
         if (mc.player == null || mc.world == null) return candidates;
@@ -329,19 +361,13 @@ public final class TargetSelector {
         // instead of trekking across the layer to a lone leftover.
         boolean descend = descent.descendNow();
         boolean digDownAllowed = descent.floorAllowed(walkTarget); // folds in `descend` and the depth cap
+        boolean dwelling = descent.dwelling();
         double nearGateSq = cfg.nearMassGate() * cfg.nearMassGate();
 
         for (BlockPos pos : scanner.blocks) {
             if (isStuckSkipped(pos)) continue; // won't break — skip (unless it's all that's left)
             boolean below = pos.getY() < playerPos.getY();
-            // A refused descent refuses the SINKING COLUMN, not every low block in reach.
-            // Applying it to both is what bored the 1x2 corridor: the brakes deleted the
-            // whole low ring, the workspace shrank to the scan band's feet..feet+3, and
-            // passage-first plus the forward creep collapsed that to the walkable slot.
-            // See FloorScopePolicy.
-            if (below && !FloorScopePolicy.mineable(digDownAllowed,
-                    pos.getX() == playerPos.getX() && pos.getZ() == playerPos.getZ(),
-                    playerPos.getY() - pos.getY())) continue;
+            if (!stanceAllows(pos, playerPos, digDownAllowed, dwelling)) continue;
 
             Vec3d blockCenter = Vec3d.ofCenter(pos);
             double distSq = eyePos.squaredDistanceTo(blockCenter);
@@ -413,17 +439,16 @@ public final class TargetSelector {
         // on a far crumb collectAimCandidates drops).
         boolean descend = descent.descendNow();
         boolean digDownAllowed = descent.floorAllowed(findWalkTarget()); // folds in `descend` and the depth cap
+        boolean dwelling = descent.dwelling();
         double nearGateSq = cfg.nearMassGate() * cfg.nearMassGate();
 
         for (BlockPos pos : scanner.blocks) {
             if (isStuckSkipped(pos)) continue;
             boolean below = pos.getY() < playerPos.getY();
-            // Same scoping as collectAimCandidates — see FloorScopePolicy. These two
-            // filters must agree block for block or MINING is entered on candidates the
-            // sweep then drops, which is the MINING<->WALKING flap this method prevents.
-            if (below && !FloorScopePolicy.mineable(digDownAllowed,
-                    pos.getX() == playerPos.getX() && pos.getZ() == playerPos.getZ(),
-                    playerPos.getY() - pos.getY())) continue;
+            // Same scoping as collectAimCandidates — see stanceAllows. These two filters
+            // must agree block for block or MINING is entered on candidates the sweep
+            // then drops, which is the MINING<->WALKING flap this method prevents.
+            if (!stanceAllows(pos, playerPos, digDownAllowed, dwelling)) continue;
             double distSq = eyePos.squaredDistanceTo(Vec3d.ofCenter(pos));
             if (distSq > rangeSq) continue;
             if (descend && !below && distSq > nearGateSq) continue;
@@ -472,6 +497,8 @@ public final class TargetSelector {
         if (below && !FloorScopePolicy.mineable(descent.floorAllowed(findWalkTarget()),
                 pos.getX() == playerPos.getX() && pos.getZ() == playerPos.getZ(),
                 playerPos.getY() - pos.getY())) return "floor";
+        if (below && !StepDownPolicy.mayMineFooting(inWalkPath(pos, playerPos), descent.dwelling()))
+            return "path";
 
         double distSq = mc.player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(pos));
         if (distSq > cfg.range.get() * cfg.range.get()) return "range";
@@ -486,6 +513,24 @@ public final class TargetSelector {
         if (!BlockScanner.isBlockAccessible(playerPos, pos)) return "access";
         if (scanner.visibleAimPoint(pos) == null) return "aim";
         return "-";
+    }
+
+    /**
+     * Whether a below-feet block is the footing of a cell the body is walking toward.
+     *
+     * <p>Measured off the LIVE yaw, exactly like the creep's own probe: the creep pushes the
+     * body along the live head, so that — not the frozen sweep face — is where the body is
+     * going. Only the layer immediately under the feet can be stepped into, so nothing deeper
+     * is this rule's business. @see StepDownPolicy#mayMineFooting
+     */
+    private boolean inWalkPath(BlockPos pos, BlockPos playerPos) {
+        if (mc.player == null) return false;
+        if (playerPos.getY() - pos.getY() != 1) return false;
+        double dx = pos.getX() + 0.5 - mc.player.getX();
+        double dz = pos.getZ() + 0.5 - mc.player.getZ();
+        double yawRad = Math.toRadians(mc.player.getYaw());
+        double forward = dx * -Math.sin(yawRad) + dz * Math.cos(yawRad);
+        return StepDownPolicy.inPath(forward, Math.sqrt(dx * dx + dz * dz));
     }
 
     public BlockPos findBestReachableBlock() {
