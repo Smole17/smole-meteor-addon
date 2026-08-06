@@ -8,6 +8,11 @@ import meteordevelopment.meteorclient.events.meteor.MouseClickEvent;
 import meteordevelopment.meteorclient.events.packets.PacketEvent;
 import meteordevelopment.meteorclient.events.render.Render3DEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
+import meteordevelopment.meteorclient.gui.GuiTheme;
+import meteordevelopment.meteorclient.gui.widgets.WLabel;
+import meteordevelopment.meteorclient.gui.widgets.WWidget;
+import meteordevelopment.meteorclient.gui.widgets.containers.WHorizontalList;
+import meteordevelopment.meteorclient.gui.widgets.pressable.WButton;
 import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.meteorclient.utils.misc.Names;
 import meteordevelopment.meteorclient.utils.misc.input.KeyAction;
@@ -35,6 +40,7 @@ import ru.smole.addon.feature.superminer.notify.NotifyEvent;
 import ru.smole.addon.feature.superminer.runtime.*;
 
 import java.util.List;
+import java.util.Locale;
 import java.util.Random;
 
 public class SuperMiner extends Module {
@@ -215,6 +221,10 @@ public class SuperMiner extends Module {
 
     public SuperMiner() {
         super(SmoleAddon.CATEGORY, "super-miner", "Mines blocks with realistic head movement pattern like a real player.");
+        // Deferred to the constructor because the fields are initialised in declaration order and
+        // `descent` is built before `ascent` — the ascent reads the descent's brakes, so the
+        // dependency only closes here.
+        descent.bindAscent(ascent::ascendNow);
         // The head driver needs to know what the mining state machine is doing, and
         // the state machine needs the head driver. Pushing a small read-only view
         // here keeps the compile-time dependency running one way.
@@ -227,6 +237,46 @@ public class SuperMiner extends Module {
         // fast path is a WALKING-only move — the RETURNING target is a raw stand
         // position, not a block to find a spot for).
         path.wire(selector, () -> stateMachine.state() == MinerState.WALKING);
+    }
+
+    // =========================================================================
+    // Custom Widget
+    // =========================================================================
+
+    /**
+     * The session budget, and the one control that could not be a setting.
+     *
+     * <p>Rendered by Meteor's ModuleScreen between the setting groups and the keybind.
+     * A button rather than a knob because resetting is an event, not a value: the budget
+     * deliberately survives every toggle (see {@link ru.smole.addon.feature.superminer.SessionLimitPolicy}),
+     * so without this the only way to hand back a session spent on reconnect loops was to
+     * wait it out or edit the config file.
+     *
+     * <p>The label is a snapshot taken when the screen opens — Meteor builds this widget
+     * once and never ticks it — so the button rewrites it after firing. That refresh is
+     * the press's only feedback, which is why it is not optional.
+     */
+    @Override
+    public WWidget getWidget(GuiTheme theme) {
+        WHorizontalList list = theme.horizontalList();
+        WLabel spent = list.add(theme.label(sessionBudgetLabel())).widget();
+        WButton reset = list.add(theme.button("Reset session hours")).expandCellX().right().widget();
+        reset.tooltip = "Give the hours budget back and cancel any session-end shutdown already under way.";
+        reset.action = () -> {
+            sessionLimiter.resetBudget(nowMs());
+            spent.set(sessionBudgetLabel());
+        };
+        return list;
+    }
+
+    /** Matches the "Session" row the Discord status embed prints, so the two readouts of
+     *  the same number never look like two different numbers. */
+    private String sessionBudgetLabel() {
+        double hours = sessionLimiter.elapsedMs(nowMs()) / 3_600_000.0;
+        double limit = cfg.sessionLimitHours.get();
+        return limit > 0
+            ? String.format(Locale.ROOT, "Session: %.1f/%.1f h", hours, limit)
+            : String.format(Locale.ROOT, "Session: %.1f h (no limit)", hours);
     }
 
     // =========================================================================

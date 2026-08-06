@@ -26,6 +26,12 @@ import java.util.function.BooleanSupplier;
  *       break-and-fall window. Without it the descent cancels itself after
  *       exactly one block, because the column is re-read at the LIVE feet every
  *       tick and depth one is air while the body is still falling into it.
+ *   <li><b>A committed carve</b> shuts the floor outright while the three cells of a climb are
+ *       being cut. It is the only brake here that is not about descending at all: the body stands
+ *       still on the old layer for that whole window, and the permission below hands out the
+ *       floor freely with no near walk target — so the take-off platform is exactly what would
+ *       get mined away. The landing needs no help from here: the layer dwell restarts on the
+ *       feet-Y change the hop itself causes.
  * </ul>
  *
  * <p><b>Every floor permission is combined in {@link #floorAllowed} and nowhere
@@ -76,6 +82,16 @@ public final class DescentGovernor {
     private final BlockScanner scanner;
     /** Whether the miner is actually MINING right now — see {@link #descendNow}. */
     private final BooleanSupplier mining;
+    /**
+     * Whether a step-ascent carve is committed right now — see {@code AscentGovernor}.
+     *
+     * <p>Injected rather than passed to {@link #floorAllowed} as a parameter. All four call sites
+     * would compute the identical value, and a parameter every caller derives the same way is a
+     * parameter that eventually gets derived wrong somewhere; this class's standing rule is that
+     * floor permissions are combined in one place. Defaults to "no ascent", so an unbound governor
+     * behaves exactly as it did before this existed.
+     */
+    private BooleanSupplier ascending = () -> false;
 
     // Free-Sweep descent depth cap: the top of the current mine = the highest
     // feet-Y seen this cycle. A mine reset teleports the player to the top, which
@@ -107,6 +123,14 @@ public final class DescentGovernor {
         this.cfg = cfg;
         this.scanner = scanner;
         this.mining = mining;
+    }
+
+    /**
+     * Wire the ascent in. Called once by {@code SuperMiner}, which cannot do it in a field
+     * initialiser because this governor is constructed first — the ascent needs it.
+     */
+    public void bindAscent(BooleanSupplier ascending) {
+        this.ascending = ascending;
     }
 
     public void reset(int feetY) {
@@ -249,6 +273,13 @@ public final class DescentGovernor {
      */
     public boolean floorAllowed(BlockPos walkTarget) {
         if (mc.player == null) return true;
+        // A committed carve outranks every floor permission below. While the three cells are
+        // being cut the body stands still on the old layer, and DigDownPolicy hands the floor
+        // out freely whenever no near at-or-above walk target exists — so without this the aim
+        // chain can nominate the block under the body's own feet and dig the take-off platform
+        // away while the landing is still being opened. The step ahead is protected elsewhere
+        // (stepRefuses); this protects the ground the jump leaves from.
+        if (ascending.getAsBoolean()) return false;
         double gate = cfg.nearMassGate();
         double distSq = walkTarget == null ? 0.0
             : mc.player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(walkTarget));
