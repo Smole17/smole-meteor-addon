@@ -311,6 +311,7 @@ public final class AscentGovernor {
         Carve best = null;
         BlockPos bestStep = null;
         boolean anyCooled = false;
+        boolean anyRejected = false;
         for (Direction d : routeOrder()) {
             BlockPos cand = feet.offset(d);
             if (cooldownTicks > 0 && cand.equals(cooldownColumn)) {
@@ -318,7 +319,10 @@ public final class AscentGovernor {
                 continue;
             }
             Carve c = probeAt(feet, cand);
-            if (c == null) continue;
+            if (c == null) {
+                anyRejected = true;
+                continue;
+            }
             // Strictly cheaper, so a tie keeps the earlier candidate — which is the one nearer
             // the direction the body already faces.
             if (best == null || c.remaining() < best.remaining()) {
@@ -331,11 +335,14 @@ public final class AscentGovernor {
         }
 
         if (best == null) {
-            if (anyCooled) {
-                // Every route that might have worked is inside its post-abandon cooldown. Report
-                // `cool` rather than `arm`: a cooldown only exists after an abandon, so the word
-                // already implies the trigger fired, and `arm` would claim the columns were tried
-                // and found unusable when they were not tried at all.
+            if (anyCooled && !anyRejected) {
+                // Nothing was tried on its merits: every route the body could have taken was
+                // skipped unprobed, inside its post-abandon cooldown. Report `cool` rather than
+                // `arm` — a cooldown only exists after an abandon, so the word already implies
+                // the trigger fired, and `arm` would claim the columns were tried and found
+                // unusable when they were never tried at all. The moment even ONE candidate is
+                // probed and rejected, `arm` is the honest word: a real carvability failure must
+                // not be masked by an unrelated column's cooldown.
                 armedTick = false;
                 reasonTick = AscentStepPolicy.COOL;
             }
