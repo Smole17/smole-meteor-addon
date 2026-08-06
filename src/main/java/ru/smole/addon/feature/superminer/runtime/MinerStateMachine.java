@@ -1116,13 +1116,13 @@ public final class MinerStateMachine {
         }
 
         // STEP CARVE (up). The mirror of the own-column dig above, one rung below it — and,
-        // since 2026-08-06, no longer a formality. AscentGovernor no longer refuses to arm
-        // while descendNow() holds: descendNow() can turn true with no feet-Y change at all, so
-        // a committed carve can now coexist with a live descendNow(), and
-        // VerticalChoicePolicy's capped -> UP rule is evaluated before descendNow() is even
-        // read, so a depth-capped mine can arm a NEW carve on the very tick descendNow() holds.
-        // This ordering is what decides which one the head follows when both are live:
-        // own-column dig first, carve second.
+        // since 2026-08-06, no longer a formality. AscentGovernor's held-carve path never
+        // consults descendNow(), so a committed carve now coexists with a live descendNow().
+        // A NEW carve can also arm on a tick descendNow() holds: VerticalChoicePolicy's mass
+        // comparison (massUp beating both neighbours) returns UP on its own terms, independent
+        // of descendNow — see VerticalChoicePolicyTest#up_outranks_down. This ordering is what
+        // decides which one the head follows when both are live: own-column dig first, carve
+        // second.
         //
         // While a carve is committed the aim is drawn from its three cells, nearest first —
         // which is also how it reads: clear what is in your face, then the ceiling. This is a
