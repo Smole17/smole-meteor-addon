@@ -1499,6 +1499,17 @@ public final class MinerStateMachine {
             return;
         }
 
+        // ...and the mirror. A block above the body's own slot is a different movement
+        // problem again: nothing collides with a ceiling, so there is no face to press
+        // against and the body has to be walked UNDER the mass instead. The creep cannot
+        // do it — it steers by the live head, which a ceiling aim turns into the bearing
+        // of a sub-block offset. See tickCeilingStance.
+        if (CeilingStancePolicy.engages(targetBlock.getY() - feetPos.getY())) {
+            if (tickCeilingStance(breakPaused)) return;
+        } else {
+            recordRoof(CeilingStancePolicy.OFF_AIM, false);
+        }
+
         // The other half of manual mining: creep forward INTO the wall while
         // holding LMB so the mined face keeps feeding new blocks at ideal reach,
         // instead of exhausting the static reachable strip and handing off to a
@@ -1864,6 +1875,169 @@ public final class MinerStateMachine {
         mc.options.backKey.setPressed(s.back());
         mc.options.leftKey.setPressed(s.strafe() < 0);
         mc.options.rightKey.setPressed(s.strafe() > 0);
+    }
+
+    /**
+     * Walk the body under the ceiling it is mining.
+     *
+     * <p>The mirror of {@link #tickDigDownStance}, and it exists for the same sentence:
+     * the creep drives nothing useful in this geometry. {@link #wallInFront} probes a
+     * single ray along the LIVE HEAD, and for a ceiling target that yaw is the bearing of
+     * a sub-block horizontal offset — {@link AimConditioningPolicy} holds the yaw only
+     * when the aim is own-column AND near-vertical, and explicitly excludes the ceiling
+     * aim point from the second half ("a ratio of 1.4 — nowhere near vertical"). Correct
+     * for the head, which needs that bearing to land the crosshair; wrong for the body,
+     * which used to inherit it and stand still.
+     *
+     * <p>So the body gets a heading of its own. {@link WalkSteerPolicy} quantises it onto
+     * the eight WASD octants, which are measured relative to the body yaw, so the body
+     * travels correctly <em>while the head looks straight up</em> — the coupling this
+     * whole change is about. Sprint off (a controlled walk, not a charge), and the
+     * settings that stand the creep down stand this down too.
+     *
+     * @return whether this tick's body is the stance's to drive; {@code false} hands the
+     *         tick back to {@link #tickCreepIntoWall} exactly as before this existed
+     */
+    private boolean tickCeilingStance(boolean breakPaused) {
+        if (mc.options == null || mc.player == null || mc.world == null) return false;
+        boolean enabled = cfg.creepIntoWall.get()
+            && !breakPaused
+            && !cfg.pauseMiningWhileMoving.get();
+        if (!enabled) {
+            recordRoof(CeilingStancePolicy.OFF_CFG, false);
+            return false;
+        }
+        BlockPos goal = ceilingGoal();
+        if (goal == null) {
+            recordRoof(CeilingStancePolicy.OFF_NONE, false);
+            return false;
+        }
+
+        // This branch owns the movement keys and returns without ever reaching
+        // tickCreepIntoWall, so an arc in flight stops being advanced here. Drop it —
+        // cancel(), not reset(): the attempt count is keyed to the destination and must
+        // outlive one interrupted arc, per HopArc.cancel's contract.
+        stepHop.cancel();
+        mc.options.jumpKey.setPressed(false);
+        mc.options.sprintKey.setPressed(false);
+
+        BlockPos feet = mc.player.getBlockPos();
+        if (CeilingStancePolicy.underneath(goal.getX(), goal.getZ(), feet.getX(), feet.getZ())) {
+            // Under it: stand and let the head work. Pressing on from here is precisely
+            // what walks the body out from under the mass it is mining.
+            walker.releaseTravelKeys();
+            bodyPin.reset();
+            recordRoof(CeilingStancePolicy.UNDER, false);
+            return true;
+        }
+
+        float bearing = WalkSteerPolicy.bearingOf(
+            goal.getX() + 0.5 - mc.player.getX(), goal.getZ() + 0.5 - mc.player.getZ());
+        if (!Float.isFinite(bearing)) {
+            walker.releaseTravelKeys();
+            bodyPin.reset();
+            recordRoof(CeilingStancePolicy.UNDER, false);
+            return true;
+        }
+        if (!StepDownPolicy.mayAdvance(groundAhead(bearing), descent.dwelling())) {
+            // The same brake the creep answers to, asked about the cell this stance is
+            // actually entering. Hold rather than hand back: the creep would only press
+            // along the head yaw instead, which is where this went wrong to begin with.
+            walker.releaseTravelKeys();
+            bodyPin.reset();
+            recordRoof(CeilingStancePolicy.OFF_FOOT, false);
+            return true;
+        }
+
+        WalkSteerPolicy.Steer st = WalkSteerPolicy.steer(
+            SweepAimController.wrapDegrees(bearing - mc.player.getYaw()));
+        mc.options.forwardKey.setPressed(st.forward());
+        mc.options.backKey.setPressed(st.back());
+        mc.options.leftKey.setPressed(st.strafe() < 0);
+        mc.options.rightKey.setPressed(st.strafe() > 0);
+        recordRoof(CeilingStancePolicy.WALK, true);
+        // Same watchdog the creep feeds, for the same reason: a body leaning on something
+        // it will never get past is caught by the policy that already exists rather than
+        // by a second one written here.
+        if (bodyPin.advance(true, mc.player.getX(), mc.player.getZ())) onBodyPinned();
+        return true;
+    }
+
+    /** One tick of the {@code roof} token: the live word, and whether the body moved on it. */
+    private void recordRoof(String word, boolean drove) {
+        if (!cfg.diagnostics.get()) return;
+        diag.roofState = word;
+        if (drove) diag.roofTicks++;
+    }
+
+    /**
+     * The nearest column with overhead mass in it that the body could stand in — the
+     * stance's destination.
+     *
+     * <p><b>Not the committed aim target</b>, deliberately. The sweep retargets roughly
+     * every tick, and a travel bearing recomputed from it would chatter the WASD octants
+     * tick after tick — a key trace no player produces, and the exact stutter
+     * {@link SweepPassPolicy}'s endpoint latch exists to keep out of the head. The nearest
+     * qualifying column changes only when a block breaks.
+     *
+     * <p>Tests are ordered cheapest first: the band, then the running minimum, then the
+     * sector, then the world probes. The own column short-circuits the last two — the body
+     * is standing in it, so it is trivially standable, and its bearing is the sub-block
+     * noise {@link AimConditioningPolicy} was written about, which no sector test should be
+     * asked to interpret.
+     */
+    private BlockPos ceilingGoal() {
+        if (mc.player == null || mc.world == null || scanner.blocks.isEmpty()) return null;
+        BlockPos feet = mc.player.getBlockPos();
+        double px = mc.player.getX();
+        double pz = mc.player.getZ();
+        BlockPos best = null;
+        double bestSq = Double.MAX_VALUE;
+        for (BlockPos p : scanner.blocks) {
+            int dy = p.getY() - feet.getY();
+            if (dy < CreepProbePolicy.OVERHEAD_MIN || dy > CreepProbePolicy.PROBE_ABOVE) continue;
+            double cx = p.getX() + 0.5 - px;
+            double cz = p.getZ() + 0.5 - pz;
+            double dsq = cx * cx + cz * cz;
+            if (dsq >= bestSq) continue;
+            BlockPos stand = new BlockPos(p.getX(), feet.getY(), p.getZ());
+            boolean own = CeilingStancePolicy.underneath(
+                p.getX(), p.getZ(), feet.getX(), feet.getZ());
+            if (!own && (!inSweepSector(cx, cz) || !standable(stand))) continue;
+            best = stand;
+            bestSq = dsq;
+        }
+        return best;
+    }
+
+    /**
+     * Whether the body could occupy this cell: both body cells clear, and something
+     * solid under it.
+     *
+     * <p>Collision, not the mine set — this asks where a body can physically stand, so a
+     * passable block (short grass, a flower) is not in the way and an un-whitelisted stone
+     * is, exactly as {@link #frontObstacle} reads it.
+     */
+    private boolean standable(BlockPos cell) {
+        return !blocksTheBody(cell)
+            && !blocksTheBody(cell.up())
+            && blocksTheBody(cell.down());
+    }
+
+    /**
+     * Whether a horizontal offset points inside the working sector — the same anti-spin
+     * bound {@link #inSweepCone} holds the aim pass to, asked of the body.
+     *
+     * <p>Without it the stance would happily walk off to a stray block behind the miner,
+     * which is the "circles a few blocks to break them" the sweep arc was introduced to
+     * end. A zero-length offset has no bearing and is the own column, which the caller has
+     * already accepted.
+     */
+    private boolean inSweepSector(double dx, double dz) {
+        float bearing = WalkSteerPolicy.bearingOf(dx, dz);
+        if (!Float.isFinite(bearing)) return true;
+        return Math.abs(SweepAimController.wrapDegrees(bearing - sweepFaceYaw))
+            <= cfg.sweepArc.get().floatValue();
     }
 
     /**
