@@ -3,6 +3,7 @@ package ru.smole.addon.feature.superminer;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static ru.smole.addon.feature.superminer.VerticalChoicePolicy.Choice;
 
 /**
@@ -127,13 +128,15 @@ class VerticalChoicePolicyTest {
                                         dwelling, capped, descendNow, depth, up, here, down);
                                     if (c == Choice.UP) continue;
                                     String w = VerticalChoicePolicy.refusalWord(dwelling, depth);
-                                    if (w.equals(AscentStepPolicy.OFF_DWELL)) {
-                                        assertEquals(true, dwelling, "off:dwell without a dwell");
-                                    } else if (w.equals(AscentStepPolicy.OFF_TOP)) {
-                                        assertEquals(true, depth <= 0, "off:top above the top");
+                                    if (dwelling) {
+                                        assertEquals(AscentStepPolicy.OFF_DWELL, w,
+                                            "the dwell outranks every other cause");
+                                    } else if (depth <= 0) {
+                                        assertEquals(AscentStepPolicy.OFF_TOP, w,
+                                            "at the mine top, the top is the cause");
                                     } else {
                                         assertEquals(AscentStepPolicy.OFF_MASS, w);
-                                        assertEquals(true, up <= Math.max(here, down),
+                                        assertTrue(up <= Math.max(here, down),
                                             "off:mass while the mass said up");
                                     }
                                 }
