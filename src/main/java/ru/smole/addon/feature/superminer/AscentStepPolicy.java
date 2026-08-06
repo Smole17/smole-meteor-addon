@@ -26,10 +26,13 @@ package ru.smole.addon.feature.superminer;
  * {@code dest.up(1)} — arrived at independently and for the same reasons. So ascent is three
  * ordinary breaks plus one jump, and needs no new movement primitive.
  *
- * <p><b>What is deliberately not here.</b> Whether to jump. That question already has an
- * owner in {@link ClimbPolicy#climbHop}, and the two dead predecessors of this feature both
- * died of a second climber that reinvented its rules. The carve does not authorise a hop; it
- * changes the world until the existing model says yes.
+ * <p><b>What is deliberately not here.</b> Whether to jump, and which way to move. The first
+ * already has an owner in {@link ClimbPolicy#climbHop}, and the two dead predecessors of this
+ * feature both died of a second climber that reinvented its rules. The second moved to
+ * {@link VerticalChoicePolicy} on 2026-08-06: the trigger that lived here compared a count of the
+ * blocks around the body against a constant, and in a mine that count saturates on its fourth
+ * block, so it could never fire. The carve does not authorise a hop and no longer decides to
+ * climb; it changes the world until the existing models say yes.
  *
  * <p>Pure so it can be unit-tested without Minecraft classes. The world probes that classify
  * the cells live in {@code AscentGovernor}, next to the block scanner they ask — and so does
@@ -95,39 +98,6 @@ public final class AscentStepPolicy {
         return n;
     }
 
-    /**
-     * Whether to prefer climbing right now — the counterpart of
-     * {@link LayerDescentPolicy#descendNow}, and deliberately shaped the same way so the two
-     * cannot drift.
-     *
-     * <p>Descent fires when the reachable mass at or above the feet has thinned to a scatter
-     * while a solid column sits underfoot. Ascent fires when the reachable mass in the
-     * <b>body slot</b> — the two cells the miner actually works from where it stands, feet
-     * and feet+1 — has thinned to a scatter while a step can be carved ahead. "The face at my
-     * own working level is worked out" is what justifies climbing; the miner goes up instead
-     * of standing there grinding the last crumbs, which is the design priority for this module
-     * stated in the terms of one decision.
-     *
-     * <p><b>Not "at or below the feet", which is what this measured first and why it never
-     * fired.</b> See {@code AscentGovernor#computeWorkHereReachable}: below the feet is the
-     * floor, the floor is always there, and a count that includes it saturates above every
-     * threshold on every tick of every mine.
-     *
-     * <p><b>Not arguments here:</b> the layer dwell and the descend decision. They sit in
-     * {@code AscentGovernor}, above the call to this method, exactly as {@code capped()} and
-     * {@code dwelling()} sit in {@code DescentGovernor#descendNow} above its call to
-     * {@link LayerDescentPolicy}. Keeping the arithmetic separate from the brakes is what
-     * makes both of them testable.
-     *
-     * @param workHereCount reachable, still-mineable, in-list blocks in the body slot (feet
-     *                      and feet+1) within mining range
-     * @param workHereMax   at or below this count the working level counts as worked out
-     * @param carvable      {@link #carvable} for the column the body is facing
-     */
-    public static boolean ascendNow(int workHereCount, int workHereMax, boolean carvable) {
-        return carvable && workHereCount <= workHereMax;
-    }
-
     // ------------------------------------------------------------ commitment geometry
 
     /**
@@ -168,8 +138,6 @@ public final class AscentStepPolicy {
     /** The feet are at or above the tracked top of the mine, so there is nothing overhead to
      *  climb into whatever the mass says. See {@code DescentGovernor#cycleTopY}. */
     public static final String OFF_TOP = "off:top";
-    /** The body slot still has work in it: mine the face you are standing at. */
-    public static final String OFF_WORK = "off:work";
     /** The body drifted off its own frozen column, so the commitment was realigned away. */
     public static final String OFF_DRIFT = "off:drift";
     /** The column ahead is inside its post-abandon cooldown. */
@@ -187,10 +155,10 @@ public final class AscentStepPolicy {
      * purely by elimination from an unchanging word, and "bare {@code off} silently meant
      * three different things" is a defect a unit test catches and no in-game session does.
      *
-     * <p>The eleven words, in the order this decides them: {@link #HOP}, {@code c n/3},
+     * <p>The twelve words, in the order this decides them: {@link #HOP}, {@code c n/3},
      * {@link #ARM}, then whichever of {@link #OFF}, {@link #OFF_CFG}, {@link #OFF_STATE},
-     * {@link #OFF_DWELL}, {@link #OFF_CREEP}, {@link #OFF_WORK}, {@link #OFF_DRIFT} or
-     * {@link #COOL} the governor named as the silent cause.
+     * {@link #OFF_DWELL}, {@link #OFF_CREEP}, {@link #OFF_MASS}, {@link #OFF_TOP},
+     * {@link #OFF_DRIFT} or {@link #COOL} the governor named as the silent cause.
      *
      * @param carving   a carve is committed this tick
      * @param remaining cells of that carve still to clear; ignored unless {@code carving}

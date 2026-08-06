@@ -3,9 +3,8 @@ package ru.smole.addon.feature.superminer.runtime;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
-import net.minecraft.util.math.Vec3d;
 import ru.smole.addon.feature.superminer.AscentStepPolicy;
-import ru.smole.addon.feature.superminer.BlockEval;
+import ru.smole.addon.feature.superminer.VerticalChoicePolicy;
 import ru.smole.addon.pathfinder.MovementHelper;
 
 import java.util.function.BooleanSupplier;
@@ -33,7 +32,7 @@ import java.util.function.BooleanSupplier;
  *
  * <p>What is counted instead is the BODY SLOT — the cells at the feet and one above them —
  * so the trigger means "the face at my own working level is worked out", which is what
- * actually justifies climbing. See {@link #computeWorkHereReachable}.
+ * actually justifies climbing. See {@link #measureMass}.
  *
  * <p><b>It holds no decision.</b> The geometry and the trigger arithmetic are
  * {@link AscentStepPolicy}; the jump is {@code ClimbPolicy}; the pace is
@@ -57,22 +56,6 @@ import java.util.function.BooleanSupplier;
 public final class AscentGovernor {
 
     /**
-     * The working level counts as worked out at this many reachable blocks in the BODY SLOT —
-     * the cells at the feet and one above them. See {@link #computeWorkHereReachable} for why
-     * that is the measure and not "everything at or below the feet".
-     *
-     * <p>Defined AS the descent threshold, not as a literal equal to it: the two are one idea
-     * seen from opposite sides — "this layer has nothing left for me here" — and a miner that
-     * left a layer downward at one density and upward at another would be describing a rule
-     * nobody wrote. What each side counts differs, because the two directions are not
-     * symmetric: descent counts everything AT OR ABOVE the feet, which is all of this layer's
-     * remaining work, while ascent counts only the two cells of the body slot, which is the
-     * part of it the miner can reach without going anywhere. Three still means "thinned to a
-     * scatter" in both.
-     */
-    static final int ASCEND_WORK_HERE_MAX = DescentGovernor.DESCEND_UPPER_THIN_MAX;
-
-    /**
      * Ticks a committed carve has to finish before it is written off.
      *
      * <p>Twice {@code DESCEND_COMMIT_TICKS} because a carve is three breaks where a descent
@@ -87,6 +70,23 @@ public final class AscentGovernor {
      * one bad column into a dead feature for five seconds at a time.
      */
     private static final int CARVE_COOLDOWN_TICKS = 100;
+
+    /**
+     * Layers in each prospect band: {@code +2..+3} above, {@code 0..+1} here, {@code -1..-2}
+     * below.
+     *
+     * <p><b>Equal thickness in every direction is the entire self-normalisation argument.</b> A
+     * uniform wall lands in all three bands equally and the comparison ties, so the body stays and
+     * mines — which is why this decision needs no threshold and therefore cannot saturate. Bands
+     * of unequal thickness would put a constant bias in the comparison and reintroduce exactly
+     * the failure mode ({@code descend-nearby-radius}, and both dead ascent triggers) that
+     * comparing instead of thresholding exists to escape.
+     *
+     * <p>Two fits inside the free-Sweep scan band in both directions
+     * ({@code BlockScanner.BAND_ABOVE} and {@code BAND_BELOW} are both 3), so nothing about the
+     * scan has to change.
+     */
+    private static final int BAND_LAYERS = 2;
 
     private final MinecraftClient mc = MinecraftClient.getInstance();
     private final MinerSettings cfg;
@@ -119,8 +119,15 @@ public final class AscentGovernor {
     /** The specific silent cause of an {@code off}-family word this tick, named so a bare
      *  {@code off} is never asked to mean four different things at once. See {@link #word}. */
     private String reasonTick = AscentStepPolicy.OFF;
-    private int workHereReachableTick = 0;
-    private boolean workHereReachableValid = false;
+    /**
+     * The three prospect counts and their memo. See {@link #measureMass}.
+     *
+     * <p>Package-visible so {@link MinerDiagnostics} can print them without a getter apiece: the
+     * numbers exist to be read in a session log, and a token that shows only the verdict is
+     * exactly what made three dead triggers in a row indistinguishable from healthy ones.
+     */
+    int massUpTick = 0, massHereTick = 0, massDownTick = 0;
+    private boolean massValid = false;
 
     public AscentGovernor(MinerSettings cfg, BlockScanner scanner, DescentGovernor descent,
                           MinerDiagnostics diag, BooleanSupplier mining) {
@@ -156,7 +163,7 @@ public final class AscentGovernor {
         clearCarve();
         cooldownColumn = null;
         cooldownTicks = 0;
-        carveValid = workHereReachableValid = false;
+        carveValid = massValid = false;
         diag.ascState = AscentStepPolicy.OFF;
     }
 
@@ -169,7 +176,7 @@ public final class AscentGovernor {
     /** Age the commitment and the cooldown, and prime the decision. Must run before any
      *  decision reads them, next to {@link DescentGovernor#tick()}. */
     public void tick() {
-        carveValid = workHereReachableValid = false;
+        carveValid = massValid = false;
         if (cooldownTicks > 0) cooldownTicks--;
 
         // A completed climb used to be diagnosed right here, on the tick the feet settled
@@ -249,25 +256,6 @@ public final class AscentGovernor {
             return null;
         }
 
-        // The pace, and the incumbent. The dwell is the same brake, on the same clock, that
-        // governs the sinking column — one layer, one move, then work it. And a descent
-        // decision outranks a climb outright: they cannot both be right, and the depth cap
-        // already bounds descent, so letting it win costs nothing.
-        //
-        // Note the dwell also supplies the anti-elevator hysteresis for free: LayerDwellPolicy
-        // restarts the layer clock on ANY change of feet Y, upward included, so a completed
-        // climb shuts both the floor and the next climb for the same window.
-        //
-        // This is also the single most common silent cause: the dwell holds for most of
-        // every layer, so `off:dwell` is what a correctly paced, WORKING ascent looks like,
-        // not a failure — collapsing it into a bare `off` was the bug a thin layer's
-        // healthy pacing was misread as a dead trigger.
-        if (descent.dwelling() || descent.descendNow()) {
-            reasonTick = AscentStepPolicy.OFF_DWELL;
-            clearCarve();
-            return null;
-        }
-
         BlockPos feet = mc.player.getBlockPos();
 
         if (step != null) {
@@ -301,24 +289,29 @@ public final class AscentGovernor {
         BlockPos ahead = feet.offset(Direction.fromHorizontalDegrees(mc.player.getYaw()));
         if (cooldownTicks > 0 && ahead.equals(cooldownColumn)) {
             // Distinct from `arm`: a column written off a moment ago and a column that was
-            // never carvable to begin with are two different diagnoses, and reading them
-            // both as the same word is what let a written-off face look identical to one
-            // that had simply never been tried.
+            // never carvable to begin with are two different diagnoses.
             reasonTick = AscentStepPolicy.COOL;
             return null;
         }
-        Carve fresh = probeAt(feet, ahead);
-        // Recorded before the decision, not after it: a trigger that holds and finds nowhere
-        // to climb has to be distinguishable in the log from one that never held at all.
-        armedTick = workHereReachable() <= ASCEND_WORK_HERE_MAX;
-        // ...and so does the other half. This is the term that dominates a healthy session —
-        // the body slot is full whenever there is a face in front of the miner — so leaving
-        // it to fall through to a bare `off` would hand the next reader the one word the
-        // vocabulary reserves for "no player/world" and let it stand for "working normally".
-        if (!armedTick) reasonTick = AscentStepPolicy.OFF_WORK;
-        if (!AscentStepPolicy.ascendNow(workHereReachable(), ASCEND_WORK_HERE_MAX, fresh != null)) {
+
+        // The direction, from the one place that decides directions. Feasibility is NOT asked
+        // here and must not be folded in: `arm` — the trigger fired and there was nowhere to go —
+        // is the readout that separates a dead trigger from a starved one, and it only exists
+        // because the two questions are answered in different places.
+        measureMass();
+        int depth = descent.cycleTopY() == Integer.MIN_VALUE
+            ? 0
+            : descent.cycleTopY() - feet.getY();
+        boolean dwelling = descent.dwelling();
+        armedTick = VerticalChoicePolicy.choose(dwelling, descent.capped(), descent.descendNow(),
+            depth, massUpTick, massHereTick, massDownTick) == VerticalChoicePolicy.Choice.UP;
+        if (!armedTick) {
+            reasonTick = VerticalChoicePolicy.refusalWord(dwelling, depth);
             return null;
         }
+
+        Carve fresh = probeAt(feet, ahead);
+        if (fresh == null) return null;   // armedTick stands: word() renders `arm`
         step = ahead;
         commitTicks = CARVE_COMMIT_TICKS;
         return fresh;
@@ -358,61 +351,53 @@ public final class AscentGovernor {
     }
 
     /**
-     * Reachable, still-mineable, in-list blocks in the BODY SLOT — the two cells at the feet
-     * and one above them — saturating at the threshold, because every caller only compares it
-     * against the bound and a full layer would otherwise cost a reach check per block.
+     * The three prospect counts: mineable in-list blocks two bands above the feet, at them, and
+     * below them, over one horizontal disc. Memoized for the tick.
      *
-     * <p><b>Why this is not "at or below the feet", which is the naive mirror of
-     * {@code DescentGovernor#computeUpperReachable} and is what this counted first.</b> The two
-     * directions look symmetric and are not. Everything at or above the feet is work the
-     * selectors will actually take, so counting it answers "is there anything left up here".
-     * Everything at or BELOW the feet is dominated by the floor — and <b>the floor is always
-     * there</b>. The surface ring at {@code feet - 1} around the body is in the scan set, is
-     * unconditionally {@code accessible} ({@code BlockScanner#isBlockAccessible} passes any
-     * {@code heightDiff <= 2}, which every below-feet block satisfies) and is plainly visible
-     * from the eye, so the count saturated above the threshold within the first handful of
-     * loop iterations on every tick of every mine with a mineable floor. Past sessions read
-     * {@code shape dy 8/2/1/0} — three quarters of the harvest below the feet. The trigger
-     * could never arm, which is the exact dead-trigger outcome both removed predecessors died
-     * of. A signal that is always present is not a signal.
+     * <p><b>These are prospects, not a work queue, and the difference is the whole point.</b> The
+     * count this replaced asked "what can I reach and see from here" and then compared it against
+     * a constant — which in a mine is answered by the tunnel walls on the fourth block of the
+     * loop, every tick, so {@code ascendNow} could never return true. These ask "what would I gain
+     * by moving a layer", which is by definition about mass the body cannot reach yet.
      *
-     * <p>So count the body slot instead, and the measurement means something a climb can be
-     * justified by: <i>the face at my own working level is worked out</i>. In a dense wall the
-     * slot is full and no ascent arms — correct, mine the wall. When the slot has been eaten
-     * through while mass remains at {@code +2}/{@code +3} — the {@code shape dy 0/0/0/N}
-     * situation {@code CreepProbePolicy} was written for — it arms, which is the moment
-     * climbing is the right move.
+     * <p>Three properties are load-bearing:
      *
-     * <p>Everything else in the loop is deliberately identical to the descent's count, down to
-     * the saturation: same range test, same {@code evalAt}, same air/hardness/breakDelta
-     * rejections, same accessibility and eye-reach gates. The duplication is the point — the
-     * two halves are meant to answer the same shape of question — and it is human-ruled to
-     * stand.
+     * <ul>
+     *   <li><b>The radius is HORIZONTAL.</b> Measuring squared eye distance instead — as every
+     *       other count in this module does — would sample each band over a different disc, since
+     *       the eye sits 1.62 above the feet. The {@code +2} band would get a wider disc than the
+     *       {@code -2} band and the equal-volume argument would simply be false.
+     *   <li><b>No reach or accessibility gate.</b> Buried floor rock is never eye-visible, so a
+     *       reach-gated {@code massDown} would read ~0 everywhere and UP would win everywhere —
+     *       the exact inverse of the bug being fixed. {@link BlockScanner#collect} applies no
+     *       visibility filter, so {@link BlockScanner#blocks} already holds what is wanted.
+     *   <li><b>No saturation.</b> Saturation destroys a comparison's inputs exactly as a threshold
+     *       destroys a count. All three are counted to completion.
+     * </ul>
+     *
+     * <p>No per-block filtering beyond the bands and the disc: {@link BlockScanner#collect}
+     * already rejects air, unbreakable blocks and everything off the mine list, so every member of
+     * {@code scanner.blocks} is mineable mass by construction.
      */
-    private int workHereReachable() {
-        if (workHereReachableValid) return workHereReachableTick;
-        workHereReachableValid = true;
-        workHereReachableTick = computeWorkHereReachable();
-        return workHereReachableTick;
-    }
+    private void measureMass() {
+        if (massValid) return;
+        massValid = true;
+        massUpTick = massHereTick = massDownTick = 0;
+        if (mc.player == null || scanner.isEmpty()) return;
 
-    private int computeWorkHereReachable() {
-        if (mc.player == null || mc.world == null || scanner.isEmpty()) return 0;
-        Vec3d eyePos = mc.player.getEyePos();
-        BlockPos playerPos = mc.player.getBlockPos();
-        double rangeSq = cfg.range.get() * cfg.range.get();
+        BlockPos feet = mc.player.getBlockPos();
+        double range = cfg.range.get();
+        double radiusSq = range * range;
 
-        int n = 0;
         for (BlockPos pos : scanner.blocks) {
-            int dy = pos.getY() - playerPos.getY();
-            if (dy != 0 && dy != 1) continue;            // the body slot, and nothing else
-            if (eyePos.squaredDistanceTo(Vec3d.ofCenter(pos)) > rangeSq) continue;
-            BlockEval e = scanner.evalAt(playerPos, pos);
-            if (e.state.isAir() || e.hardness < 0 || e.breakDelta <= 0f) continue;
-            if (!e.accessible || !scanner.reachableFromEye(pos)) continue;
-            if (++n > ASCEND_WORK_HERE_MAX) return n;   // saturate; nobody needs the rest
+            int dx = pos.getX() - feet.getX();
+            int dz = pos.getZ() - feet.getZ();
+            if (dx * dx + dz * dz > radiusSq) continue;   // horizontal, never eye distance
+            int dy = pos.getY() - feet.getY();
+            if (dy >= 2 && dy < 2 + BAND_LAYERS) massUpTick++;
+            else if (dy >= 0 && dy < BAND_LAYERS) massHereTick++;
+            else if (dy <= -1 && dy > -1 - BAND_LAYERS) massDownTick++;
         }
-        return n;
     }
 
     // ------------------------------------------------------------------ bookkeeping
@@ -466,17 +451,18 @@ public final class AscentGovernor {
     /**
      * The live state word for the {@code asc} token. See {@link MinerDiagnostics#ascState}.
      *
-     * <p>The full vocabulary, eleven words: {@code off} (no player/world yet — the only
+     * <p>The full vocabulary, twelve words: {@code off} (no player/world yet — the only
      * genuinely uninformative case), {@code off:cfg} (the setting is off, or the feet band
-     * does not govern), {@code off:state} (not MINING), {@code off:dwell} (the descent/dwell
-     * veto is holding — what a correctly paced, WORKING ascent looks like for most of every
-     * layer), {@code off:creep} (the forward creep is not running, so there is no run-up to
-     * jump with), {@code off:work} (the body slot still has work in it — the term that
-     * dominates a healthy session), {@code off:drift} (the body left its own frozen column and
-     * the commitment was realigned away), {@code cool} (the column ahead is inside its
-     * post-abandon cooldown), {@code arm} (the trigger fired and the column ahead is genuinely
-     * not carvable), {@code c n/3} (carving, n of 3 cells still solid) and {@code hop} (the
-     * carve is done; only the jump is left).
+     * does not govern), {@code off:state} (not MINING), {@code off:dwell} (the layer pace is
+     * holding — what a correctly paced, WORKING ascent looks like for most of every layer),
+     * {@code off:creep} (the forward creep is not running, so there is no run-up to jump
+     * with), {@code off:mass} (the vertical comparison lost — the term that dominates a
+     * healthy session), {@code off:top} (the feet are at or above the tracked top of the
+     * mine), {@code off:drift} (the body left its own frozen column and the commitment was
+     * realigned away), {@code cool} (the column ahead is inside its post-abandon cooldown),
+     * {@code arm} (the trigger fired and the column ahead is genuinely not carvable),
+     * {@code c n/3} (carving, n of 3 cells still solid) and {@code hop} (the carve is done;
+     * only the jump is left).
      *
      * <p>The mapping itself is {@link AscentStepPolicy#stateWord} and is unit-tested there —
      * a bare {@code off} standing for three different live paths at once is exactly the class

@@ -64,32 +64,6 @@ class AscentStepPolicyTest {
             AscentStepPolicy.remaining(WANTED, WANTED, WANTED));
     }
 
-    // ------------------------------------------------------------------ trigger
-
-    @Test
-    void a_worked_out_body_slot_with_a_carvable_step_arms_the_ascent() {
-        // The body slot — the cells at the feet and one above them — has been eaten through
-        // while mass remains overhead. That is the moment climbing is the right move.
-        assertTrue(AscentStepPolicy.ascendNow(0, 3, true));
-        assertTrue(AscentStepPolicy.ascendNow(3, 3, true), "the threshold itself arms");
-    }
-
-    @Test
-    void a_full_body_slot_outranks_climbing() {
-        // Standing at a dense wall face: there is work at the miner's own working level, so
-        // mine it. The count is deliberately NOT "everything at or below the feet" — that
-        // includes the floor, the floor is always there, and the trigger could never arm.
-        assertFalse(AscentStepPolicy.ascendNow(4, 3, true));
-        assertFalse(AscentStepPolicy.ascendNow(40, 3, true));
-    }
-
-    @Test
-    void an_uncarvable_column_refuses_at_any_count() {
-        // Nowhere to go up means the trigger must not arm — a commitment with no column
-        // is the dead-trigger failure mode both predecessors died of, made observable.
-        assertFalse(AscentStepPolicy.ascendNow(0, 3, false));
-    }
-
     // ---------------------------------------------------------------- stillAhead
 
     @Test
@@ -155,7 +129,7 @@ class AscentStepPolicyTest {
         assertEquals("c 2/3",
             AscentStepPolicy.stateWord(true, 2, true, AscentStepPolicy.OFF_DWELL));
         assertEquals(AscentStepPolicy.HOP,
-            AscentStepPolicy.stateWord(true, 0, true, AscentStepPolicy.OFF_WORK));
+            AscentStepPolicy.stateWord(true, 0, true, AscentStepPolicy.OFF_MASS));
     }
 
     @Test
@@ -165,7 +139,7 @@ class AscentStepPolicyTest {
         assertEquals(AscentStepPolicy.ARM,
             AscentStepPolicy.stateWord(false, 0, true, AscentStepPolicy.OFF));
         assertEquals(AscentStepPolicy.ARM,
-            AscentStepPolicy.stateWord(false, 0, true, AscentStepPolicy.OFF_WORK));
+            AscentStepPolicy.stateWord(false, 0, true, AscentStepPolicy.OFF_MASS));
     }
 
     @Test
@@ -178,7 +152,7 @@ class AscentStepPolicyTest {
         for (String reason : new String[] {
                 AscentStepPolicy.OFF, AscentStepPolicy.OFF_CFG, AscentStepPolicy.OFF_STATE,
                 AscentStepPolicy.OFF_DWELL, AscentStepPolicy.OFF_CREEP,
-                AscentStepPolicy.OFF_WORK, AscentStepPolicy.OFF_DRIFT,
+                AscentStepPolicy.OFF_MASS, AscentStepPolicy.OFF_TOP, AscentStepPolicy.OFF_DRIFT,
                 AscentStepPolicy.COOL }) {
             assertEquals(reason, AscentStepPolicy.stateWord(false, 0, false, reason),
                 "silent cause must reach the readout unchanged");
@@ -186,7 +160,7 @@ class AscentStepPolicyTest {
     }
 
     @Test
-    void the_eleven_words_are_eleven_distinct_words() {
+    void the_twelve_words_are_twelve_distinct_words() {
         // A vocabulary with a collision in it is a vocabulary with a blind spot. Every word
         // the token can print, produced through stateWord exactly as the governor produces
         // it, and all of them different.
@@ -194,13 +168,13 @@ class AscentStepPolicyTest {
         for (String reason : new String[] {
                 AscentStepPolicy.OFF, AscentStepPolicy.OFF_CFG, AscentStepPolicy.OFF_STATE,
                 AscentStepPolicy.OFF_DWELL, AscentStepPolicy.OFF_CREEP,
-                AscentStepPolicy.OFF_WORK, AscentStepPolicy.OFF_DRIFT,
+                AscentStepPolicy.OFF_MASS, AscentStepPolicy.OFF_TOP, AscentStepPolicy.OFF_DRIFT,
                 AscentStepPolicy.COOL }) {
             words.add(AscentStepPolicy.stateWord(false, 0, false, reason));
         }
         words.add(AscentStepPolicy.stateWord(false, 0, true, AscentStepPolicy.OFF));  // arm
         words.add(AscentStepPolicy.stateWord(true, 1, false, AscentStepPolicy.OFF));  // c 1/3
         words.add(AscentStepPolicy.stateWord(true, 0, false, AscentStepPolicy.OFF));  // hop
-        assertEquals(11, words.size(), "every asc word must be producible and distinct");
+        assertEquals(12, words.size(), "every asc word must be producible and distinct");
     }
 }
