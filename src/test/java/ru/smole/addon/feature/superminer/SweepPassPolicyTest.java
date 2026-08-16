@@ -695,6 +695,21 @@ class SweepPassPolicyTest {
     }
 
     @Test
+    void the_charge_never_turns_an_accepted_re_aim_into_a_refusal() {
+        // The pick() invariant, in the branch a thin face actually takes. Charged, the
+        // one-shot at 45 is the cheapest (45 against 5 + 875) and is refused at
+        // 1/(2025/50 + 15) = 0.018; uncharged the slow block 5 degrees off wins and clears
+        // the floor at 1/(25/50 + 15) = 0.065. Refusing here excludes the cluster and walks
+        // the miner off a block it is already looking at.
+        List<Candidate> pool = List.of(slow(-5f), at(45f));
+
+        SweepPassPolicy.Pass p = SweepPassPolicy.reAim(pool, 0f, 0f, 1, FLOOR, LATCH);
+
+        assertNotNull(p);
+        assertEquals(-5f, byId(pool, p.id()).yaw());
+    }
+
+    @Test
     void the_uncharged_overloads_are_todays_behaviour() {
         // Every existing call site and every other test in this class goes through these,
         // so they must not move.

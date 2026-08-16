@@ -420,6 +420,12 @@ public final class SweepPassPolicy {
      * veto's boundary — follow a straggler out to about 23 degrees, leave it past that —
      * is an abandonment rule, and pulling it inward for slow blocks only would be a
      * throughput charge deciding a question that is not about throughput.
+     *
+     * <p>The raw angle alone is not sufficient, though — it keeps the charge out of the
+     * veto's arithmetic, but the charge still chose WHICH candidate's raw angle the veto
+     * reads, and on a thin face that is enough to hand the veto a distant one-shot block
+     * instead of a near slow one. The re-ask below is what closes that, the same way
+     * {@link #pick}'s does.
      */
     public static Pass reAim(List<SweepAimController.Candidate> pool,
                              float headYaw, float headPitch, int direction, float minValue,
@@ -439,7 +445,16 @@ public final class SweepPassPolicy {
         // every caller that does not want the veto.
         if (minValue > 0f
                 && turnWorth(crossed(pool, headYaw, headPitch, best), bestAng) < minValue) {
-            return null;
+            // Same hole, same closure, as pick(): the veto reads the raw angle, but the
+            // charge chose WHICH candidate's raw angle it reads. On a thin face — which is
+            // the branch MinerStateMachine reaches here, and where pick() never runs at all
+            // — a couple of slow blocks in front plus one one-shot off to the side hands the
+            // veto the far one, and a swing the miner would plainly have made becomes a
+            // cluster exclusion. The charge may reorder passes; it may never turn an accepted
+            // swing into a refusal.
+            return latchDegPerTick > 0f
+                ? reAim(pool, headYaw, headPitch, direction, minValue, 0f)
+                : null;
         }
         float off = SweepAimController.wrapDegrees(best.yaw() - headYaw);
         return new Pass(best.id(), off == 0f ? dir : (off < 0f ? -1 : 1));
