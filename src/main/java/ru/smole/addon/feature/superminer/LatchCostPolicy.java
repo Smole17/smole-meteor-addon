@@ -50,16 +50,22 @@ public final class LatchCostPolicy {
      *
      * <p>The threshold is read from {@link AimCommitPolicy#ONE_SHOT_TICKS} and never
      * re-stated: "how many ticks a pass gives a block" is one fact, and a second copy of it
-     * that drifted would price passes the corridor is not counting. Zero ticks — the
-     * scanner had no estimate — is therefore free, exactly as
-     * {@link AimCommitPolicy#crossable} reads it.
+     * that drifted would price passes the corridor is not counting.
+     *
+     * <p>Zero is charged nothing, and that is safe rather than right. Zero does not mean
+     * "no estimate" — {@code BlockScanner} writes it when {@code breakDelta <= 0}, i.e. the
+     * held tool makes no progress at all — so charging it nothing makes the one block the
+     * tool certainly cannot break the cheapest endpoint in the pool. It never gets the
+     * chance because {@code TargetSelector} drops {@code breakDelta <= 0} from the aim pool
+     * before any of this is asked. If that filter ever relaxes, zero must become the
+     * <em>maximum</em> charge here, not the minimum.
      *
      * @param breakTicks   the tool's expected break time for the block, in ticks, as
      *                     {@link BreakTiming#classify} estimates it
      * @param degPerTick   from {@link #degPerTick}
      */
     public static float extraDeg(int breakTicks, float degPerTick) {
-        if (breakTicks <= AimCommitPolicy.ONE_SHOT_TICKS) return 0f;
+        if (AimCommitPolicy.crossable(breakTicks)) return 0f;
         return (breakTicks - AimCommitPolicy.ONE_SHOT_TICKS) * degPerTick;
     }
 }

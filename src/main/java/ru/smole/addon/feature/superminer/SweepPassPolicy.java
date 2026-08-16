@@ -182,13 +182,15 @@ public final class SweepPassPolicy {
      *
      * <p>2e-3 of the larger value reproduces the old 1e-4 at the ~0.05 scale it was chosen
      * at, and widens or narrows proportionally elsewhere; on an evenly spaced solid face the
-     * adjacent gaps are ~4e-3, an order of magnitude clear of either figure.
+     * adjacent RELATIVE gap is ~5.5e-2, about 27x this threshold.
      *
      * <p><b>It is a threshold, so it has a bound.</b> Nearest-first on a uniform slow face
      * survives while the adjacent relative gap {@code dT / (turn + REAIM_COST_DEG + D)}
      * exceeds this, where {@code D} is the latch charge — at 10-degree spacing and the
-     * default sweep speed, up to about 200 break-ticks. Past that the spread collapses under
-     * the threshold again and the head takes the far end of the pass, exactly as it did with
+     * default sweep speed, up to about 200 break-ticks. That is not hypothetical: obsidian
+     * under a diamond pickaxe is ~188 ticks, already inside the bound, and a denser
+     * 5-degree face halves the allowance to ~100. Past it the spread collapses under the
+     * threshold again and the head takes the far end of the pass, exactly as it did with
      * the absolute constant. That is accepted, not overlooked: 200 ticks is a ten-second
      * block, the extra travel is ~1.2 ticks against it, and a face of them is running at
      * 0.1 BPS where a 0.6% detour is not the problem. {@code
@@ -214,6 +216,9 @@ public final class SweepPassPolicy {
     public static final Weigher UNIFORM = id -> 1f;
 
     /**
+     * Production Sweep never calls this overload — it always supplies a charge — so this
+     * exists for back-compat callers and for tests.
+     *
      * @param pool         candidates already restricted to the working sector
      * @param headYaw      live head yaw (continuous — may be outside [-180,180))
      * @param headPitch    live head pitch
@@ -232,6 +237,9 @@ public final class SweepPassPolicy {
      * {@code weigher} says: the miner favours the walkable slot
      * ({@link #PREFERRED_WEIGHT}), so a pass that opens a corridor outranks one that
      * shaves the ceiling.
+     *
+     * <p>Production Sweep never calls this overload — it always supplies a charge — so this
+     * exists for back-compat callers and for tests.
      */
     public static Pass pick(List<SweepAimController.Candidate> pool,
                             float headYaw, float headPitch,
@@ -255,6 +263,9 @@ public final class SweepPassPolicy {
      * veto followed the head out to 43 degrees for a single body-level block instead of
      * the 23 the floor is sized for, and flew a 50-degree stroke for two of them every
      * time — which is the exact behaviour the veto exists to refuse.
+     *
+     * <p>Production Sweep never calls this overload — it always supplies a charge — so this
+     * exists for back-compat callers and for tests.
      */
     public static Pass pick(List<SweepAimController.Candidate> pool,
                             float headYaw, float headPitch,
@@ -267,7 +278,8 @@ public final class SweepPassPolicy {
      * As above, but an endpoint the pass cannot take down in passing is charged for the
      * head time it will hold: {@code latchDegPerTick} degrees of equivalent travel per tick
      * beyond the first ({@link LatchCostPolicy}). {@code 0f} disables the charge and
-     * reproduces the previous behaviour exactly.
+     * reproduces the previous CHARGE behaviour exactly — {@link #VALUE_EPS} going relative
+     * moved the tie-break for every caller, charged or not.
      *
      * <p>The charge is in the ranking denominator and in the forced re-aim's selection —
      * never in the stroke cap, which bounds how far the head may physically swing in one
@@ -335,7 +347,22 @@ public final class SweepPassPolicy {
         // veto pays nothing for it, exactly as in reAim.
         if (minValue > 0f
                 && turnWorth(crossed(pool, headYaw, headPitch, best), bestTurn) < minValue) {
-            return null;
+            // The charge stays out of the veto's arithmetic — but the veto judges THE WINNER,
+            // and the charge picks the winner. A face of slow mass at 5-15 degrees with one
+            // one-shot block at 45 hands the veto the 45 instead of the 5, and a swing the
+            // miner would plainly have made becomes a refusal — a MINING ban plus a cluster
+            // exclusion, off a face with three minable blocks in front of it. That is the
+            // outcome the exemption above exists to prevent, arrived at by the one route it
+            // did not consider.
+            //
+            // So the guarantee is stated as arithmetic: the charge may reorder passes, it may
+            // never turn an accepted swing into a refusal. Ask again with no charge, and only
+            // refuse if the pass the miner would have flown anyway is also not worth flying.
+            // Guarded on the charge being non-zero, so this recurs exactly one level deep;
+            // and it costs a second pool walk only on a tick that was about to refuse.
+            return latchDegPerTick > 0f
+                ? pick(pool, headYaw, headPitch, direction, maxStrokeDeg, weigher, minValue, 0f)
+                : null;
         }
 
         float off = SweepAimController.wrapDegrees(best.yaw() - headYaw);
@@ -350,6 +377,9 @@ public final class SweepPassPolicy {
      * <p>The miner also uses this directly for the thin-face / empty-sector case, where the
      * sweep has run out of workable face and any turn it makes is one it had no choice
      * about. Never the farthest — that is the whip.
+     *
+     * <p>Production Sweep never calls this overload — it always supplies a charge — so this
+     * exists for back-compat callers and for tests.
      *
      * @return the pick, or null when the pool is empty
      */
@@ -372,6 +402,9 @@ public final class SweepPassPolicy {
      * would clip it. The veto therefore reduces here, in all but that case, to a distance
      * rule — follow a straggler out to about 23 degrees, leave it past that — which is
      * precisely the intent.
+     *
+     * <p>Production Sweep never calls this overload — it always supplies a charge — so this
+     * exists for back-compat callers and for tests.
      */
     public static Pass reAim(List<SweepAimController.Candidate> pool,
                              float headYaw, float headPitch, int direction, float minValue) {

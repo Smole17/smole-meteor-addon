@@ -669,6 +669,23 @@ class SweepPassPolicyTest {
     }
 
     @Test
+    void the_charge_never_turns_an_accepted_swing_into_a_refusal() {
+        // The charge stays out of the veto's arithmetic but it picks the candidate the veto
+        // judges, so it can still cause a refusal on its own. Uncharged the winner is the
+        // slow block 5 degrees off (1/(25/50+15) = 0.0645, over the floor) and the pass is
+        // flown; charged, the one-shot block at 45 wins the ranking and is refused
+        // (1/(2025/50+15) = 0.0180) — which would ban MINING and exclude the cluster, off a
+        // face with three minable blocks in front of the body.
+        List<Candidate> pool = List.of(slow(-5f), slow(-10f), slow(-15f), at(45f));
+
+        SweepPassPolicy.Pass p = SweepPassPolicy.pick(
+            pool, 0f, 0f, 1, CAP, SweepPassPolicy.UNIFORM, FLOOR, LATCH);
+
+        assertNotNull(p, "a refusal here abandons a workable face");
+        assertEquals(-5f, byId(pool, p.id()).yaw());
+    }
+
+    @Test
     void the_reAim_veto_still_measures_the_raw_angle() {
         // Same split, one branch over: charging the veto the cost rather than the angle
         // would pull the "follow a straggler out to about 23 degrees" boundary inward for

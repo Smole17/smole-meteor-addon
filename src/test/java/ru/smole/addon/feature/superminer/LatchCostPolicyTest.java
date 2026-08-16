@@ -29,11 +29,12 @@ class LatchCostPolicyTest {
     }
 
     @Test
-    void an_unknown_break_time_is_charged_nothing() {
-        // breakTicks is 0 when the scanner could make no estimate. AimCommitPolicy already
-        // reads that as crossable — absence of an estimate is not evidence of slowness —
-        // and the two must agree, or a block is counted in the corridor and charged for at
-        // the endpoint.
+    void a_block_the_tool_cannot_touch_is_charged_nothing() {
+        // breakTicks is 0 when BlockScanner writes breakDelta <= 0 — the held tool makes no
+        // progress at all, not "no estimate". Charging that nothing is safe only because
+        // TargetSelector drops breakDelta <= 0 from the aim pool before this is ever asked;
+        // this class and AimCommitPolicy must still agree on the predicate, or a block is
+        // counted in the corridor and charged for at the endpoint.
         assertTrue(AimCommitPolicy.crossable(0));
         assertEquals(0f, LatchCostPolicy.extraDeg(0, LATCH), 1e-5f);
     }
