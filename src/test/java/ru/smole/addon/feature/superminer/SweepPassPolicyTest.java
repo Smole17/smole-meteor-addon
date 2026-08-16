@@ -418,4 +418,244 @@ class SweepPassPolicyTest {
 
         assertTrue(far < near / 3f, "a tripled turn must cost more than triple");
     }
+
+    // ---- what a pass HARVESTS vs what it merely CROSSES -----------------------
+
+    /** A block the tool cannot take down in the one tick a pass gives it. */
+    private static Candidate slow(float yaw) {
+        return new Candidate((long) yaw, yaw, 0f, 0f, 36);
+    }
+
+    @Test
+    void a_pass_is_not_credited_with_blocks_it_only_crosses_and_cannot_break() {
+        // The whole point of aiming FAR is that the glide line breaks everything between,
+        // and that is true only of blocks the tool one-shots. Vanilla's destroyProgress
+        // resets on every switch, so a slow block crossed for one tick is a slow block
+        // that does not break — counting it prices a pass by breaks it will never make.
+        List<Candidate> pool = List.of(slow(15f), slow(25f), slow(35f), slow(45f));
+
+        assertEquals(1f, SweepPassPolicy.harvest(pool, 0f, 0f, byId(pool, 45L)),
+            "only the endpoint is actually broken by this pass");
+    }
+
+    @Test
+    void the_endpoint_counts_however_slow_it_is() {
+        // The endpoint is the one block the sweep does not merely cross: it lands there,
+        // and the aim commit holds it until it breaks. See AimCommitPolicy.
+        List<Candidate> lone = List.of(slow(20f));
+        assertEquals(1f, SweepPassPolicy.harvest(lone, 0f, 0f, byId(lone, 20L)));
+        assertEquals(SweepPassPolicy.PREFERRED_WEIGHT,
+            SweepPassPolicy.harvest(lone, 0f, 0f, byId(lone, 20L),
+                (SweepPassPolicy.Weigher) id -> SweepPassPolicy.PREFERRED_WEIGHT));
+    }
+
+    @Test
+    void a_slow_face_is_swept_nearest_first() {
+        // The reported behaviour, one layer up: with every pass harvesting exactly its
+        // endpoint, value = 1/(turn + REAIM_COST) is maximised by the SMALLEST turn, so
+        // the far endpoint stops winning and the head stops flying across mass it cannot
+        // break on the way. Nothing here special-cases "slow" — the metric does it.
+        List<Candidate> pool = List.of(slow(15f), slow(25f), slow(35f), slow(45f));
+
+        SweepPassPolicy.Pass p = SweepPassPolicy.pick(pool, 0f, 0f, 1, CAP);
+
+        assertNotNull(p);
+        assertEquals(15f, byId(pool, p.id()).yaw(), "the nearest, not the farthest");
+    }
+
+    @Test
+    void the_same_face_one_shot_still_aims_far() {
+        // The other half of the same assertion, and the regression guard for the ~20 BPS
+        // lawnmower: identical geometry, blocks the tool one-shots, far endpoint wins.
+        List<Candidate> pool = List.of(at(15f), at(25f), at(35f), at(45f));
+
+        SweepPassPolicy.Pass p = SweepPassPolicy.pick(pool, 0f, 0f, 1, CAP);
+
+        assertEquals(45f, byId(pool, p.id()).yaw());
+    }
+
+    @Test
+    void a_pass_over_one_shot_mass_outranks_an_equally_long_one_over_slow_mass() {
+        // Mixed face: the metric now prefers the corridor that actually pays, rather than
+        // treating two identical-looking lines as identical.
+        List<Candidate> fast = List.of(at(15f), at(25f), at(35f), at(45f));
+        List<Candidate> mixed = new ArrayList<>(fast);
+        for (float yaw : new float[]{-15f, -25f, -35f, -45f}) mixed.add(slow(yaw));
+
+        SweepPassPolicy.Pass p = SweepPassPolicy.pick(mixed, 0f, 0f, 1, CAP);
+
+        assertEquals(45f, byId(mixed, p.id()).yaw(), "sweep the mass that breaks");
+    }
+
+    @Test
+    void what_the_pass_crosses_is_still_counted_whole_for_the_worth_veto() {
+        // Ranking and vetoing ask different questions — the same split the preferred
+        // weight already lives on. "Which pass breaks the most" must not count mass the
+        // glide cannot break; "is there anything over there worth turning for" is about
+        // the mass being there at all, and re-pricing it would move a floor tuned on a
+        // one-shot mine for reasons that have nothing to do with this change.
+        List<Candidate> pool = List.of(slow(15f), slow(25f), slow(35f), slow(45f));
+
+        assertEquals(4f, SweepPassPolicy.crossed(pool, 0f, 0f, byId(pool, 45L)));
+        assertEquals(4f, SweepPassPolicy.crossed(
+            List.of(at(15f), at(25f), at(35f), at(45f)), 0f, 0f, at(45f)),
+            "and it is the pre-existing count, unchanged for one-shot mass");
+    }
+
+    @Test
+    void a_dense_slow_face_is_not_vetoed_into_walking_away() {
+        // The veto's escape is expensive — a MINING ban plus a cluster exclusion — and a
+        // face of slow mass right in front is not a face worth leaving. The nearest block
+        // of a dense slow wall is a turn the miner plainly makes: 1 / (225/50 + 15).
+        List<Candidate> pool = List.of(slow(15f), slow(25f), slow(35f), slow(45f));
+
+        SweepPassPolicy.Pass p =
+            SweepPassPolicy.pick(pool, 0f, 0f, 1, CAP, SweepPassPolicy.UNIFORM, FLOOR);
+
+        assertNotNull(p);
+        assertEquals(15f, byId(pool, p.id()).yaw());
+    }
+
+    // ---- what a slow ENDPOINT costs the pass that ends on it -------------------
+
+    /** The charge at the default sweep-speed of 500 deg/s. */
+    private static final float LATCH = 25f;
+
+    /** A candidate with an explicit break time. Ids follow the at() convention. */
+    private static Candidate ticks(float yaw, int breakTicks) {
+        return new Candidate((long) yaw, yaw, 0f, 0f, breakTicks);
+    }
+
+    @Test
+    void a_one_shot_block_outranks_a_nearer_one_the_tool_cannot_one_shot() {
+        // The report. Iron shovel Eff III: sand is 1 tick, gravel is 2 — so the gravel
+        // parks the head for an extra tick, which at 500 deg/s is 25 degrees of travel it
+        // never got charged for. Gravel: 1/(2+15+25) = 0.0238. Sand: 1/(10+15) = 0.0400.
+        List<Candidate> pool = List.of(ticks(2f, 2), ticks(10f, 1));
+
+        SweepPassPolicy.Pass p = SweepPassPolicy.pick(
+            pool, 0f, 0f, 1, CAP, SweepPassPolicy.UNIFORM, 0f, LATCH);
+
+        assertEquals(10f, byId(pool, p.id()).yaw(), "the block that breaks in one tick");
+    }
+
+    @Test
+    void and_that_is_the_behaviour_being_changed() {
+        // The same pool with no charge picks the gravel — so the test above is asserting a
+        // change rather than passing vacuously on geometry that already favoured the sand.
+        List<Candidate> pool = List.of(ticks(2f, 2), ticks(10f, 1));
+
+        SweepPassPolicy.Pass p = SweepPassPolicy.pick(
+            pool, 0f, 0f, 1, CAP, SweepPassPolicy.UNIFORM, 0f, 0f);
+
+        assertEquals(2f, byId(pool, p.id()).yaw());
+    }
+
+    @Test
+    void the_preference_is_a_trade_and_not_a_filter() {
+        // Past ~25 degrees of extra turn, eating the gravel under the crosshair really is
+        // the better deal. Gravel: 1/(2+15+25) = 0.0238. Sand at 40: 1/(40+15) = 0.0182.
+        List<Candidate> pool = List.of(ticks(2f, 2), ticks(40f, 1));
+
+        SweepPassPolicy.Pass p = SweepPassPolicy.pick(
+            pool, 0f, 0f, 1, CAP, SweepPassPolicy.UNIFORM, 0f, LATCH);
+
+        assertEquals(2f, byId(pool, p.id()).yaw(),
+            "a lone fast block across the face is not worth the turn");
+    }
+
+    @Test
+    void a_one_shot_mine_ranks_exactly_as_it_did() {
+        // The regression guard for the ~20 BPS lawnmower: every charge is identically
+        // zero, so the metric is the one the measurement was taken on.
+        List<Candidate> pool = List.of(at(15f), at(25f), at(35f), at(45f));
+
+        SweepPassPolicy.Pass charged = SweepPassPolicy.pick(
+            pool, 0f, 0f, 1, CAP, SweepPassPolicy.UNIFORM, 0f, LATCH);
+        SweepPassPolicy.Pass plain = SweepPassPolicy.pick(pool, 0f, 0f, 1, CAP);
+
+        assertEquals(plain.id(), charged.id());
+        assertEquals(45f, byId(pool, charged.id()).yaw(), "still the far endpoint");
+    }
+
+    @Test
+    void a_uniformly_slow_mine_ranks_exactly_as_it_did() {
+        // Every charge is identically EQUAL, so only the absolute values shrink and
+        // nothing reads those. The face is still swept nearest-first.
+        List<Candidate> pool = List.of(slow(15f), slow(25f), slow(35f), slow(45f));
+
+        SweepPassPolicy.Pass charged = SweepPassPolicy.pick(
+            pool, 0f, 0f, 1, CAP, SweepPassPolicy.UNIFORM, 0f, LATCH);
+        SweepPassPolicy.Pass plain = SweepPassPolicy.pick(pool, 0f, 0f, 1, CAP);
+
+        assertEquals(plain.id(), charged.id());
+        assertEquals(15f, byId(pool, charged.id()).yaw());
+    }
+
+    @Test
+    void reAim_turns_to_the_cheapest_block_not_the_nearest() {
+        // The thin-face branch never looked at breakTicks at all. A 3-tick block at 10
+        // degrees costs 10 + 50; a one-shot at 20 costs 20.
+        List<Candidate> pool = List.of(ticks(10f, 3), ticks(20f, 1));
+
+        SweepPassPolicy.Pass charged = SweepPassPolicy.reAim(pool, 0f, 0f, 1, 0f, LATCH);
+        SweepPassPolicy.Pass plain = SweepPassPolicy.reAim(pool, 0f, 0f, 1, 0f, 0f);
+
+        assertEquals(20f, byId(pool, charged.id()).yaw());
+        assertEquals(10f, byId(pool, plain.id()).yaw(), "and that is what it used to do");
+    }
+
+    @Test
+    void the_stroke_cap_still_measures_the_raw_turn() {
+        // The cap is how far the head may PHYSICALLY swing in one pass; a virtual cost has
+        // no business shortening it. A 2-tick block at 45 is inside the 50-degree cap and
+        // must stay eligible even though its charged cost is 70. Were the cap applied to
+        // the cost, the loop would come up empty and the reAim fallback would answer 60.
+        List<Candidate> pool = List.of(ticks(45f, 2), ticks(60f, 1));
+
+        SweepPassPolicy.Pass p = SweepPassPolicy.pick(
+            pool, 0f, 0f, 1, CAP, SweepPassPolicy.UNIFORM, 0f, LATCH);
+
+        assertEquals(45f, byId(pool, p.id()).yaw());
+    }
+
+    @Test
+    void the_pick_veto_still_measures_the_raw_turn() {
+        // "Is this swing worth making at all" is not the same question as "which of these
+        // passes is better", and the escape from a refused face is dear — a MINING ban
+        // plus a cluster exclusion. A face of slow mass right in front is not a face worth
+        // leaving, so the floor must judge the 20-degree turn on its 20 degrees:
+        // 1/(400/50+15) = 0.0435, over the floor. Charged, it would be refused.
+        assertNotNull(SweepPassPolicy.pick(
+            List.of(slow(20f)), 0f, 0f, 1, CAP, SweepPassPolicy.UNIFORM, FLOOR, LATCH));
+
+        // ...and it has not become "accept everything slow": the same block at 40 degrees
+        // is refused at the same boundary a one-shot block is. 1/(1600/50+15) = 0.0213.
+        assertNull(SweepPassPolicy.pick(
+            List.of(slow(40f)), 0f, 0f, 1, CAP, SweepPassPolicy.UNIFORM, FLOOR, LATCH));
+        assertNull(SweepPassPolicy.pick(
+            List.of(at(40f)), 0f, 0f, 1, CAP, SweepPassPolicy.UNIFORM, FLOOR, LATCH));
+    }
+
+    @Test
+    void the_reAim_veto_still_measures_the_raw_angle() {
+        // Same split, one branch over: charging the veto the cost rather than the angle
+        // would pull the "follow a straggler out to about 23 degrees" boundary inward for
+        // slow blocks only — a throughput charge quietly deciding an abandonment question.
+        assertNotNull(SweepPassPolicy.reAim(List.of(slow(20f)), 0f, 0f, 1, FLOOR, LATCH));
+        assertNull(SweepPassPolicy.reAim(List.of(slow(60f)), 0f, 0f, 1, FLOOR, LATCH));
+    }
+
+    @Test
+    void the_uncharged_overloads_are_todays_behaviour() {
+        // Every existing call site and every other test in this class goes through these,
+        // so they must not move.
+        List<Candidate> pool = List.of(ticks(2f, 2), ticks(10f, 1));
+
+        assertEquals(SweepPassPolicy.pick(pool, 0f, 0f, 1, CAP).id(),
+            SweepPassPolicy.pick(pool, 0f, 0f, 1, CAP,
+                SweepPassPolicy.UNIFORM, 0f, 0f).id());
+        assertEquals(SweepPassPolicy.reAim(pool, 0f, 0f, 1).id(),
+            SweepPassPolicy.reAim(pool, 0f, 0f, 1, 0f, 0f).id());
+    }
 }

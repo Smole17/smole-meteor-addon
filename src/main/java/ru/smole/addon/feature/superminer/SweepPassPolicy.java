@@ -28,6 +28,10 @@ import java.util.List;
  *
  * <pre>  value = blocks the pass harvests / (degrees it costs + a fixed re-aim overhead)  </pre>
  *
+ * <p>The cost side gained a second term later, for the same kind of reason: an endpoint the
+ * tool cannot take in passing holds the head until it breaks, and that time is as real as
+ * the travel. See {@link LatchCostPolicy}.
+ *
  * <p>On a solid face the far endpoint still wins, because the line to it crosses everything
  * between — five collinear blocks over 50 degrees score {@code 5/65}, the nearest of them
  * alone scores {@code 1/25}. On a scatter the near block wins, because a lone far block
@@ -80,6 +84,21 @@ public final class SweepPassPolicy {
      * way round when the other side is plainly better.
      */
     public static final float DIRECTION_BONUS = 1.25f;
+
+    // Charging a pass for the refused mass its glide crosses was tried on 2026-08-09 and
+    // REVERTED. It cost 12 degrees of equivalent travel per crossed block, and over 554s it
+    // moved `wl` from 1.24 to 1.13 ticks/s (z = -0.82) and BPS from 15.05 to 14.84
+    // (z = -0.89) — neither distinguishable from noise. The only significant delta was the
+    // wrong sign: walking rose from 0.05 to 0.28 ticks/s (z = +2.70), plausibly because the
+    // sweep ate the clean mass first and the face then read as spent, though the session
+    // also sat in a different pocket of the mine so that is not proven.
+    //
+    // The ceiling is what kills the idea, not the tuning: `wl` is ~1.1 ticks/s of a 20-tick
+    // budget, so a PERFECT answer here is worth at most 1.1 BPS, and a window mean is only
+    // good to about +-0.35. Do not retry it without first making the measurement finer.
+    // What the same session said is worth chasing: `xtgt` scales with working DISTANCE, not
+    // with candidate density — 4.55 ticks/s at 3.55 blocks against 0.94 at 2.69, because a
+    // block subtends 16 degrees at the former and 21 at the latter.
 
     /**
      * How much a block the caller marks as preferred counts for, against 1 for any other.
@@ -148,8 +167,23 @@ public final class SweepPassPolicy {
     // has always done with its layer bounds. Permission decides WHETHER; the band decides
     // WHAT IS EVEN VISIBLE; the weights below only order what is left.
 
-    /** Values this close together count as tied, and the tie-break below decides. */
-    private static final float VALUE_EPS = 1e-4f;
+    /**
+     * How close two values must be to count as tied, as a FRACTION of the larger.
+     *
+     * <p>Relative and not absolute, and the difference only starts to matter once the cost
+     * denominator can carry a latch charge. The constant was 1e-4 ABSOLUTE, chosen when a
+     * pass value lived around 0.05 — a fifth of a percent. A uniformly slow face inflates
+     * every denominator by the same ~875 degrees, which leaves the ORDERING intact but
+     * collapses the whole spread across the face to ~4e-5, so every pass read as tied and
+     * the tie-break's last tier — among equals take the longer pass — sent the head to the
+     * far end of a face it can only grind one block at a time. That is exactly the
+     * nearest-first behaviour {@code a_slow_face_is_swept_nearest_first} exists to protect,
+     * undone by a threshold that had quietly stopped meaning what it was calibrated to mean.
+     *
+     * <p>2e-3 of the larger value reproduces 1e-4 exactly at 0.05, so nothing at the old
+     * scale moves.
+     */
+    private static final float VALUE_EPS = 2e-3f;
 
     /**
      * What one block is worth to a pass that crosses it. The miner supplies this so the
@@ -213,6 +247,27 @@ public final class SweepPassPolicy {
                             float headYaw, float headPitch,
                             int direction, float maxStrokeDeg,
                             Weigher weigher, float minValue) {
+        return pick(pool, headYaw, headPitch, direction, maxStrokeDeg, weigher, minValue, 0f);
+    }
+
+    /**
+     * As above, but an endpoint the pass cannot take down in passing is charged for the
+     * head time it will hold: {@code latchDegPerTick} degrees of equivalent travel per tick
+     * beyond the first ({@link LatchCostPolicy}). {@code 0f} disables the charge and
+     * reproduces the previous behaviour exactly.
+     *
+     * <p>The charge is in the RANKING denominator and nowhere else. It is not in the stroke
+     * cap, which bounds how far the head may physically swing in one pass and has no
+     * business being shortened by a virtual cost; and it is not in the worth veto, which
+     * asks whether a swing is worth making at all — a question about mass being there, not
+     * about how long it takes. Letting it into the veto would make a solid face of gravel
+     * read as not worth turning for, and the escape from a refused face is a MINING ban
+     * plus a cluster exclusion. Same split, same reasoning, as {@link #PREFERRED_WEIGHT}.
+     */
+    public static Pass pick(List<SweepAimController.Candidate> pool,
+                            float headYaw, float headPitch,
+                            int direction, float maxStrokeDeg,
+                            Weigher weigher, float minValue, float latchDegPerTick) {
         int dir = direction < 0 ? -1 : 1;
 
         SweepAimController.Candidate best = null;
@@ -225,14 +280,20 @@ public final class SweepPassPolicy {
             if (turn > maxStrokeDeg) continue;   // past the pass cap
 
             float h = harvest(pool, headYaw, headPitch, c, weigher);
-            float value = h / (turn + REAIM_COST_DEG);
+            // The endpoint is the one block the pass does not merely cross: the head lands
+            // there and the aim commit holds it until it breaks. Charge that.
+            float latch = LatchCostPolicy.extraDeg(c.breakTicks(), latchDegPerTick);
+            float value = h / (turn + REAIM_COST_DEG + latch);
             if (off * dir > 0f) value *= DIRECTION_BONUS;
             // Evenly spaced blocks along a line make the value nearly flat across the
             // whole run, so the tie-break is what actually decides a solid face: take the
             // pass that harvests more, and among equals the longer one — a longer pass is
             // fewer re-aims later, and re-aiming is the thing this metric charges for.
-            boolean better = value > bestValue + VALUE_EPS
-                || (Math.abs(value - bestValue) <= VALUE_EPS
+            // Scale-relative: see VALUE_EPS. bestValue starts at -1f, so the first
+            // candidate always takes the branch.
+            float eps = VALUE_EPS * Math.max(value, bestValue);
+            boolean better = value > bestValue + eps
+                || (Math.abs(value - bestValue) <= eps
                     && (h > bestHarvest || (h == bestHarvest && turn > bestTurn)));
             if (better) {
                 bestValue = value;
@@ -251,14 +312,15 @@ public final class SweepPassPolicy {
         // pass is worth flying, and letting it inflate the worth by a quarter would pass
         // marginal swings purely for being on the committed side.
         //
-        // And on the UNWEIGHTED harvest, which is why this is recomputed rather than
-        // read off bestHarvest: the weigher decides which pass wins, the veto decides
-        // whether any swing happens, and one body-level block is still one block. See
-        // the javadoc. The `minValue > 0` guard buys the recount back — harvest() walks
-        // the pool, and a zero floor can never refuse — so a caller that does not want
-        // the veto pays nothing for it, exactly as in reAim.
+        // And on the UNWEIGHTED count of everything the glide CROSSES, which is why this
+        // is recomputed rather than read off bestHarvest: the weigher decides which pass
+        // wins, the veto decides whether any swing happens, and one body-level block is
+        // still one block. Same split for the crossability test the harvest applies — see
+        // {@link #crossed}. The `minValue > 0` guard buys the recount back — it walks the
+        // pool, and a zero floor can never refuse — so a caller that does not want the
+        // veto pays nothing for it, exactly as in reAim.
         if (minValue > 0f
-                && turnWorth(harvest(pool, headYaw, headPitch, best), bestTurn) < minValue) {
+                && turnWorth(crossed(pool, headYaw, headPitch, best), bestTurn) < minValue) {
             return null;
         }
 
@@ -299,19 +361,37 @@ public final class SweepPassPolicy {
      */
     public static Pass reAim(List<SweepAimController.Candidate> pool,
                              float headYaw, float headPitch, int direction, float minValue) {
+        return reAim(pool, headYaw, headPitch, direction, minValue, 0f);
+    }
+
+    /**
+     * As above, with the endpoint's grinding time charged the same way {@link #pick}
+     * charges it — this branch had no notion of break time at all and took the smallest
+     * angle however long the block took.
+     *
+     * <p>The winner's RAW angle, not its charged cost, is what goes on to the veto. The
+     * veto's boundary — follow a straggler out to about 23 degrees, leave it past that —
+     * is an abandonment rule, and pulling it inward for slow blocks only would be a
+     * throughput charge deciding a question that is not about throughput.
+     */
+    public static Pass reAim(List<SweepAimController.Candidate> pool,
+                             float headYaw, float headPitch, int direction, float minValue,
+                             float latchDegPerTick) {
         int dir = direction < 0 ? -1 : 1;
         SweepAimController.Candidate best = null;
+        float bestCost = Float.MAX_VALUE;
         float bestAng = Float.MAX_VALUE;
         for (SweepAimController.Candidate c : pool) {
             float ang = AimConditioningPolicy.screenAngle(headYaw, headPitch, c.yaw(), c.pitch());
-            if (ang < bestAng) { bestAng = ang; best = c; }
+            float cost = ang + LatchCostPolicy.extraDeg(c.breakTicks(), latchDegPerTick);
+            if (cost < bestCost) { bestCost = cost; bestAng = ang; best = c; }
         }
         if (best == null) return null;
-        // The guard is worth its line HERE and not in pick(): harvest() walks the pool,
+        // The guard is worth its line HERE and not in pick(): crossed() walks the pool,
         // and a zero floor can never refuse, so this skips an O(n) scan per re-aim on
         // every caller that does not want the veto.
         if (minValue > 0f
-                && turnWorth(harvest(pool, headYaw, headPitch, best), bestAng) < minValue) {
+                && turnWorth(crossed(pool, headYaw, headPitch, best), bestAng) < minValue) {
             return null;
         }
         float off = SweepAimController.wrapDegrees(best.yaw() - headYaw);
@@ -319,9 +399,30 @@ public final class SweepPassPolicy {
     }
 
     /**
-     * How many blocks a glide from the head to {@code end} would break: the endpoint plus
+     * How many blocks a glide from the head to {@code end} would BREAK: the endpoint plus
      * every other candidate whose aim direction lies within {@link #CORRIDOR_DEG} of the
-     * segment, and between the two ends of it rather than off either end.
+     * segment, lies between the two ends of it rather than off either end, <em>and</em>
+     * that the tool can take down in the single tick a crossing gives it.
+     *
+     * <p><b>Crossing a block is not breaking it.</b> Vanilla accumulates
+     * {@code destroyProgress} only while the crosshair stays on the same block and resets
+     * it on every switch, and the sweep is paced to advance about one block-width per tick
+     * — so a block the tool does not one-shot takes one tick of progress from a pass,
+     * loses it, and is still standing when the pass has gone by. Counting it prices a pass
+     * by breaks it will never make, and that is what sent the head flying to a far
+     * endpoint across a face of slow mass while the block right in front went untouched.
+     * With the crossing test the far endpoint simply stops winning there — every pass
+     * harvests exactly its endpoint, so {@code 1/(turn + REAIM_COST)} is maximised by the
+     * SMALLEST turn and the sweep takes the nearest block. Nothing special-cases "slow";
+     * the metric does it. See {@link AimCommitPolicy}.
+     *
+     * <p>The ENDPOINT is exempt because it is the one block the pass does not merely
+     * cross: the head lands there and the aim commit holds it until it breaks, however
+     * long that takes.
+     *
+     * <p>Nothing changes for a mine the tool one-shots — every crossed block is crossable
+     * there, so this is the pre-existing count to the last digit. What a pass merely
+     * passes over, breakable or not, is {@link #crossed}.
      *
      * <p>Worked in a flat (yaw-scaled-by-pitch, pitch) plane — the same screen-distance
      * space {@link AimConditioningPolicy#screenAngle} measures in — so a steep pass is not
@@ -339,6 +440,31 @@ public final class SweepPassPolicy {
                                 float headYaw, float headPitch,
                                 SweepAimController.Candidate end,
                                 Weigher weigher) {
+        return corridor(pool, headYaw, headPitch, end, weigher, true);
+    }
+
+    /**
+     * How many blocks the glide PASSES OVER, breakable in passing or not — the harvest
+     * without the crossability test.
+     *
+     * <p>This is the worth veto's question and not the ranking's, the same way the
+     * unweighted count is. Ranking asks "which of these passes breaks the most", where
+     * mass the glide cannot break is worth nothing. The veto asks "is there anything over
+     * there worth turning the head for at all", which is about the mass being there.
+     * Re-pricing that would move a floor tuned on a one-shot mine for reasons that have
+     * nothing to do with how long a block takes — and it would move it toward refusing
+     * dense faces of slow mass, whose escape is a MINING ban plus a cluster exclusion.
+     */
+    public static float crossed(List<SweepAimController.Candidate> pool,
+                                float headYaw, float headPitch,
+                                SweepAimController.Candidate end) {
+        return corridor(pool, headYaw, headPitch, end, UNIFORM, false);
+    }
+
+    private static float corridor(List<SweepAimController.Candidate> pool,
+                                  float headYaw, float headPitch,
+                                  SweepAimController.Candidate end,
+                                  Weigher weigher, boolean breakableOnly) {
         float endWeight = weigher.weigh(end.id());
         float scale = yawScale(headPitch, end.pitch());
         float ex = SweepAimController.wrapDegrees(end.yaw() - headYaw) * scale;
@@ -350,6 +476,7 @@ public final class SweepPassPolicy {
         float n = endWeight;
         for (SweepAimController.Candidate c : pool) {
             if (c.id() == end.id()) continue;
+            if (breakableOnly && !AimCommitPolicy.crossable(c.breakTicks())) continue;
             float cx = SweepAimController.wrapDegrees(c.yaw() - headYaw) * scale;
             float cy = c.pitch() - headPitch;
             float t = (cx * ex + cy * ey) / lenSq;
