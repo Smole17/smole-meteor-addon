@@ -93,10 +93,16 @@ public static float extraDeg(int breakTicks, float degPerTick)
 - `breakTicks <= AimCommitPolicy.ONE_SHOT_TICKS` → `0f`. The threshold is **read from**
   `AimCommitPolicy`, never re-stated: "how many ticks a pass gives a block" is one fact and
   belongs in one place, and a copy that drifts prices passes the corridor is not counting.
-- `breakTicks == 0` therefore also gives `0f`. Zero means "the scanner had no estimate", and
-  `crossable(0)` already reads that as crossable for exactly the right reason — absence of
-  an estimate is not evidence of slowness. The two must agree or a block is counted in the
-  corridor and charged for at the endpoint.
+- `breakTicks == 0` therefore also gives `0f`, and this one is safe rather than right. Zero
+  does **not** mean "the scanner had no estimate": `BlockScanner` writes it when
+  `breakDelta <= 0`, i.e. the held tool makes no progress at all, and `BreakTiming.classify`
+  never returns it (its unbreakable answer is `MAX_BREAK_TICKS`). Charging zero therefore
+  makes the one block the tool certainly cannot break the *cheapest endpoint in the pool*.
+  It never gets the chance, because `TargetSelector` drops `breakDelta <= 0` from the aim
+  pool before any of this is asked — a coupling this class depends on and must name. If that
+  filter relaxes, zero becomes the maximum charge here, not the minimum. Agreeing with
+  `crossable(0)` still matters for its own reason: disagree, and a block is dropped from the
+  corridor count but charged for at the endpoint.
 - otherwise `(breakTicks - ONE_SHOT_TICKS) * degPerTick`.
 
 ## 4. `SweepPassPolicy`
@@ -104,8 +110,10 @@ public static float extraDeg(int breakTicks, float degPerTick)
 Two methods gain a trailing `float latchDegPerTick` — the seven-argument
 `pick(pool, headYaw, headPitch, direction, maxStrokeDeg, weigher, minValue)` and the
 five-argument `reAim(pool, headYaw, headPitch, direction, minValue)`. The narrower overloads
-delegate with `0f`, which is bit-for-bit today's behaviour, so every current call site and
-every existing test stands unchanged.
+delegate with `0f`, which carries no charge, so every current call site and every existing
+test stands unchanged. Note the limit of that claim: `0f` reproduces the previous *charge*
+behaviour, not the previous behaviour outright — the `VALUE_EPS` repair below applies to
+charged and uncharged callers alike.
 
 **`pick`** — the charge goes into the ranking denominator and nowhere else:
 
@@ -117,8 +125,10 @@ float value  = h / (turn + REAIM_COST_DEG + latch);
 - The stroke cap (`turn > maxStrokeDeg`) keeps testing the **raw** turn. That bound is how
   far the head may physically swing in one pass; a virtual cost has no business shortening
   it.
-- The direction bonus, the tie-break and `VALUE_EPS` are untouched. An exact tie between a
-  1-tick and a 2-tick endpoint cannot occur while `latchDegPerTick > 0`.
+- The direction bonus and the tie-break tiers are untouched. An exact tie between a 1-tick
+  and a 2-tick endpoint cannot occur while `latchDegPerTick > 0`.
+- `VALUE_EPS` becomes **relative** rather than absolute. This is the one pre-existing line of
+  `pick` the change touches, and §7 gives the measurement that forced it.
 - The worth veto keeps measuring `turnWorth(crossed(...), bestTurn)` on the raw turn — see
   §5.
 
@@ -145,6 +155,30 @@ already argues it for the crossability test.
 The corollary in `reAim`: charging the veto the *cost* rather than the *angle* would move
 the "follow a straggler out to about 23 degrees" boundary inward for slow blocks only —
 a throughput charge silently deciding an abandonment question.
+
+**And keeping the charge out of the veto's arithmetic is not enough**, which the whole-branch
+review caught. The veto judges **the winner**, and the charge picks the winner. Take
+`[slow(-5°), slow(-10°), slow(-15°), fast(+45°)]`: uncharged the winner is the slow block 5°
+off and `turnWorth(1, 5°) = 0.0645` clears the floor, so the pass is flown. Charged, the slow
+three collapse and the one-shot block at 45° wins the ranking — where `turnWorth(1, 45°) =
+0.0180` refuses it, `reAim` picks the same block and refuses it again, and `onTurnRefused`
+bans MINING and excludes the cluster. The miner walks off a face with three minable blocks in
+front of it: exactly this section's stated failure, reached by the one route this section did
+not consider. `grindFace` cannot intervene — the fast block is crossable.
+
+So the exemption is restated as an invariant the code enforces rather than a rule it merely
+obeys: **the charge may reorder passes; it may never turn an accepted swing into a refusal.**
+On refusal the selector re-asks itself once with a zero charge, guarded on the charge being
+non-zero so the recursion is one level deep, and refuses only if the pass the miner would
+have flown anyway is also not worth flying. A second pool walk, on refusal ticks only.
+
+**Both selectors need it, and `reAim` needs it more.** `reAim` selects by charged cost and
+vetoes on the winner's raw angle, which is the same divergence in a smaller space — and it is
+the branch a THIN face takes, where `pick` never runs at all (`MinerStateMachine` calls
+`reAim` directly below `LOCAL_MASS_MIN` candidates). Two slow blocks at 5–10° with one
+one-shot at 45° is enough: charged, the 45° is cheapest and refused; uncharged, the 5° wins
+and clears the floor. Since a thin face is the endgame of every face the miner works, the
+invariant is enforced in both methods or it is not enforced.
 
 **`grindFace` needs no new exemption.** When nothing in the pool is crossable,
 `MinerStateMachine` already zeroes the worth floor (`:1378`). The latch charge still applies
@@ -188,9 +222,27 @@ out normally — nothing is stranded.
 Two invariants worth stating because they are what makes this safe to ship:
 
 - **A one-shot mine is untouched.** Every charge is identically zero, so the ranking is the
-  one the ~20 BPS lawnmower was measured on, to the last digit.
+  one the ~20 BPS lawnmower was measured on — up to the `VALUE_EPS` repair below, which
+  applies at every scale and is the only thing in this change that reaches an uncharged
+  caller.
 - **A uniformly slow mine is untouched.** Every charge is identically equal, so the ordering
-  is unchanged; only the absolute values shrink, and nothing reads them.
+  is unchanged; only the absolute values shrink.
+
+The second invariant needed one repair to be true, found by the test written to assert it.
+`VALUE_EPS` — the threshold under which `pick` calls two passes tied and falls to its
+tie-breaks — was **absolute**, at `1e-4`, chosen when a pass value lived around `0.05`. A
+uniform 36-tick face adds the same ~875° to every denominator, which leaves the ordering
+intact but collapses the entire spread across the face to `4.4e-5`. Every pass then reads as
+tied, and the last tie-break tier — *among equals take the longer pass* — sends the head to
+the far end of a face it can only grind one block at a time. That is precisely the
+nearest-first behaviour `a_slow_face_is_swept_nearest_first` exists to protect, undone by a
+threshold that had stopped meaning what it was calibrated to mean.
+
+So the threshold becomes **relative**: `VALUE_EPS * max(value, bestValue)` at `2e-3`, which
+reproduces `1e-4` exactly at `0.05` and therefore moves nothing at the old scale. This is the
+only pre-existing line of `pick` the change touches, and it is a repair the charge exposed
+rather than one it required: an absolute epsilon on a quantity whose scale is now variable
+was always going to read the wrong thing eventually.
 
 The behaviour moves in exactly one situation: a mixed face. Which is the report.
 
