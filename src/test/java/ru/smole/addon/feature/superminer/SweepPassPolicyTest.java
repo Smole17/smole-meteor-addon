@@ -593,6 +593,21 @@ class SweepPassPolicyTest {
     }
 
     @Test
+    void a_very_slow_face_falls_back_to_the_far_end() {
+        // The documented bound of the relative tie threshold, asserted rather than assumed.
+        // At 300 ticks the charge is 7475 degrees and the adjacent relative gap is 1.3e-3,
+        // under VALUE_EPS — so every pass reads as tied and the last tie-break tier takes the
+        // longest turn. Accepted: the detour is ~1.2 ticks against a fifteen-second block.
+        List<Candidate> pool = List.of(
+            ticks(15f, 300), ticks(25f, 300), ticks(35f, 300), ticks(45f, 300));
+
+        SweepPassPolicy.Pass p = SweepPassPolicy.pick(
+            pool, 0f, 0f, 1, CAP, SweepPassPolicy.UNIFORM, 0f, LATCH);
+
+        assertEquals(45f, byId(pool, p.id()).yaw());
+    }
+
+    @Test
     void reAim_turns_to_the_cheapest_block_not_the_nearest() {
         // The thin-face branch never looked at breakTicks at all. A 3-tick block at 10
         // degrees costs 10 + 50; a one-shot at 20 costs 20.
@@ -617,6 +632,22 @@ class SweepPassPolicyTest {
             pool, 0f, 0f, 1, CAP, SweepPassPolicy.UNIFORM, 0f, LATCH);
 
         assertEquals(45f, byId(pool, p.id()).yaw());
+    }
+
+    @Test
+    void the_forced_re_aim_is_charged_too() {
+        // Nothing clears the stroke cap, so pick() falls through to reAim — and that branch
+        // must price the endpoint the same way the pass did, or a forced turn behaves one way
+        // through pick() and another way called directly. A 3-tick block at 60 costs 60 + 50.
+        List<Candidate> pool = List.of(ticks(60f, 3), ticks(75f, 1));
+
+        SweepPassPolicy.Pass charged = SweepPassPolicy.pick(
+            pool, 0f, 0f, 1, CAP, SweepPassPolicy.UNIFORM, 0f, LATCH);
+        SweepPassPolicy.Pass plain = SweepPassPolicy.pick(
+            pool, 0f, 0f, 1, CAP, SweepPassPolicy.UNIFORM, 0f, 0f);
+
+        assertEquals(75f, byId(pool, charged.id()).yaw());
+        assertEquals(60f, byId(pool, plain.id()).yaw(), "and that is what it used to do");
     }
 
     @Test

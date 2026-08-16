@@ -177,11 +177,24 @@ public final class SweepPassPolicy {
      * collapses the whole spread across the face to ~4e-5, so every pass read as tied and
      * the tie-break's last tier — among equals take the longer pass — sent the head to the
      * far end of a face it can only grind one block at a time. That is exactly the
-     * nearest-first behaviour {@code a_slow_face_is_swept_nearest_first} exists to protect,
-     * undone by a threshold that had quietly stopped meaning what it was calibrated to mean.
+     * nearest-first behaviour a slow face depends on, undone by a threshold that had
+     * quietly stopped meaning what it was calibrated to mean.
      *
-     * <p>2e-3 of the larger value reproduces 1e-4 exactly at 0.05, so nothing at the old
-     * scale moves.
+     * <p>2e-3 of the larger value reproduces the old 1e-4 at the ~0.05 scale it was chosen
+     * at, and widens or narrows proportionally elsewhere; on an evenly spaced solid face the
+     * adjacent gaps are ~4e-3, an order of magnitude clear of either figure.
+     *
+     * <p><b>It is a threshold, so it has a bound.</b> Nearest-first on a uniform slow face
+     * survives while the adjacent relative gap {@code dT / (turn + REAIM_COST_DEG + D)}
+     * exceeds this, where {@code D} is the latch charge — at 10-degree spacing and the
+     * default sweep speed, up to about 200 break-ticks. Past that the spread collapses under
+     * the threshold again and the head takes the far end of the pass, exactly as it did with
+     * the absolute constant. That is accepted, not overlooked: 200 ticks is a ten-second
+     * block, the extra travel is ~1.2 ticks against it, and a face of them is running at
+     * 0.1 BPS where a 0.6% detour is not the problem. {@code
+     * a_uniformly_slow_mine_ranks_exactly_as_it_did} holds the working case and {@code
+     * a_very_slow_face_falls_back_to_the_far_end} pins the boundary. Note that {@code
+     * a_slow_face_is_swept_nearest_first} can catch NEITHER — it runs with a zero charge.
      */
     private static final float VALUE_EPS = 2e-3f;
 
@@ -256,13 +269,14 @@ public final class SweepPassPolicy {
      * beyond the first ({@link LatchCostPolicy}). {@code 0f} disables the charge and
      * reproduces the previous behaviour exactly.
      *
-     * <p>The charge is in the RANKING denominator and nowhere else. It is not in the stroke
-     * cap, which bounds how far the head may physically swing in one pass and has no
-     * business being shortened by a virtual cost; and it is not in the worth veto, which
-     * asks whether a swing is worth making at all — a question about mass being there, not
-     * about how long it takes. Letting it into the veto would make a solid face of gravel
-     * read as not worth turning for, and the escape from a refused face is a MINING ban
-     * plus a cluster exclusion. Same split, same reasoning, as {@link #PREFERRED_WEIGHT}.
+     * <p>The charge is in the ranking denominator and in the forced re-aim's selection —
+     * never in the stroke cap, which bounds how far the head may physically swing in one
+     * pass and has no business being shortened by a virtual cost; and never in either
+     * veto, which asks whether a swing is worth making at all — a question about mass
+     * being there, not about how long it takes. Letting it into a veto would make a solid
+     * face of gravel read as not worth turning for, and the escape from a refused face is
+     * a MINING ban plus a cluster exclusion. Same split, same reasoning, as
+     * {@link #PREFERRED_WEIGHT}.
      */
     public static Pass pick(List<SweepAimController.Candidate> pool,
                             float headYaw, float headPitch,
@@ -305,7 +319,7 @@ public final class SweepPassPolicy {
 
         // Nothing inside a pass at all — the front is cleared and only side mass is left.
         // A forced re-aim, and then the smallest turn wins.
-        if (best == null) return reAim(pool, headYaw, headPitch, dir, minValue);
+        if (best == null) return reAim(pool, headYaw, headPitch, dir, minValue, latchDegPerTick);
 
         // The veto is tested on the winner's own harvest and turn, NOT on the ranking
         // value: the direction bonus is a tie-break between passes, not evidence that a
