@@ -1,11 +1,14 @@
 plugins {
-    id 'fabric-loom' version '1.14-SNAPSHOT'
+    id 'net.fabricmc.fabric-loom' version '1.17-SNAPSHOT'
 }
 
 version = "${project.mod_version}+mc${project.minecraft_version}"
 group = project.maven_group
 
 repositories {
+    // meteor-client 26.2-SNAPSHOT is built from the sibling checkout and installed with
+    // `./gradlew publishToMavenLocal` there; upstream only publishes up to 26.1.2.
+    mavenLocal()
     maven {
         name = "meteor-maven"
         url = "https://maven.meteordev.org/releases"
@@ -21,20 +24,25 @@ repositories {
 }
 
 dependencies {
-    compileOnly 'org.projectlombok:lombok:1.18.30'
-    annotationProcessor 'org.projectlombok:lombok:1.18.30'
+    compileOnly 'org.projectlombok:lombok:1.18.42'
+    annotationProcessor 'org.projectlombok:lombok:1.18.42'
 
-    // Fabric
+    // Fabric — no `mappings` line: 26.x ships with official names, nothing to remap.
     minecraft "com.mojang:minecraft:${project.minecraft_version}"
-    mappings "net.fabricmc:yarn:${project.yarn_mappings}:v2"
-    modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
+    implementation "net.fabricmc:fabric-loader:${project.loader_version}"
 
     // Meteor
-    modImplementation "meteordevelopment:meteor-client:${project.meteor_version}"
+    implementation "meteordevelopment:meteor-client:${project.meteor_version}"
 
     // Tests
     testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(25)
+    }
 }
 
 processResources {
@@ -47,6 +55,7 @@ processResources {
 
 tasks.withType(JavaCompile).configureEach {
     it.options.encoding("UTF-8")
+    it.options.compilerArgs.addAll(['-Xmaxerrs', '5000'])
 }
 
 test {

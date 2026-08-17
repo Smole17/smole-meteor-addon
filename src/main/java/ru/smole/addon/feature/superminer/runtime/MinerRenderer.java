@@ -3,7 +3,7 @@ package ru.smole.addon.feature.superminer.runtime;
 import meteordevelopment.meteorclient.events.render.Render3DEvent;
 import meteordevelopment.meteorclient.renderer.ShapeMode;
 import meteordevelopment.meteorclient.utils.render.color.SettingColor;
-import net.minecraft.util.math.BlockPos;
+import net.minecraft.core.BlockPos;
 
 import java.util.List;
 
@@ -26,13 +26,11 @@ public final class MinerRenderer {
     private static final SettingColor PATH_COLOR = new SettingColor(0, 150, 255, 200);
 
     private final MinerSettings cfg;
-    private final MiningArea area;
     private final BlockScanner scanner;
     private final PathPilot path;
 
-    public MinerRenderer(MinerSettings cfg, MiningArea area, BlockScanner scanner, PathPilot path) {
+    public MinerRenderer(MinerSettings cfg, BlockScanner scanner, PathPilot path) {
         this.cfg = cfg;
-        this.area = area;
         this.scanner = scanner;
         this.path = path;
     }
@@ -79,16 +77,6 @@ public final class MinerRenderer {
 
             event.renderer.box(minX, minY, minZ, maxX, maxY, maxZ,
                 AREA_SIDE_COLOR, AREA_LINE_COLOR, cfg.shapeMode.get(), 0);
-
-            if (cfg.layerMining.get()) {
-                int[] layerBounds = area.currentLayerBounds();
-                if (layerBounds != null) {
-                    SettingColor layerSide = new SettingColor(0, 255, 0, 30);
-                    SettingColor layerLine = new SettingColor(0, 255, 0, 150);
-                    event.renderer.box(minX, layerBounds[0], minZ, maxX, layerBounds[1] + 1, maxZ,
-                        layerSide, layerLine, ShapeMode.Both, 0);
-                }
-            }
         }
 
         // Pathfinder path

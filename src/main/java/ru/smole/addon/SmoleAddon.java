@@ -1,18 +1,23 @@
 package ru.smole.addon;
 
 import meteordevelopment.meteorclient.addons.MeteorAddon;
+import meteordevelopment.meteorclient.systems.hud.Hud;
+import meteordevelopment.meteorclient.systems.hud.HudGroup;
 import meteordevelopment.meteorclient.systems.modules.Category;
 import meteordevelopment.meteorclient.systems.modules.Modules;
-import net.minecraft.item.Items;
+import net.minecraft.world.item.Items;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import ru.smole.addon.feature.*;
+import ru.smole.addon.feature.boss.BossTimer;
+import ru.smole.addon.feature.boss.BossTimerHud;
 import ru.smole.addon.pathfinder.PathfinderWarmup;
 
 public class SmoleAddon extends MeteorAddon {
 
     public static final Logger LOG = LogManager.getLogger();
-    public static final Category CATEGORY = new Category("Smole", Items.TOTEM_OF_UNDYING.getDefaultStack());
+    public static final Category CATEGORY = new Category("Smole", () -> Items.TOTEM_OF_UNDYING.getDefaultInstance());
+    public static final HudGroup HUD_GROUP = new HudGroup("Smole");
 
     @Override
     public void onInitialize() {
@@ -37,6 +42,9 @@ public class SmoleAddon extends MeteorAddon {
         Modules.get().add(new MinecrementAutoAbility());
         Modules.get().add(new OffhandRefill());
         Modules.get().add(new SmoleBot());
+        Modules.get().add(new BossTimer());
+
+        Hud.get().register(BossTimerHud.INFO);
 
         // Pre-JIT the SuperMiner A* stack off-thread so its first activation is
         // not paying cold class-load + interpreter cost (the toggle-to-fix cost).

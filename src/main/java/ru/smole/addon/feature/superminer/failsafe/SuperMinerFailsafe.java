@@ -9,14 +9,14 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.function.Consumer;
 
 import meteordevelopment.meteorclient.systems.friends.Friends;
-import net.minecraft.client.MinecraftClient;
-import net.minecraft.client.network.AbstractClientPlayerEntity;
-import net.minecraft.client.network.ClientPlayerEntity;
-import net.minecraft.entity.EntityPosition;
-import net.minecraft.network.packet.Packet;
-import net.minecraft.network.packet.s2c.play.PlayerPositionLookS2CPacket;
-import net.minecraft.network.packet.s2c.play.PlayerRotationS2CPacket;
-import net.minecraft.network.packet.s2c.play.PositionFlag;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.player.AbstractClientPlayer;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.world.entity.PositionMoveRotation;
+import net.minecraft.network.protocol.Packet;
+import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
+import net.minecraft.network.protocol.game.ClientboundPlayerRotationPacket;
+import net.minecraft.world.entity.Relative;
 
 /**
  * The Minecraft-facing half of the failsafe layer: it translates packets and world
@@ -142,7 +142,7 @@ public final class SuperMinerFailsafe {
      *  every mine reset. An intervention gets the full confirmation window instead. */
     private static final long ECHO_CAMERA_GRACE_MS = 150L;
 
-    private final MinecraftClient mc;
+    private final Minecraft mc;
     private final FailsafeArbiter arbiter;
     private final RotationProbe rotationProbe = new RotationProbe();
     private final RotationHistory rotationHistory = new RotationHistory();
@@ -197,7 +197,7 @@ public final class SuperMinerFailsafe {
     /**
      * @param chat user-visible reporting (a chat line)
      */
-    public SuperMinerFailsafe(MinecraftClient mc, Random random, Consumer<String> chat,
+    public SuperMinerFailsafe(Minecraft mc, Random random, Consumer<String> chat,
                               AreaTest areaTest) {
         this.mc = mc;
         this.arbiter = new FailsafeArbiter(random);
@@ -229,19 +229,19 @@ public final class SuperMinerFailsafe {
     }
 
     private static ServerMove translate(Packet<?> packet) {
-        if (packet instanceof PlayerPositionLookS2CPacket p) {
-            EntityPosition c = p.change();
-            Set<PositionFlag> rel = p.relatives();
+        if (packet instanceof ClientboundPlayerPositionPacket p) {
+            PositionMoveRotation c = p.change();
+            Set<Relative> rel = p.relatives();
             return new ServerMove(
                 true, c.position().x, c.position().y, c.position().z,
-                rel.contains(PositionFlag.X), rel.contains(PositionFlag.Y), rel.contains(PositionFlag.Z),
-                true, c.yaw(), c.pitch(),
-                rel.contains(PositionFlag.Y_ROT), rel.contains(PositionFlag.X_ROT));
+                rel.contains(Relative.X), rel.contains(Relative.Y), rel.contains(Relative.Z),
+                true, c.yRot(), c.xRot(),
+                rel.contains(Relative.Y_ROT), rel.contains(Relative.X_ROT));
         }
-        if (packet instanceof PlayerRotationS2CPacket p) {
+        if (packet instanceof ClientboundPlayerRotationPacket p) {
             return new ServerMove(
                 false, 0, 0, 0, false, false, false,
-                true, p.yaw(), p.pitch(), p.relativeYaw(), p.relativePitch());
+                true, p.yRot(), p.xRot(), p.relativeY(), p.relativeX());
         }
         return null;
     }
@@ -333,7 +333,7 @@ public final class SuperMinerFailsafe {
         lastEscalateWindowMs = cfg.escalateWindowMs();
         lastEscalateTrips = cfg.escalateTrips();
 
-        ClientPlayerEntity player = mc.player;
+        LocalPlayer player = mc.player;
         if (player == null) {
             // No player means no comparison base. Forget the snapshot too: keeping
             // a pre-disconnect position would make the first tick after rejoining
@@ -346,8 +346,8 @@ public final class SuperMinerFailsafe {
             return null;
         }
 
-        float curYaw = player.getYaw();
-        float curPitch = player.getPitch();
+        float curYaw = player.getYRot();
+        float curPitch = player.getXRot();
         double curX = player.getX(), curY = player.getY(), curZ = player.getZ();
 
         // The world is resolved before anything else, and a change ends the tick.
@@ -357,7 +357,7 @@ public final class SuperMinerFailsafe {
         // spawn is part of arriving, not somebody turning your head. Taking the
         // same exit as an unprimed tick re-bases both against the world we are
         // actually in now.
-        String worldKey = mc.world == null ? null : mc.world.getRegistryKey().getValue().toString();
+        String worldKey = mc.level == null ? null : mc.level.dimension().identifier().toString();
         if (worldProbe.observe(worldKey) == WorldChangeProbe.Verdict.CHANGED) {
             // Cleared, not drained: the queue holds the transition itself. Netty can
             // push the arrival packet a moment after this line, which is exactly why
@@ -490,15 +490,15 @@ public final class SuperMinerFailsafe {
         }
     }
 
-    private void checkProximity(Config cfg, long nowMs, ClientPlayerEntity self) {
-        if (!cfg.enabled() || !cfg.proximityCheck() || mc.world == null) {
+    private void checkProximity(Config cfg, long nowMs, LocalPlayer self) {
+        if (!cfg.enabled() || !cfg.proximityCheck() || mc.level == null) {
             return;
         }
         double radiusSq = cfg.proximityRadius() * cfg.proximityRadius();
         List<Integer> nearby = new ArrayList<>();
-        for (AbstractClientPlayerEntity other : mc.world.getPlayers()) {
+        for (AbstractClientPlayer other : mc.level.players()) {
             if (other == self) continue;
-            if (other.squaredDistanceTo(self) > radiusSq) continue;
+            if (other.distanceToSqr(self) > radiusSq) continue;
             // The distance test gates the friends lookup, never the reverse.
             // getPlayers() is every player on the server, while isFriend is a
             // linear scan of the friends list with a string compare per entry;

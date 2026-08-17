@@ -3,7 +3,7 @@ package ru.smole.addon.feature;
 import meteordevelopment.meteorclient.events.game.GameJoinedEvent;
 import meteordevelopment.meteorclient.events.game.GameLeftEvent;
 import meteordevelopment.meteorclient.events.game.ReceiveMessageEvent;
-import meteordevelopment.meteorclient.events.meteor.KeyEvent;
+import meteordevelopment.meteorclient.events.meteor.KeyInputEvent;
 import meteordevelopment.meteorclient.events.meteor.MouseClickEvent;
 import meteordevelopment.meteorclient.events.packets.PacketEvent;
 import meteordevelopment.meteorclient.events.render.Render3DEvent;
@@ -18,12 +18,12 @@ import meteordevelopment.meteorclient.utils.misc.Names;
 import meteordevelopment.meteorclient.utils.misc.input.KeyAction;
 import meteordevelopment.meteorclient.utils.player.ChatUtils;
 import meteordevelopment.orbit.EventHandler;
-import net.minecraft.block.Block;
-import net.minecraft.network.packet.s2c.play.PlayerPositionLookS2CPacket;
-import net.minecraft.registry.Registries;
-import net.minecraft.util.hit.BlockHitResult;
-import net.minecraft.util.hit.HitResult;
-import net.minecraft.util.math.BlockPos;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
+import net.minecraft.core.BlockPos;
 import ru.smole.addon.SmoleAddon;
 import ru.smole.addon.event.inventory.InventoryOpenEvent;
 import ru.smole.addon.event.network.DisconnectEvent;
@@ -225,6 +225,9 @@ public class SuperMiner extends Module {
         // `descent` is built before `ascent` — the ascent reads the descent's brakes, so the
         // dependency only closes here.
         descent.bindAscent(ascent::ascendNow);
+        // Same shape, same reason: the selector owns the walk target and its viability, and
+        // it is constructed after the governor that reads them. @see DigDownPolicy#walkMassHolds
+        descent.bindWalkHold(selector::walkMassHoldsFloor);
         // The head driver needs to know what the mining state machine is doing, and
         // the state machine needs the head driver. Pushing a small read-only view
         // here keeps the compile-time dependency running one way.
@@ -332,14 +335,14 @@ public class SuperMiner extends Module {
                 // this test deliberately horizontal: X and Z decide "inside my
                 // mine", Y never can. A staff /tp that matters moves you sideways.
                 // Do not "fix" this back into a 3D test.
-                (x, y, z) -> area.contains(BlockPos.ofFloored(
+                (x, y, z) -> area.contains(BlockPos.containing(
                     x, (area.minY() + area.maxY()) / 2.0, z)));
         }
         failsafeLayer.reset();
 
         exclusions.reset();
         stuckWatchTicks = 0;
-        descent.reset(mc.player != null ? mc.player.getBlockPos().getY() : Integer.MIN_VALUE);
+        descent.reset(mc.player != null ? mc.player.blockPosition().getY() : Integer.MIN_VALUE);
         ascent.reset();
         selector.reset();
 
@@ -392,7 +395,7 @@ public class SuperMiner extends Module {
 
         long notifyNow = nowMs();
 
-        if (mc.player == null || mc.world == null) return;
+        if (mc.player == null || mc.level == null) return;
 
         // Polled here, before every gate below that can return: the watch measures
         // against the previous tick's position, so skipping ticks would let the
@@ -403,7 +406,7 @@ public class SuperMiner extends Module {
         // on the same coordinates, and no distance rule can see that. It is the client's
         // own world key, so it catches a same-server warp, a Multiverse hop and a nether
         // portal alike — none of which send the login handshake GameJoinedEvent needs.
-        if (relocation.poll(mc.world.getRegistryKey().getValue().toString(),
+        if (relocation.poll(mc.level.dimension().identifier().toString(),
                 mc.player.getX(), mc.player.getY(), mc.player.getZ())) relocated = true;
 
         notifications.recordPosition(mc.player.getX(), mc.player.getY(), mc.player.getZ());
@@ -422,16 +425,16 @@ public class SuperMiner extends Module {
         // tick instead of a tick spent holding the key into a fresh latch (which, holding
         // `breaking` true, would skip vanilla's only reset and cost another). Observation
         // mode is exempt for the same reason it controls nothing else.
-        boolean screenOpen = mc.currentScreen != null || mc.getOverlay() != null;
+        boolean screenOpen = mc.gui.screen() != null || mc.gui.overlay() != null;
         // Which screen it was is the one thing the census cannot say — the module stands
         // down while a screen is up, so the open/close is invisible in `blk` — and it is
         // the whole question, because the answer picks the culprit: a ReconfiguringScreen
         // means the server moved us between worlds, an InventoryScreen means our own
         // notify capture (screenshot-inventory), anything else means a server menu.
         // Carrying the name to the recovery costs one field.
-        if (mc.currentScreen != null) lastScreenName = mc.currentScreen.getClass().getSimpleName();
+        if (mc.gui.screen() != null) lastScreenName = mc.gui.screen().getClass().getSimpleName();
         if (!cfg.debugObserveManual.get()
-            && CursorGrabPolicy.mustRegrab(screenOpen, mc.mouse != null && mc.mouse.isCursorLocked())) {
+            && CursorGrabPolicy.mustRegrab(screenOpen, mc.mouseHandler != null && mc.mouseHandler.isMouseGrabbed())) {
             diag.cursorGrabs++;
             if (CursorGrab.force(mc)) {
                 // INFO, not debug: a MC client does not print debug, and this is a rare,
@@ -439,7 +442,7 @@ public class SuperMiner extends Module {
                 SmoleAddon.LOG.info("[SuperMiner] cursor was ungrabbed with no screen open"
                         + " — grab forced back (last screen: {}, window focused: {})",
                     lastScreenName == null ? "none seen this activation" : lastScreenName,
-                    mc.isWindowFocused());
+                    mc.isWindowActive());
             }
         }
 
@@ -544,12 +547,12 @@ public class SuperMiner extends Module {
         // mouse is ungrabbed and no input is fed in — so anything we emit during
         // this window is a state the client provably cannot produce. Stand down
         // entirely; head.driveRotation is already false, so the frame handler lets go too.
-        if (mc.currentScreen != null) {
+        if (mc.gui.screen() != null) {
             standDown();
             return;
         }
 
-        if (mc.player.getAbilities().creativeMode) return;
+        if (mc.player.getAbilities().instabuild) return;
         if (cfg.onlyPickaxe.get() && !isHoldingPickaxe()) return;
 
         // Answered here and not where it is detected: everything it touches is
@@ -577,15 +580,15 @@ public class SuperMiner extends Module {
         // means we are not wedged).
         boolean brokeThisTick = false;
         if (bpsWatchId != Long.MIN_VALUE) {
-            BlockPos w = BlockPos.fromLong(bpsWatchId);
-            if (mc.world.getBlockState(w).isAir()) {
+            BlockPos w = BlockPos.of(bpsWatchId);
+            if (mc.level.getBlockState(w).isAir()) {
                 brokeThisTick = true;
                 notifications.recordBreak(nowMs());
                 stateMachine.onBlockBroke();
                 // Mining is demonstrably working: whatever gated the sweep before
                 // now is history, and carrying it into the next stall's alert would
                 // blame the wrong gate.
-                BlockPos feet = mc.player.getBlockPos();
+                BlockPos feet = mc.player.blockPosition();
                 diag.onBlockBroke(w.getX() - feet.getX(), w.getY() - feet.getY(),
                                   w.getZ() - feet.getZ());
                 // A door spends budget and never refills it; wanted mass refills it.
@@ -601,15 +604,15 @@ public class SuperMiner extends Module {
             }
         }
         BlockPos crossNow = scanner.getCrosshairBlock();
-        boolean attacking = mc.options != null && mc.options.attackKey.isPressed();
+        boolean attacking = mc.options != null && mc.options.keyAttack.isDown();
         // Second way a held key breaks nothing: vanilla breaks mc.crosshairTarget,
         // which is an ENTITY hit whenever a mob/player/armour stand sits between the
         // eye and the block — handleBlockBreaking then cancels the break outright.
         // scanner.getCrosshairBlock() above is a world-only raycast and cannot see that, so
         // count the disagreement rather than guess about it later.
         if (cfg.diagnostics.get() && attacking && stateMachine.state() == MinerState.MINING
-                && (mc.crosshairTarget == null
-                    || mc.crosshairTarget.getType() != HitResult.Type.BLOCK)) {
+                && (mc.hitResult == null
+                    || mc.hitResult.getType() != HitResult.Type.BLOCK)) {
             diag.noBlockTargetTicks++;
         }
         // The breakthrough door has to be watched too. This watch is what DETECTS the
@@ -625,7 +628,7 @@ public class SuperMiner extends Module {
         boolean newWatchDoor = newWatchId != Long.MIN_VALUE && crossIsDoor
             && !scanner.wantedAt(crossNow);
         String newWatchDoorId = newWatchDoor
-            ? Registries.BLOCK.getId(mc.world.getBlockState(crossNow).getBlock()).toString()
+            ? BuiltInRegistries.BLOCK.getKey(mc.level.getBlockState(crossNow).getBlock()).toString()
             : null;
 
         // Unbreakable-block escape: while the SAME wanted block sits under the
@@ -642,9 +645,9 @@ public class SuperMiner extends Module {
         // is the floor we descend into (mirror of the stall watchdog's guard),
         // excluding it would strand the dig-down.
         if (newWatchId != Long.MIN_VALUE && newWatchId == bpsWatchId && !brokeThisTick) {
-            BlockPos wp = BlockPos.fromLong(newWatchId);
-            boolean belowFeet = wp.getY() < mc.player.getBlockPos().getY();
-            int stuckLimit = Math.max(STUCK_BREAK_TICKS, scanner.evalAt(mc.player.getBlockPos(), wp).breakTicks * STUCK_BREAK_SLACK);
+            BlockPos wp = BlockPos.of(newWatchId);
+            boolean belowFeet = wp.getY() < mc.player.blockPosition().getY();
+            int stuckLimit = Math.max(STUCK_BREAK_TICKS, scanner.evalAt(mc.player.blockPosition(), wp).breakTicks * STUCK_BREAK_SLACK);
             if (++stuckWatchTicks >= stuckLimit && !belowFeet) {
                 exclusions.excludeStuck(newWatchId);
                 stuckWatchTicks = 0;
@@ -711,7 +714,7 @@ public class SuperMiner extends Module {
      */
     private void onRelocated() {
         stateMachine.onRelocated();
-        descent.onRelocated(mc.player.getBlockPos().getY());
+        descent.onRelocated(mc.player.blockPosition().getY());
         ascent.onRelocated();
         exclusions.reset();
         selector.reset();
@@ -728,7 +731,7 @@ public class SuperMiner extends Module {
 
     private boolean isHoldingPickaxe() {
         if (mc.player == null) return false;
-        String itemName = mc.player.getMainHandStack().getItem().getName().getString().toLowerCase();
+        String itemName = mc.player.getMainHandItem().getHoverName().getString().toLowerCase();
         return itemName.contains("pickaxe");
     }
 
@@ -786,7 +789,7 @@ public class SuperMiner extends Module {
         // where reading the player is legal. Deliberately independent of the
         // failsafe below: the invalidation this drives has to happen whether or not
         // the operator has any failsafe detector switched on.
-        if (event.packet instanceof PlayerPositionLookS2CPacket) relocation.onServerPosition();
+        if (event.packet instanceof ClientboundPlayerPositionPacket) relocation.onServerPosition();
 
         SuperMinerFailsafe f = failsafeLayer;
         if (f != null) f.onPacket(event.packet);
@@ -863,7 +866,7 @@ public class SuperMiner extends Module {
     // =========================================================================
 
     @EventHandler
-    private void onKey(KeyEvent event) {
+    private void onKey(KeyInputEvent event) {
         if (event.action == KeyAction.Press) addTargetedBlockToWhitelist();
     }
 
@@ -880,14 +883,14 @@ public class SuperMiner extends Module {
      *  is inert, so say so rather than let it look like it took effect; flipping
      *  the mode out from under the user on a keypress would be worse. */
     private void addTargetedBlockToWhitelist() {
-        if (!cfg.selectBlockBind.get().isPressed() || mc.currentScreen != null) return;
+        if (!cfg.selectBlockBind.get().isPressed() || mc.gui.screen() != null) return;
 
-        HitResult hitResult = mc.crosshairTarget;
+        HitResult hitResult = mc.hitResult;
         if (hitResult == null || hitResult.getType() != HitResult.Type.BLOCK) return;
-        if (mc.world == null) return;
+        if (mc.level == null) return;
 
         BlockPos pos = ((BlockHitResult) hitResult).getBlockPos();
-        Block target = mc.world.getBlockState(pos).getBlock();
+        Block target = mc.level.getBlockState(pos).getBlock();
 
         List<Block> list = cfg.whitelist.get();
         if (list.contains(target)) {

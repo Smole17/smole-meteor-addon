@@ -1,8 +1,8 @@
 package ru.smole.addon.pathfinder;
 
-import net.minecraft.util.math.BlockPos;
-import net.minecraft.util.math.Direction;
-import net.minecraft.world.World;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.world.level.Level;
 import ru.smole.addon.feature.superminer.ClimbPolicy;
 
 /**
@@ -70,23 +70,23 @@ public final class ClimbProbe {
      *               occupy, so the floor is {@code feet.down()})
      * @param travel the horizontal direction the body is moving in
      */
-    public static Ahead probe(World world, BlockPos feet, Direction travel) {
+    public static Ahead probe(Level world, BlockPos feet, Direction travel) {
         if (world == null) return UNKNOWN;
 
-        BlockPos front = feet.offset(travel);
+        BlockPos front = feet.relative(travel);
         int rise = ClimbPolicy.measureRise(
-            h -> MovementHelper.canWalkThrough(world, front.up(h)),
+            h -> MovementHelper.canWalkThrough(world, front.above(h)),
             ClimbPolicy.MAX_PROBE_RISE);
 
         // Where the body would come to rest: the two cells above the face top. For
         // a clear column (rise 0) this reads the space we are about to walk into,
         // which is the honest answer to "is there room there" either way.
-        boolean landingClear = MovementHelper.canWalkThrough(world, front.up(rise))
-            && MovementHelper.canWalkThrough(world, front.up(rise + 1));
+        boolean landingClear = MovementHelper.canWalkThrough(world, front.above(rise))
+            && MovementHelper.canWalkThrough(world, front.above(rise + 1));
 
         // feet.up(1) is the player's own head cell and is clear by construction;
         // feet.up(2) is the ceiling a jump would bump into.
-        boolean headroomClear = MovementHelper.canWalkThrough(world, feet.up(2));
+        boolean headroomClear = MovementHelper.canWalkThrough(world, feet.above(2));
 
         return new Ahead(rise, landingClear, headroomClear);
     }

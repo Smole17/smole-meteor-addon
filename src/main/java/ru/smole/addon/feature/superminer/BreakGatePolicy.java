@@ -44,24 +44,9 @@ public final class BreakGatePolicy {
     private BreakGatePolicy() {}
 
     /**
-     * Names the first gate that stops break progress this tick, or
-     * {@link BreakBlocker#NONE}.
-     *
-     * <p>Our own four key-up reasons are tested first on purpose: with the attack
-     * key released, every vanilla term below is moot, so reporting one of those
-     * would point the next investigation at the wrong layer.
-     *
-     * @param breakPaused      {@code pause-mining-while-moving} is suppressing the key
-     * @param whitelistRelease the crosshair block is not one we want to mine
-     * @param floorRelease     the crosshair block is below the feet and the vertical
-     *                         brakes refuse it ({@link FloorScopePolicy})
-     * @param stepRelease      the crosshair block is the step a committed ascent carve is
-     *                         sparing ({@code AscentGovernor})
-     * @param attackLatched    {@link AttackLatchPolicy#mustReleaseAttack} says hold up
-     * @param cursorLocked     {@code mc.mouse.isCursorLocked()}
-     * @param usingItem        {@code mc.player.isUsingItem()}
-     * @param piercingWeapon   main-hand stack has the {@code PIERCING_WEAPON} component
-     * @param blockTarget      {@code mc.crosshairTarget} is a BLOCK hit
+     * As {@link #classify(boolean, boolean, boolean, boolean, boolean, boolean, boolean,
+     * boolean, boolean, boolean)} with no post-break window — the reading for a mine the tool
+     * one-shots, where {@code destroyDelay} is never stamped at all.
      */
     public static BreakBlocker classify(boolean breakPaused,
                                         boolean whitelistRelease,
@@ -72,6 +57,49 @@ public final class BreakGatePolicy {
                                         boolean usingItem,
                                         boolean piercingWeapon,
                                         boolean blockTarget) {
+        return classify(breakPaused, whitelistRelease, floorRelease, stepRelease, attackLatched,
+            cursorLocked, usingItem, piercingWeapon, blockTarget, false);
+    }
+
+    /**
+     * Names the first gate that stops break progress this tick, or
+     * {@link BreakBlocker#NONE}.
+     *
+     * <p>Our own four key-up reasons are tested first on purpose: with the attack
+     * key released, every vanilla term below is moot, so reporting one of those
+     * would point the next investigation at the wrong layer.
+     *
+     * <p>The post-break window is tested LAST, for the same reason and from the other end:
+     * it is the last thing vanilla evaluates ({@code continueDestroyBlock} reads
+     * {@code destroyDelay} only once {@code continueAttack} has let the tick through), and a
+     * tick that is both cooling and released is costing us the RELEASE — the window does not
+     * run down with the key up, so naming it {@code dly} would report a mandated tick where
+     * a recoverable one stands. See {@link BreakDelayPolicy}.
+     *
+     * @param breakPaused      {@code pause-mining-while-moving} is suppressing the key
+     * @param whitelistRelease the crosshair block is not one we want to mine
+     * @param floorRelease     the crosshair block is below the feet and the vertical
+     *                         brakes refuse it — the scoped descent permission and the
+     *                         spared footing alike ({@link BelowFeetPolicy})
+     * @param stepRelease      the crosshair block is the step a committed ascent carve is
+     *                         sparing ({@code AscentGovernor})
+     * @param attackLatched    {@link AttackLatchPolicy#mustReleaseAttack} says hold up
+     * @param cursorLocked     {@code mc.mouseHandler.isCursorLocked()}
+     * @param usingItem        {@code mc.player.isUsingItem()}
+     * @param piercingWeapon   main-hand stack has the {@code PIERCING_WEAPON} component
+     * @param blockTarget      {@code mc.crosshairTarget} is a BLOCK hit
+     * @param cooling          {@code destroyDelay > 0} — vanilla's post-break window
+     */
+    public static BreakBlocker classify(boolean breakPaused,
+                                        boolean whitelistRelease,
+                                        boolean floorRelease,
+                                        boolean stepRelease,
+                                        boolean attackLatched,
+                                        boolean cursorLocked,
+                                        boolean usingItem,
+                                        boolean piercingWeapon,
+                                        boolean blockTarget,
+                                        boolean cooling) {
         // --- our key-up reasons, in press-site order ---
         if (breakPaused) return BreakBlocker.PAUSED;
         if (whitelistRelease) return BreakBlocker.WHITELIST;
@@ -84,6 +112,9 @@ public final class BreakGatePolicy {
         if (usingItem) return BreakBlocker.USING_ITEM;
         if (piercingWeapon) return BreakBlocker.PIERCING;
         if (!blockTarget) return BreakBlocker.NO_BLOCK_TARGET;
+
+        // ...and vanilla's last one, inside continueDestroyBlock itself.
+        if (cooling) return BreakBlocker.DELAY;
 
         return BreakBlocker.NONE;
     }

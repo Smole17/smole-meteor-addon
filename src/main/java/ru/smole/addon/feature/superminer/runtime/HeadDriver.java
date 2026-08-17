@@ -1,13 +1,14 @@
 package ru.smole.addon.feature.superminer.runtime;
 
-import net.minecraft.client.MinecraftClient;
-import net.minecraft.util.hit.BlockHitResult;
-import net.minecraft.util.hit.HitResult;
-import net.minecraft.util.math.BlockPos;
-import net.minecraft.util.math.Direction;
-import net.minecraft.util.math.MathHelper;
-import net.minecraft.util.math.Vec3d;
-import net.minecraft.world.RaycastContext;
+import net.minecraft.client.Minecraft;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.util.Mth;
+import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.phys.shapes.VoxelShape;
+import net.minecraft.world.level.ClipContext;
 import ru.smole.addon.feature.superminer.*;
 import ru.smole.addon.pathfinder.WalkMath;
 
@@ -43,6 +44,11 @@ public final class HeadDriver {
     // Rotation humanisation — the anti-cheat cosmetics.
     private static final float SWEEP_WOBBLE_DEG = 3.0f;      // slow sinusoid on the sweep glide
     private static final float SWEEP_JITTER_DEG = 0.6f;      // per-frame noise on top of it
+    /** Total one-sided yaw excursion the two humanisers can reach together, in degrees.
+     *  Published because it is only meaningful next to the ANGULAR SIZE OF THE TARGET:
+     *  a quarter of a block at reach, which is nothing against a full cube and the whole
+     *  block against a skull. See {@link SubCubeAimPolicy}. */
+    public static final float SWEEP_EXCURSION_DEG = SWEEP_WOBBLE_DEG + SWEEP_JITTER_DEG;
     private static final float HEAD_SMOOTHING_MS = 40f;      // head follow time constant
     private static final float SMALL_TURN_SNAP_DEG = 30f;    // below this a turn is one snap, not an ease
     /** Public: the sweep re-aim reuses a third of it for its own short hop. */
@@ -83,7 +89,7 @@ public final class HeadDriver {
         float sweepStepSpeed();
     }
 
-    private final MinecraftClient mc = MinecraftClient.getInstance();
+    private final Minecraft mc = Minecraft.getInstance();
     private final MinerSettings cfg;
     private final BlockScanner scanner;
     private final MinerDiagnostics diag;
@@ -92,6 +98,13 @@ public final class HeadDriver {
     /** The applied rotation, kept CLEAN of wobble, jitter and slew lag: the
      *  endpoint/reached arithmetic and target selection read these. */
     public float serverYaw, serverPitch;
+
+    /** Humaniser amplitude for the CURRENT target, as a fraction of the full excursion.
+     *  1 for every full cube — the tremor is a quarter of a block wide and cannot walk
+     *  the crosshair off one. Shrunk by the state machine when the target is smaller
+     *  than the tremor is wide, which is the only case where the cosmetics were costing
+     *  the crosshair the block. See {@link SubCubeAimPolicy#tremorScale}. */
+    public float aimTremorScale = 1f;
     private float lastMiningYaw, lastMiningPitch;
 
     public long lastSweepFrameMs = Long.MIN_VALUE; // per-frame dt for the Sweep constant-velocity drive
@@ -111,6 +124,12 @@ public final class HeadDriver {
     public float rotTargetYaw, rotTargetPitch;
     /** Per-target endpoint pitch clamp (dig-down exempt). */
     public float clampMaxPitch = 90f;
+    /** Per-target endpoint pitch clamp upward — the mirror of {@link #clampMaxPitch},
+     *  relaxed past min-pitch for a ceiling target the same way that one is relaxed past
+     *  max-pitch for the dig underfoot. See {@code CeilingReachPolicy}. Both are set per
+     *  target on every mining tick, and neither applies while walking (the travel gaze
+     *  runs on {@code AimSafety.PITCH_LIMIT}), so a relaxed value cannot go stale. */
+    public float clampMinPitch = -90f;
 
     // The walking gaze HOLD. A real player turns toward where they are going, aims once,
     // runs, and only aims again when they can actually do something about it — so the
@@ -155,8 +174,8 @@ public final class HeadDriver {
         rotJitter.reset();
         lastJitterFrameMs = Long.MIN_VALUE;
         if (mc.player != null) {
-            serverYaw = mc.player.getYaw();
-            serverPitch = mc.player.getPitch();
+            serverYaw = mc.player.getYRot();
+            serverPitch = mc.player.getXRot();
             lastMiningYaw = serverYaw;
             lastMiningPitch = serverPitch;
             rot.sync(serverYaw, serverPitch);
@@ -177,13 +196,13 @@ public final class HeadDriver {
      */
     public void restoreOnDeactivate() {
         if (cfg.rotate.get() && mc.player != null && cameraOwned
-                && AimSafety.restorable(mc.player.getYaw(), mc.player.getPitch(),
+                && AimSafety.restorable(mc.player.getYRot(), mc.player.getXRot(),
                                         lastMiningYaw, lastMiningPitch, AimSafety.RESTORE_MAX_DEG)) {
-            mc.player.setYaw(SweepAimController.continuousYaw(mc.player.getYaw(), lastMiningYaw));
-            mc.player.setPitch(AimSafety.sanitizePitch(lastMiningPitch, mc.player.getPitch()));
+            mc.player.setYRot(SweepAimController.continuousYaw(mc.player.getYRot(), lastMiningYaw));
+            mc.player.setXRot(AimSafety.sanitizePitch(lastMiningPitch, mc.player.getXRot()));
             // Same reason as the frame writer: leaving lastYaw on the pre-restore angle
             // would make the camera lerp the restore across the rest of the tick.
-            mc.player.updateLastAngles();
+            mc.player.setOldRot();
         }
         cameraOwned = false;
     }
@@ -216,7 +235,7 @@ public final class HeadDriver {
                 : Math.min(RotationSlew.MAX_FRAME_SEC,
                            Math.max(0f, (now - lastSweepFrameMs) / 1000f));
             lastSweepFrameMs = now;
-            float tPitch = MathHelper.clamp(rotTargetPitch, cfg.minPitch.get().floatValue(), clampMaxPitch);
+            float tPitch = Mth.clamp(rotTargetPitch, clampMinPitch, clampMaxPitch);
             // Pace chosen with the endpoint: sweep-speed for a normal pass,
             // max-turn-speed for a forced re-aim wider than one pass.
             float paceDegPerSec = pace.sweepStepSpeed() > 0f
@@ -233,7 +252,7 @@ public final class HeadDriver {
             if (miningRot != null && miningRot.active()) {
                 EaseRotation.Aim a = miningRot.sample(now);
                 yaw = a.yaw();
-                pitch = MathHelper.clamp(a.pitch(), cfg.minPitch.get().floatValue(), clampMaxPitch);
+                pitch = Mth.clamp(a.pitch(), clampMinPitch, clampMaxPitch);
             } else {
                 yaw = serverYaw;
                 pitch = serverPitch;
@@ -267,7 +286,11 @@ public final class HeadDriver {
         boolean sweepMining = state == MinerState.MINING && cfg.mineMode.get() == MineMode.Sweep;
         boolean travelling = state == MinerState.WALKING || state == MinerState.RETURNING;
         if (sweepMining || travelling) {
-            float ampScale = sweepMining ? 1f : WALK_HUMANIZE_AMP;
+            // Mining amplitude is per-TARGET, not a constant: the tremor is written in
+            // degrees and a degree is worth more screen distance than a small block is
+            // wide. Walking keeps the flat multiplier — there is no target to walk the
+            // crosshair off, which is exactly why that head is allowed to wander further.
+            float ampScale = sweepMining ? aimTremorScale : WALK_HUMANIZE_AMP;
             float freqScale = sweepMining ? 1f : WALK_HUMANIZE_FREQ;
             if (SWEEP_WOBBLE_DEG > 0) {
                 double t = now / 1000.0;
@@ -288,8 +311,8 @@ public final class HeadDriver {
             // The mining pitch clamp is a per-target endpoint bound and means nothing
             // while walking; there the vanilla limit is the only one that applies.
             appliedPitch = sweepMining
-                ? MathHelper.clamp(appliedPitch, cfg.minPitch.get().floatValue(), clampMaxPitch)
-                : MathHelper.clamp(appliedPitch, -AimSafety.PITCH_LIMIT, AimSafety.PITCH_LIMIT);
+                ? Mth.clamp(appliedPitch, clampMinPitch, clampMaxPitch)
+                : Mth.clamp(appliedPitch, -AimSafety.PITCH_LIMIT, AimSafety.PITCH_LIMIT);
         }
 
         // Single choke point — see the class comment for why this TRACKS rather
@@ -297,13 +320,13 @@ public final class HeadDriver {
         float dtRot = lastRotFrameMs == Long.MIN_VALUE ? 0f
             : Math.max(0f, (now - lastRotFrameMs) / 1000f);
         lastRotFrameMs = now;
-        RotationSlew.Aim out = slew.advance(mc.player.getYaw(), mc.player.getPitch(),
+        RotationSlew.Aim out = slew.advance(mc.player.getYRot(), mc.player.getXRot(),
             appliedYaw, appliedPitch, dtRot, HEAD_SMOOTHING_MS / 1000f, headSpeedCeiling());
         appliedYaw = out.yaw();
         appliedPitch = AimSafety.sanitizePitch(out.pitch(), serverPitch);
 
         // The last guard before the wire. A non-finite angle survives a clamp —
-        // MathHelper.clamp is min(max(v,lo),hi) and both propagate NaN — and would go
+        // Mth.clamp is min(max(v,lo),hi) and both propagate NaN — and would go
         // straight out in the movement packet, where Grim's BadPacketsD is waiting;
         // that check is live by default and its source comment reads "// Ban.".
         // Dropping one frame of aim costs a frame; emitting the packet costs the
@@ -313,10 +336,10 @@ public final class HeadDriver {
             return;
         }
 
-        mc.player.setYaw(appliedYaw);
-        mc.player.setPitch(appliedPitch);
+        mc.player.setYRot(appliedYaw);
+        mc.player.setXRot(appliedPitch);
         // ...and carry lastYaw/lastPitch with it. The camera does not render `yaw`; it
-        // renders MathHelper.lerpAngleDegrees(tickProgress, lastYaw, yaw) — Camera.update
+        // renders Mth.lerpAngleDegrees(tickProgress, lastYaw, yaw) — Camera.update
         // goes through Entity#getLerpedYaw — and lastYaw is only re-snapshotted ONCE PER
         // TICK, in baseTick. Writing yaw per FRAME and leaving lastYaw behind therefore
         // renders the head against a stale tick-boundary anchor: inside every tick the
@@ -328,7 +351,7 @@ public final class HeadDriver {
         // per-frame look path avoids exactly this: Entity#changeLookDirection advances
         // lastYaw by the SAME delta it adds to yaw, which is why mouse look is never
         // lerped. updateLastAngles() is the public one-liner that does it for us.
-        mc.player.updateLastAngles();
+        mc.player.setOldRot();
         cameraOwned = true;
         serverYaw = yaw;
         serverPitch = pitch;
@@ -428,7 +451,7 @@ public final class HeadDriver {
         // to a random side for one frame before easing to the path — the "flick to
         // the side on a new path". followFrom re-anchors on REST->FOLLOW only, so
         // an in-progress walk turn keeps easing uninterrupted.
-        rot.followFrom(cruise, mc.player.getYaw(), mc.player.getPitch());
+        rot.followFrom(cruise, mc.player.getYRot(), mc.player.getXRot());
         rotTargetYaw = gazeYaw;
         rotTargetPitch = gazePitch;
         driveRotation = true;
@@ -450,12 +473,12 @@ public final class HeadDriver {
      */
     public void scheduleTransition(BlockPos pos) {
         if (mc.player == null || miningRot == null) return;
-        Vec3d eyePos = mc.player.getEyePos();
+        Vec3 eyePos = mc.player.getEyePosition();
 
-        List<Vec3d> pts = scatteredAimPoints(pos, eyePos);
-        Vec3d hop1;
+        List<Vec3> pts = scatteredAimPoints(pos, eyePos);
+        Vec3 hop1;
         if (pts.isEmpty()) {
-            Vec3d fallback = scanner.visibleAimPoint(pos);
+            Vec3 fallback = scanner.visibleAimPoint(pos);
             if (fallback == null) return;         // unreachable: leave the head put
             hop1 = fallback;
         } else {
@@ -464,7 +487,7 @@ public final class HeadDriver {
 
         float minP = cfg.minPitch.get().floatValue();
         float h1Yaw = yawTo(hop1, degenerateAim(pos, hop1));
-        float h1Pitch = MathHelper.clamp(pitchTo(hop1), minP, clampMaxPitch);
+        float h1Pitch = Mth.clamp(pitchTo(hop1), minP, clampMaxPitch);
 
         // Small-turn snap-through: an adjacent-block or straight-down continuation
         // barely moves the crosshair, so the full humanized ease (below) would only
@@ -505,9 +528,9 @@ public final class HeadDriver {
         // Settle hop: a second drift to a farther point on the same block.
         if (pts.size() >= 2 && rotRandom.nextBoolean()) {
             int half = pts.size() / 2;                                          // >= 1
-            Vec3d hop2 = pts.get(half + rotRandom.nextInt(pts.size() - half));  // farther half
+            Vec3 hop2 = pts.get(half + rotRandom.nextInt(pts.size() - half));  // farther half
             float h2Yaw = yawTo(hop2, degenerateAim(pos, hop2));
-            float h2Pitch = MathHelper.clamp(pitchTo(hop2), minP, clampMaxPitch);
+            float h2Pitch = Mth.clamp(pitchTo(hop2), minP, clampMaxPitch);
             // Each leg takes the short way round on its own, but nothing measured the
             // SUM: two legs that happen to travel the same way compose into a turn no
             // single leg could ever command, and on a block whose scatter points ring
@@ -530,23 +553,48 @@ public final class HeadDriver {
      * nearest-angle first from the current look. Reuses the same face-selection
      * and COLLIDER-raycast visibility test as the scanner's aim-point search.
      */
-    private List<Vec3d> scatteredAimPoints(BlockPos pos, Vec3d eyePos) {
-        List<Vec3d> out = new ArrayList<>();
-        if (mc.world == null || mc.player == null) return out;
+    private List<Vec3> scatteredAimPoints(BlockPos pos, Vec3 eyePos) {
+        List<Vec3> out = new ArrayList<>();
+        if (mc.level == null || mc.player == null) return out;
 
-        Vec3d blockCenter = Vec3d.ofCenter(pos);
+        // The scatter is expressed in UNIT-CUBE coordinates, so map it through the
+        // block's own outline before it becomes a point in the world. For a full cube
+        // that mapping is the identity and nothing here moves. For anything smaller it
+        // is the difference between aiming at the block and aiming at the air around
+        // it: a skull's outline is (0.25,0,0.25)-(0.75,0.5,0.75), so the top-face
+        // scatter at y+0.99 sits half a block ABOVE it and the side-face scatter at
+        // x+0.99 a quarter block BESIDE it — every one of the twenty points misses.
+        // The visibility test below could not catch that either, because a ray that
+        // flies clear of everything counts as reaching the target (it has to: passable
+        // plants have no collision at all), so all twenty were accepted and the head
+        // was aimed at empty space with full confidence.
+        VoxelShape outline = mc.level.getBlockState(pos).getShape(mc.level, pos);
+        double oMinX = 0, oMinY = 0, oMinZ = 0, oSpanX = 1, oSpanY = 1, oSpanZ = 1;
+        if (!outline.isEmpty()) {
+            oMinX = outline.min(Direction.Axis.X);
+            oMinY = outline.min(Direction.Axis.Y);
+            oMinZ = outline.min(Direction.Axis.Z);
+            oSpanX = Math.min(1.0, outline.max(Direction.Axis.X)) - oMinX;
+            oSpanY = Math.min(1.0, outline.max(Direction.Axis.Y)) - oMinY;
+            oSpanZ = Math.min(1.0, outline.max(Direction.Axis.Z)) - oMinZ;
+        }
+
+        Vec3 blockCenter = Vec3.atCenterOf(pos);
         for (Direction dir : Direction.values()) {
-            Vec3d normal = new Vec3d(dir.getOffsetX(), dir.getOffsetY(), dir.getOffsetZ());
-            if (eyePos.subtract(blockCenter).dotProduct(normal) <= 0) continue; // face away
-            if (!mc.world.getBlockState(pos.offset(dir)).isAir()) continue;      // occluded
+            Vec3 normal = new Vec3(dir.getStepX(), dir.getStepY(), dir.getStepZ());
+            if (eyePos.subtract(blockCenter).dot(normal) <= 0) continue; // face away
+            if (!mc.level.getBlockState(pos.relative(dir)).isAir()) continue;      // occluded
             for (double[] off : FaceScatter.pointsOnFace(
-                    dir.getOffsetX(), dir.getOffsetY(), dir.getOffsetZ(), 20, rotRandom)) {
-                Vec3d point = new Vec3d(pos.getX() + off[0], pos.getY() + off[1], pos.getZ() + off[2]);
+                    dir.getStepX(), dir.getStepY(), dir.getStepZ(), 20, rotRandom)) {
+                Vec3 point = new Vec3(
+                    pos.getX() + oMinX + off[0] * oSpanX,
+                    pos.getY() + oMinY + off[1] * oSpanY,
+                    pos.getZ() + oMinZ + off[2] * oSpanZ);
                 if (!scanner.pitchWithinLimits(eyePos, point)) continue;
-                BlockHitResult hit = mc.world.raycast(new RaycastContext(
+                BlockHitResult hit = mc.level.clip(new ClipContext(
                     eyePos, point,
-                    RaycastContext.ShapeType.COLLIDER,
-                    RaycastContext.FluidHandling.NONE,
+                    ClipContext.Block.COLLIDER,
+                    ClipContext.Fluid.NONE,
                     mc.player));
                 if (hit == null || hit.getType() != HitResult.Type.BLOCK
                     || hit.getBlockPos().equals(pos)) {
@@ -573,23 +621,23 @@ public final class HeadDriver {
      * -116.6. Commanding that is a 180 degree head swing at pitch 85, where the crosshair
      * does not visibly move at all — the reported "turns the wrong way, looks suspicious".
      * Those targets are not rare: the aim-point search produces them deliberately for
-     * dig-down and layer mining, and the pitch limits exempt them on purpose.
+     * digging down, and the pitch limits exempt them on purpose.
      *
      * <p>The question is decided by which COLUMN the block is in, never by how close the
      * aim point happens to be — see {@link AimConditioningPolicy#degenerate}, which
      * records what the distance threshold this replaced did to the head. A block's own
      * column is exactly the set of targets whose bearing can invert under the player.
      */
-    public float yawTo(Vec3d pos, BlockPos block) {
+    public float yawTo(Vec3 pos, BlockPos block) {
         return yawTo(pos, degenerateAim(block, pos));
     }
 
     /**
-     * As {@link #yawTo(Vec3d, BlockPos)}, for callers that have already resolved the
+     * As {@link #yawTo(Vec3, BlockPos)}, for callers that have already resolved the
      * column test (a per-block answer being reused across many scatter points on that
      * block's faces).
      */
-    public float yawTo(Vec3d pos, boolean degenerateBearing) {
+    public float yawTo(Vec3 pos, boolean degenerateBearing) {
         if (mc.player == null) return 0f;
         double diffX = pos.x - mc.player.getX();
         double diffZ = pos.z - mc.player.getZ();
@@ -597,7 +645,7 @@ public final class HeadDriver {
         return AimConditioningPolicy.conditionYaw(serverYaw, raw, degenerateBearing);
     }
 
-    public float pitchTo(Vec3d pos) {
+    public float pitchTo(Vec3 pos) {
         if (mc.player == null) return 0f;
         double diffX = pos.x - mc.player.getX();
         double diffY = pos.y - mc.player.getEyeY();
@@ -610,7 +658,7 @@ public final class HeadDriver {
      *  bearing has to pass; see {@link #degenerateAim} for the other half. */
     public boolean ownColumn(BlockPos pos) {
         if (mc.player == null) return false;
-        BlockPos feet = mc.player.getBlockPos();
+        BlockPos feet = mc.player.blockPosition();
         return AimConditioningPolicy.degenerate(pos.getX(), pos.getZ(), feet.getX(), feet.getZ());
     }
 
@@ -627,9 +675,9 @@ public final class HeadDriver {
      * head. See {@link AimConditioningPolicy#degenerate(int, int, int, int, double,
      * double)}.
      */
-    private boolean degenerateAim(BlockPos block, Vec3d point) {
+    private boolean degenerateAim(BlockPos block, Vec3 point) {
         if (mc.player == null) return false;
-        BlockPos feet = mc.player.getBlockPos();
+        BlockPos feet = mc.player.blockPosition();
         double dx = point.x - mc.player.getX();
         double dz = point.z - mc.player.getZ();
         return AimConditioningPolicy.degenerate(

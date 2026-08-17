@@ -1,10 +1,10 @@
 package ru.smole.addon.feature.superminer;
-import net.minecraft.util.math.BlockPos;
-import net.minecraft.util.math.Vec3d;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.phys.Vec3;
 public final class EvalInvalidation {
     private EvalInvalidation() {}
-    public static boolean eyeMoved(Vec3d prev, Vec3d now, double eps) {
-        return prev == null || now.squaredDistanceTo(prev) >= eps * eps;
+    public static boolean eyeMoved(Vec3 prev, Vec3 now, double eps) {
+        return prev == null || now.distanceToSqr(prev) >= eps * eps;
     }
     public static long[] neighborhoodKeys(BlockPos center, int radius) {
         int side = 2 * radius + 1;

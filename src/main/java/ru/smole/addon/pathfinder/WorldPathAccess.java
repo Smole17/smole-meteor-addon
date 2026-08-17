@@ -1,7 +1,7 @@
 package ru.smole.addon.pathfinder;
 
 import it.unimi.dsi.fastutil.longs.Long2ByteOpenHashMap;
-import net.minecraft.util.math.BlockPos;
+import net.minecraft.core.BlockPos;
 
 /**
  * Production {@link PathAccess} over a {@link BlockStateAccessor}. A single

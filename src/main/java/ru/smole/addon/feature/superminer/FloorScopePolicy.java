@@ -17,10 +17,10 @@ package ru.smole.addon.feature.superminer;
  *       a descent at all, and no brake was ever designed to refuse it.
  * </ul>
  *
- * <p><b>The conflation is what bored the 1x2 corridor.</b> Reported 2026-08-04 for use-area
- * ON with layer-mining OFF: whenever a brake closed descent — and after
- * {@link VerticalBoundsPolicy} armed the cap and the dwell for that configuration, that was
- * most of the time (`dw66%`, `dw100%`, `c100%` in consecutive diag windows) — the single
+ * <p><b>The conflation is what bored the 1x2 corridor.</b> Reported 2026-08-04: whenever a
+ * brake closed descent — and once the cap and the dwell were armed for every Sweep
+ * configuration, that was most of the time (`dw66%`, `dw100%`, `c100%` in consecutive
+ * diag windows) — the single
  * flag deleted the entire low ring from the candidate set along with the sinking column. The
  * workspace collapsed to the scan band's {@code feet..feet+3}; of that,
  * {@link SweepPassPolicy#PREFERRED_WEIGHT} and {@code FrontDrillPolicy} both target

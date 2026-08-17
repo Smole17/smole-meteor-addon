@@ -41,6 +41,14 @@ public enum WalkBranch {
     /** The cluster was written off (no progress / unclimbable / no stand spot). */
     GIVE_UP("giv"),
 
+    /** The cluster was written off because the approach had ARRIVED and MINING still
+     *  refused — the body was standing on the stand spot, so the walk could not move
+     *  it and no number of further ticks would change that. Told apart from
+     *  {@link #GIVE_UP} on purpose: {@code giv} means the approach failed to get
+     *  there, {@code arr} means it got there and the mass was unworkable, and those
+     *  are opposite faults. See ApproachArrivalWatch. */
+    ARRIVED("arr"),
+
     /** Non-pathfinder walk: the target has no legal stand spot. */
     NO_SPOT("spot0"),
 

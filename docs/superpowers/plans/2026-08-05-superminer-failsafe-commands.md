@@ -715,6 +715,6 @@ Co-Authored-By: Claude Opus 5 (1M context) <noreply@anthropic.com>"
 Nothing below can be automated — it needs a live server. Hand these to the user with the jar from Task 3 Step 10.
 
 1. Set `failsafe-reaction` to `AlertOnly`, put `/hub` in `failsafe-commands`, trip a failsafe (walking a friend up to you trips `player nearby`). Expect: the alert fires, **no** command is typed.
-2. Set `failsafe-reaction` to `Pause`, keep `/hub`. Trip it again. Expect: the miner stands down, one second later `/hub` is typed, `fs` shows `cmd:0/1` then `cmd:1/1`, and the module resumes after the pause without switching off.
+2. Set `failsafe-reaction` to `Pause`, keep `/hub`. Trip it again. Expect: the miner stands down, one second later `/hub` is typed, and the module resumes after the pause without switching off. `fs` shows `cmd:0/1` while the line is pending and drops the token once the list is done — the terminal `cmd:1/1` never appears, because the runner clears its counters in the same tick it finishes. That is the token working, not failing.
 3. Empty `failsafe-commands`, set `failsafe-reaction` to `Disable`, trip it. Expect: the module switches off in the same tick it always did — no added delay.
 4. Put three lines in, keep `Disable`, trip it. Expect: three lines a second apart, then the module switches off — not before.

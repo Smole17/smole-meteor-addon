@@ -1,13 +1,18 @@
 package ru.smole.addon.feature.superminer;
 
-import net.minecraft.block.BlockState;
+import net.minecraft.world.level.block.state.BlockState;
 
 /**
- * Per-tick memo of the eye-independent per-block facts that the MINING target
- * selection passes ({@code collectAimCandidates}, {@code findBestReachableBlock},
- * {@code hasLocalMass}, {@code findNextTarget}) each recompute for the same block
- * within a tick. The world is constant within a tick, so these values are
- * identical no matter which pass asks first.
+ * Memo of the eye-independent per-block facts that the MINING target selection passes
+ * ({@code collectAimCandidates}, {@code findBestReachableBlock}, {@code hasLocalMass},
+ * {@code findNextTarget}) each recompute for the same block within a tick. The world is
+ * constant within a tick, so these values are identical no matter which pass asks first.
+ *
+ * <p>Entries also survive ACROSS ticks, and that is the part worth stating: a memo keyed by
+ * position outlives the block that produced it. {@link #state} is kept so
+ * {@code BlockScanner#evalAt} can tell — a reference compare against the live state, block
+ * states being interned — and the world changing under an entry is a routine event in Sweep,
+ * not an edge case.
  */
 public final class BlockEval {
     public final BlockState state;

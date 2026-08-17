@@ -1,17 +1,18 @@
 package ru.smole.addon.setting;
 
+import ru.smole.addon.compat.ListMode;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
 import meteordevelopment.meteorclient.systems.modules.world.Nuker;
-import net.minecraft.block.Block;
-import net.minecraft.nbt.NbtCompound;
-import net.minecraft.nbt.NbtElement;
-import net.minecraft.nbt.NbtList;
-import net.minecraft.network.packet.c2s.play.PlayerActionC2SPacket;
-import net.minecraft.util.math.BlockPos;
-import net.minecraft.util.math.Direction;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.Tag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.network.protocol.game.ServerboundPlayerActionPacket;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import ru.smole.addon.feature.supernuker.BlockSelection;
 import ru.smole.addon.feature.supernuker.SubMode;
 
@@ -19,10 +20,10 @@ final class BlockSelectionListCodec {
 
     private BlockSelectionListCodec() {}
 
-    static NbtCompound save(NbtCompound tag, List<BlockSelection> rows) {
-        NbtList list = new NbtList();
+    static CompoundTag save(CompoundTag tag, List<BlockSelection> rows) {
+        ListTag list = new ListTag();
         for (BlockSelection sel : rows) {
-            NbtCompound entry = new NbtCompound();
+            CompoundTag entry = new CompoundTag();
             entry.putString("id", sel.getId().toString());
 
             entry.putInt("firstX", sel.getFirstPoint().getX());
@@ -50,11 +51,11 @@ final class BlockSelectionListCodec {
         return tag;
     }
 
-    static List<BlockSelection> load(NbtCompound tag) {
+    static List<BlockSelection> load(CompoundTag tag) {
         List<BlockSelection> rows = new ArrayList<>();
-        NbtList list = tag.getListOrEmpty("value");
-        for (NbtElement element : list) {
-            if (!(element instanceof NbtCompound entry)) continue;
+        ListTag list = tag.getListOrEmpty("value");
+        for (Tag element : list) {
+            if (!(element instanceof CompoundTag entry)) continue;
 
             UUID id = NbtCodecs.parseUuid(entry.getString("id").orElse(""));
             BlockPos first = new BlockPos(
@@ -71,13 +72,13 @@ final class BlockSelectionListCodec {
             int period = Math.max(1, entry.getInt("period").orElse(60));
             int bpd = Math.max(1, entry.getInt("bpd").orElse(60));
             boolean reversed = entry.getBoolean("reversed").orElse(false);
-            PlayerActionC2SPacket.Action action = parseEnum(PlayerActionC2SPacket.Action.class,
+            ServerboundPlayerActionPacket.Action action = parseEnum(ServerboundPlayerActionPacket.Action.class,
                     entry.getString("action").orElse(""),
-                    PlayerActionC2SPacket.Action.START_DESTROY_BLOCK);
+                    ServerboundPlayerActionPacket.Action.START_DESTROY_BLOCK);
             Direction direction = parseEnum(Direction.class,
                     entry.getString("direction").orElse(""), Direction.UP);
-            Nuker.ListMode listMode = parseEnum(Nuker.ListMode.class,
-                    entry.getString("listMode").orElse(""), Nuker.ListMode.Blacklist);
+            ListMode listMode = parseEnum(ListMode.class,
+                    entry.getString("listMode").orElse(""), ListMode.Blacklist);
 
             List<Block> whitelist = NbtCodecs.decodeBlocks(entry.getListOrEmpty("whitelist"));
             List<Block> blacklist = NbtCodecs.decodeBlocks(entry.getListOrEmpty("blacklist"));

@@ -1,5 +1,6 @@
 package ru.smole.addon.feature;
 
+import ru.smole.addon.compat.ListMode;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -26,12 +27,12 @@ import meteordevelopment.meteorclient.utils.Utils;
 import meteordevelopment.meteorclient.utils.player.ChatUtils;
 import meteordevelopment.meteorclient.utils.world.BlockIterator;
 import meteordevelopment.orbit.EventHandler;
-import net.minecraft.block.Block;
-import net.minecraft.block.BlockState;
-import net.minecraft.network.packet.c2s.play.PlayerActionC2SPacket;
-import net.minecraft.util.math.BlockPos;
-import net.minecraft.util.math.Direction;
-import net.minecraft.util.math.Vec3d;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.network.protocol.game.ServerboundPlayerActionPacket;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.world.phys.Vec3;
 import ru.smole.addon.SmoleAddon;
 import ru.smole.addon.feature.supernuker.BlockSelection;
 import ru.smole.addon.feature.supernuker.BlockSelectionRuntime;
@@ -106,10 +107,10 @@ public class SuperNuker extends Module {
             .visible(() -> mode.get() == SuperNukerMode.SPHERE)
             .build());
 
-    private final Setting<PlayerActionC2SPacket.Action> sphereAction = sgSphere.add(
-            new EnumSetting.Builder<PlayerActionC2SPacket.Action>()
+    private final Setting<ServerboundPlayerActionPacket.Action> sphereAction = sgSphere.add(
+            new EnumSetting.Builder<ServerboundPlayerActionPacket.Action>()
                     .name("action")
-                    .defaultValue(PlayerActionC2SPacket.Action.START_DESTROY_BLOCK)
+                    .defaultValue(ServerboundPlayerActionPacket.Action.START_DESTROY_BLOCK)
                     .visible(() -> mode.get() == SuperNukerMode.SPHERE)
                     .build()
     );
@@ -121,10 +122,10 @@ public class SuperNuker extends Module {
             .build()
     );
 
-    private final Setting<Nuker.ListMode> sphereListMode = sgSphereWhitelist.add(
-            new EnumSetting.Builder<Nuker.ListMode>()
+    private final Setting<ListMode> sphereListMode = sgSphereWhitelist.add(
+            new EnumSetting.Builder<ListMode>()
                     .name("list-mode")
-                    .defaultValue(Nuker.ListMode.Blacklist)
+                    .defaultValue(ListMode.Blacklist)
                     .visible(() -> mode.get() == SuperNukerMode.SPHERE)
                     .build()
     );
@@ -133,7 +134,7 @@ public class SuperNuker extends Module {
             .name("blacklist")
             .description("The blocks you don't want to mine.")
             .visible(() -> mode.get() == SuperNukerMode.SPHERE
-                    && sphereListMode.get() == Nuker.ListMode.Blacklist)
+                    && sphereListMode.get() == ListMode.Blacklist)
             .build()
     );
 
@@ -141,7 +142,7 @@ public class SuperNuker extends Module {
             .name("whitelist")
             .description("The blocks you want to mine.")
             .visible(() -> mode.get() == SuperNukerMode.SPHERE
-                    && sphereListMode.get() == Nuker.ListMode.Whitelist)
+                    && sphereListMode.get() == ListMode.Whitelist)
             .build()
     );
 
@@ -178,7 +179,7 @@ public class SuperNuker extends Module {
     }
 
     private void tickMultiCube() {
-        if (mc.world == null) return;
+        if (mc.level == null) return;
         List<BlockSelection> list = selections.get();
         pruneStaleRuntimes(list);
 
@@ -226,8 +227,8 @@ public class SuperNuker extends Module {
             return 0;
         }
         int layerY = sel.isReversed() ? rt.minY : rt.maxY;
-        BlockPos a = sel.getFirstPoint().withY(layerY);
-        BlockPos b = sel.getSecondPoint().withY(layerY);
+        BlockPos a = sel.getFirstPoint().atY(layerY);
+        BlockPos b = sel.getSecondPoint().atY(layerY);
 
         List<BlockPos> targets = filteredPositions(sel, a, b);
         for (BlockPos pos : targets) {
@@ -251,14 +252,14 @@ public class SuperNuker extends Module {
     }
 
     private List<BlockPos> filteredPositions(BlockSelection sel, BlockPos a, BlockPos b) {
-        return BlockPos.stream(a, b)
+        return BlockPos.betweenClosedStream(a, b)
                 .filter(pos -> matchesFilter(sel, pos))
-                .map(BlockPos::mutableCopy)
+                .map(BlockPos::mutable)
                 .collect(Collectors.toList());
     }
 
     private boolean matchesFilter(BlockSelection sel, BlockPos pos) {
-        BlockState state = mc.world.getBlockState(pos);
+        BlockState state = mc.level.getBlockState(pos);
         if (state.isAir()) return sel.isIncludeAir();
         Block block = state.getBlock();
         return switch (sel.getListMode()) {
@@ -282,28 +283,28 @@ public class SuperNuker extends Module {
 
         BlockIterator.register((int) Math.ceil(range.get() + 1), range.get().intValue(),
                 (blockPos, blockState) -> {
-                    Vec3d center = blockPos.toCenterPos();
-                    if (Utils.squaredDistance(pX, pY, pZ, center.getX(), center.getY(),
-                            center.getZ()) > rangeSq) {
+                    Vec3 center = Vec3.atCenterOf(blockPos);
+                    if (Utils.squaredDistance(pX, pY, pZ, center.x(), center.y(),
+                            center.z()) > rangeSq) {
                         return;
                     }
 
                     if (blockState.isAir() && sphereIncludeAir.get()) {
-                        nearbyBlocks.add(blockPos.toImmutable());
+                        nearbyBlocks.add(blockPos.immutable());
                         return;
                     }
 
-                    if (sphereListMode.get() == Nuker.ListMode.Whitelist
+                    if (sphereListMode.get() == ListMode.Whitelist
                             && !sphereWhitelist.get().contains(blockState.getBlock())) {
                         return;
                     }
 
-                    if (sphereListMode.get() == Nuker.ListMode.Blacklist
+                    if (sphereListMode.get() == ListMode.Blacklist
                             && sphereBlacklist.get().contains(blockState.getBlock())) {
                         return;
                     }
 
-                    nearbyBlocks.add(blockPos.toImmutable());
+                    nearbyBlocks.add(blockPos.immutable());
                 });
 
         BlockIterator.after(() -> {
@@ -337,8 +338,8 @@ public class SuperNuker extends Module {
         });
     }
 
-    private void sendActionPacket(BlockPos pos, PlayerActionC2SPacket.Action action, Direction direction) {
-        mc.getNetworkHandler().sendPacket(new PlayerActionC2SPacket(action, pos, direction));
+    private void sendActionPacket(BlockPos pos, ServerboundPlayerActionPacket.Action action, Direction direction) {
+        mc.getConnection().send(new ServerboundPlayerActionPacket(action, pos, direction));
     }
 
     private enum SuperNukerMode {

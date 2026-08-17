@@ -10,7 +10,7 @@ import java.util.function.LongUnaryOperator;
 
 import meteordevelopment.meteorclient.systems.modules.Modules;
 import meteordevelopment.meteorclient.utils.network.MeteorExecutor;
-import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.Minecraft;
 import ru.smole.addon.SmoleAddon;
 import ru.smole.addon.desktop.DesktopNotifier;
 import ru.smole.addon.feature.SmoleBot;
@@ -47,7 +47,7 @@ public final class MinerNotifications {
     /** Re-arm band for the low-health report, in HP. */
     private static final double LOW_HEALTH_HYSTERESIS = 2.0;
 
-    private final MinecraftClient mc = MinecraftClient.getInstance();
+    private final Minecraft mc = Minecraft.getInstance();
     private final MinerSettings cfg;
 
     /** The live break-gate census, shared by reference with the miner: the
@@ -262,7 +262,7 @@ public final class MinerNotifications {
             notify(NotifyEvent.of(NotifyKind.STATUS, "SuperMiner status",
                     String.format(Locale.ROOT, "%.1f HP · %.0f food",
                         mc.player.getHealth(),
-                        (float) mc.player.getHungerManager().getFoodLevel()))
+                        (float) mc.player.getFoodData().getFoodLevel()))
                 .withFields(sessionFields(nowMs)));
         }
     }
@@ -342,8 +342,8 @@ public final class MinerNotifications {
 
                     @Override
                     public String footer() {
-                        String server = mc.getCurrentServerEntry() != null
-                            ? mc.getCurrentServerEntry().address : "singleplayer";
+                        String server = mc.getCurrentServer() != null
+                            ? mc.getCurrentServer().ip : "singleplayer";
                         String who = mc.player != null ? mc.player.getGameProfile().name() : "?";
                         return server + " — " + who;
                     }

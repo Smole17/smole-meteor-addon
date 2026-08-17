@@ -1,6 +1,6 @@
 package ru.smole.addon.feature;
 
-import meteordevelopment.meteorclient.events.meteor.KeyEvent;
+import meteordevelopment.meteorclient.events.meteor.KeyInputEvent;
 import meteordevelopment.meteorclient.events.world.TickEvent;
 import meteordevelopment.meteorclient.settings.BoolSetting;
 import meteordevelopment.meteorclient.settings.IntSetting;
@@ -10,7 +10,7 @@ import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.meteorclient.utils.Utils;
 import meteordevelopment.meteorclient.utils.player.InvUtils;
 import meteordevelopment.orbit.EventHandler;
-import net.minecraft.item.Items;
+import net.minecraft.world.item.Items;
 import ru.smole.addon.SmoleAddon;
 import ru.smole.addon.event.chat.SubtitleMessageEvent;
 
@@ -98,7 +98,7 @@ public class PetRNGFishing extends Module {
         if (autoCastCheckTimer <= 0) {
             autoCastCheckTimer = 30;
             
-            if (autoCast.get() && !ticksEnabled && !autoCastEnabled && mc.player.fishHook == null && hasFishingRod()) {
+            if (autoCast.get() && !ticksEnabled && !autoCastEnabled && mc.player.fishing == null && hasFishingRod()) {
                 autoCastTimer = 0;
                 autoCastEnabled = true;
             }
@@ -132,11 +132,11 @@ public class PetRNGFishing extends Module {
     }
     
     @EventHandler
-    private void onKey(KeyEvent event) {
-        if (mc.options.useKey.isPressed()) ticksEnabled = false;
+    private void onKey(KeyInputEvent event) {
+        if (mc.options.keyUse.isDown()) ticksEnabled = false;
     }
     
     private boolean hasFishingRod() {
-        return InvUtils.swap(InvUtils.findInHotbar(itemStack -> itemStack.getItem() == Items.FISHING_ROD && (!antiBreak.get() || itemStack.getDamage() < itemStack.getMaxDamage() - 1)).slot(), false);
+        return InvUtils.swap(InvUtils.findInHotbar(itemStack -> itemStack.getItem() == Items.FISHING_ROD && (!antiBreak.get() || itemStack.getDamageValue() < itemStack.getMaxDamage() - 1)).slot(), false);
     }
 }

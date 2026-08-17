@@ -10,12 +10,12 @@ import meteordevelopment.meteorclient.settings.Setting;
 import meteordevelopment.meteorclient.settings.SettingGroup;
 import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.orbit.EventHandler;
-import net.minecraft.client.MinecraftClient;
-import net.minecraft.client.network.ClientPlayNetworkHandler;
-import net.minecraft.network.packet.c2s.play.ClickSlotC2SPacket;
-import net.minecraft.network.packet.c2s.play.CloseHandledScreenC2SPacket;
-import net.minecraft.screen.slot.SlotActionType;
-import net.minecraft.screen.sync.ItemStackHash;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientPacketListener;
+import net.minecraft.network.protocol.game.ServerboundContainerClickPacket;
+import net.minecraft.network.protocol.game.ServerboundContainerClosePacket;
+import net.minecraft.world.inventory.ContainerInput;
+import net.minecraft.network.HashedStack;
 import ru.smole.addon.SmoleAddon;
 import ru.smole.addon.event.inventory.InventoryOpenEvent;
 import ru.smole.addon.setting.InventoryClickListSetting;
@@ -51,21 +51,21 @@ public class AutoInventoryClick extends Module {
             clickSlot(event.getSyncId(), row.slot(), row.clickType().button, row.clickType().actionType);
         }
 
-        mc.getNetworkHandler().sendPacket(new CloseHandledScreenC2SPacket(event.getSyncId()));
+        mc.getConnection().send(new ServerboundContainerClosePacket(event.getSyncId()));
     }
 
-    public static void clickSlot(int syncId, int slotId, int button, SlotActionType actionType) {
-        ClientPlayNetworkHandler networkHandler = MinecraftClient.getInstance().getNetworkHandler();
+    public static void clickSlot(int syncId, int slotId, int button, ContainerInput actionType) {
+        ClientPacketListener networkHandler = Minecraft.getInstance().getConnection();
         if (networkHandler == null) return;
 
-        networkHandler.sendPacket(new ClickSlotC2SPacket(
+        networkHandler.send(new ServerboundContainerClickPacket(
                 syncId,
                 0,
                 Shorts.checkedCast(slotId),
                 SignedBytes.checkedCast(button),
                 actionType,
                 new Int2ObjectOpenHashMap<>(),
-                ItemStackHash.EMPTY
+                HashedStack.EMPTY
         ));
     }
 }

@@ -1,10 +1,10 @@
 package ru.smole.addon.pathfinder;
 
-import net.minecraft.client.MinecraftClient;
-import net.minecraft.util.math.BlockPos;
-import net.minecraft.util.math.Direction;
-import net.minecraft.util.math.MathHelper;
-import net.minecraft.util.math.Vec3d;
+import net.minecraft.client.Minecraft;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.util.Mth;
+import net.minecraft.world.phys.Vec3;
 import ru.smole.addon.feature.superminer.ClimbPolicy;
 import ru.smole.addon.feature.superminer.HopArc;
 import ru.smole.addon.feature.superminer.WalkSteerPolicy;
@@ -15,7 +15,7 @@ import java.util.List;
  * Handles player movement along a calculated path
  */
 public class PathExecutor {
-    private static final MinecraftClient mc = MinecraftClient.getInstance();
+    private static final Minecraft mc = Minecraft.getInstance();
 
     private List<BlockPos> path;
     // Path node centre coordinates, cached when the path is set. The path is
@@ -41,7 +41,7 @@ public class PathExecutor {
     private BlockPos hopWaypoint = null;
 
     // Stuck detection
-    private Vec3d lastPosition = null;
+    private Vec3 lastPosition = null;
     private int stuckTicks = 0;
     private static final int STUCK_THRESHOLD = 40; // 2 seconds (was 1 second)
     private static final double STUCK_DISTANCE = 0.1;
@@ -147,7 +147,7 @@ public class PathExecutor {
             return new MovementInput();
         }
 
-        Vec3d playerPos = new Vec3d(mc.player.getX(), mc.player.getY(), mc.player.getZ());
+        Vec3 playerPos = new Vec3(mc.player.getX(), mc.player.getY(), mc.player.getZ());
 
         // Stuck detection
         if (lastPosition != null) {
@@ -181,13 +181,13 @@ public class PathExecutor {
             return new MovementInput();
         }
 
-        Vec3d targetCenter = Vec3d.ofCenter(target);
+        Vec3 targetCenter = Vec3.atCenterOf(target);
 
         // Check if we reached current waypoint
         double horizontalDist = getHorizontalDistance(playerPos, targetCenter);
         double verticalDist = Math.abs(targetCenter.y - playerPos.y);
 
-        BlockPos playerBlock = mc.player.getBlockPos();
+        BlockPos playerBlock = mc.player.blockPosition();
         boolean reachedWaypoint = WalkMath.isWaypointReached(
                 playerBlock.equals(target), horizontalDist, verticalDist, reachDistance);
 
@@ -200,7 +200,7 @@ public class PathExecutor {
                 return new MovementInput();
             }
             target = getCurrentTarget();
-            targetCenter = Vec3d.ofCenter(target);
+            targetCenter = Vec3.atCenterOf(target);
             horizontalDist = getHorizontalDistance(playerPos, targetCenter);
         }
 
@@ -210,8 +210,8 @@ public class PathExecutor {
 
         // Calculate yaw to target
         float targetYaw = (float) Math.toDegrees(Math.atan2(dz, dx)) - 90f;
-        float playerYaw = mc.player.getYaw();
-        float yawDiff = MathHelper.wrapDegrees(targetYaw - playerYaw);
+        float playerYaw = mc.player.getYRot();
+        float yawDiff = Mth.wrapDegrees(targetYaw - playerYaw);
 
         // Which keys carry the body toward the waypoint right now, whatever the head is
         // doing. Minecraft movement is digital — KeyboardInput builds PlayerInput straight
@@ -261,12 +261,12 @@ public class PathExecutor {
         // costed as a FALL, and diagonals require a fittable side cell — so no route it
         // can produce requires leaving the ground over a hole. A trench the miner dug
         // across its own path is walked into and climbed back out of by the step-up.
-        if (allowJump && mc.world != null) {
+        if (allowJump && mc.level != null) {
             if (!target.equals(hopWaypoint)) {   // a different waypoint is a different climb
                 hopWaypoint = target;
                 hop.reset();
             }
-            boolean onGround = mc.player.isOnGround();
+            boolean onGround = mc.player.onGround();
 
             // An arc in flight owns the decision until it ends. Re-deciding mid-air
             // cannot help — a second jump input is a no-op — and re-taking the hop on
@@ -274,8 +274,8 @@ public class PathExecutor {
             // without ever counting the failure it exists to count.
             boolean midArc = hop.advance(onGround, playerBlock.getY()) == HopArc.Phase.FLYING;
 
-            ClimbProbe.Ahead ahead = ClimbProbe.probe(mc.world, playerBlock,
-                    Direction.fromHorizontalDegrees(targetYaw));
+            ClimbProbe.Ahead ahead = ClimbProbe.probe(mc.level, playerBlock,
+                    Direction.fromYRot(targetYaw));
             boolean takeOff = !midArc && ClimbPolicy.climbHop(ahead.rise(), ahead.landingClear(),
                     ahead.headroomClear(), onGround, hop.attempts());
             if (takeOff) hop.takeOff(playerBlock.getY());
@@ -315,7 +315,7 @@ public class PathExecutor {
         // "how far is this trip", and consecutive A* waypoints are ~1 block apart — which
         // is also why the old waypoint-measured sprint gate almost never opened.
         input.distToDestination = getHorizontalDistance(
-                playerPos, new Vec3d(pathXs[path.size() - 1], playerPos.y, pathZs[path.size() - 1]));
+                playerPos, new Vec3(pathXs[path.size() - 1], playerPos.y, pathZs[path.size() - 1]));
 
         return input;
     }
@@ -327,12 +327,12 @@ public class PathExecutor {
         if (mc.player == null) return;
 
         // Set movement keys
-        mc.options.forwardKey.setPressed(input.forward);
-        mc.options.backKey.setPressed(input.back);
-        mc.options.leftKey.setPressed(input.strafe < 0);
-        mc.options.rightKey.setPressed(input.strafe > 0);
-        mc.options.jumpKey.setPressed(input.jump);
-        mc.options.sprintKey.setPressed(input.sprint);
+        mc.options.keyUp.setDown(input.forward);
+        mc.options.keyDown.setDown(input.back);
+        mc.options.keyLeft.setDown(input.strafe < 0);
+        mc.options.keyRight.setDown(input.strafe > 0);
+        mc.options.keyJump.setDown(input.jump);
+        mc.options.keySprint.setDown(input.sprint);
     }
 
     /**
@@ -340,12 +340,12 @@ public class PathExecutor {
      */
     public void releaseAllKeys() {
         if (mc.options == null) return;
-        mc.options.forwardKey.setPressed(false);
-        mc.options.backKey.setPressed(false);
-        mc.options.leftKey.setPressed(false);
-        mc.options.rightKey.setPressed(false);
-        mc.options.jumpKey.setPressed(false);
-        mc.options.sprintKey.setPressed(false);
+        mc.options.keyUp.setDown(false);
+        mc.options.keyDown.setDown(false);
+        mc.options.keyLeft.setDown(false);
+        mc.options.keyRight.setDown(false);
+        mc.options.keyJump.setDown(false);
+        mc.options.keySprint.setDown(false);
     }
 
     /**
@@ -381,7 +381,7 @@ public class PathExecutor {
     /**
      * Calculate horizontal distance between two positions (ignoring Y)
      */
-    private double getHorizontalDistance(Vec3d from, Vec3d to) {
+    private double getHorizontalDistance(Vec3 from, Vec3 to) {
         double dx = to.x - from.x;
         double dz = to.z - from.z;
         return Math.sqrt(dx * dx + dz * dz);
@@ -391,33 +391,33 @@ public class PathExecutor {
      * Check if a waypoint is valid (we can actually reach it)
      */
     private boolean isValidWaypoint(BlockPos pos) {
-        if (mc.world == null) return true; // Assume valid if no world
+        if (mc.level == null) return true; // Assume valid if no level
 
         // First check if it's a valid standing position
-        if (MovementHelper.isSafeToStandAt(mc.world, pos)) {
+        if (MovementHelper.isSafeToStandAt(mc.level, pos)) {
             return true;
         }
 
         // Also accept if the position below is valid (we might be going down stairs)
-        if (MovementHelper.isSafeToStandAt(mc.world, pos.down())) {
+        if (MovementHelper.isSafeToStandAt(mc.level, pos.below())) {
             return true;
         }
 
         // Accept if position above is valid (might need to jump up)
-        if (MovementHelper.isSafeToStandAt(mc.world, pos.up())) {
+        if (MovementHelper.isSafeToStandAt(mc.level, pos.above())) {
             return true;
         }
 
         // Check if player is already very close - then accept any passable position
         if (mc.player != null) {
-            double dist = mc.player.getBlockPos().getSquaredDistance(pos);
+            double dist = mc.player.blockPosition().distSqr(pos);
             if (dist < 9) { // Within 3 blocks
                 // Accept if we can walk through it
-                if (MovementHelper.canWalkThrough(mc.world, pos)) {
+                if (MovementHelper.canWalkThrough(mc.level, pos)) {
                     return true;
                 }
                 // Accept if it's just air (we might be jumping over)
-                return mc.world.getBlockState(pos).isAir();
+                return mc.level.getBlockState(pos).isAir();
             }
         }
 

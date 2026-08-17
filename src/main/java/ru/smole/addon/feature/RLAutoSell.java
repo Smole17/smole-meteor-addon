@@ -11,8 +11,8 @@ import meteordevelopment.meteorclient.settings.StringSetting;
 import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.meteorclient.utils.player.ChatUtils;
 import meteordevelopment.orbit.EventHandler;
-import net.minecraft.network.packet.c2s.play.CloseHandledScreenC2SPacket;
-import net.minecraft.screen.slot.SlotActionType;
+import net.minecraft.network.protocol.game.ServerboundContainerClosePacket;
+import net.minecraft.world.inventory.ContainerInput;
 import ru.smole.addon.SmoleAddon;
 import ru.smole.addon.event.inventory.InventoryOpenEvent;
 import ru.smole.addon.util.TextUtil;
@@ -103,7 +103,7 @@ public class RLAutoSell extends Module {
         if (title.contains(settingsTitle.get())) {
             event.setHidden(true);
 
-            AutoInventoryClick.clickSlot(event.getSyncId(), backwardItem.get(), 0, SlotActionType.PICKUP);
+            AutoInventoryClick.clickSlot(event.getSyncId(), backwardItem.get(), 0, ContainerInput.PICKUP);
             return;
         }
 
@@ -116,10 +116,10 @@ public class RLAutoSell extends Module {
             return;
         }
 
-        AutoInventoryClick.clickSlot(event.getSyncId(), sellItem.get(), 0, SlotActionType.PICKUP);
+        AutoInventoryClick.clickSlot(event.getSyncId(), sellItem.get(), 0, ContainerInput.PICKUP);
         clicked = true;
 
-        mc.getNetworkHandler().sendPacket(new CloseHandledScreenC2SPacket(event.getSyncId()));
+        mc.getConnection().send(new ServerboundContainerClosePacket(event.getSyncId()));
         requestedMenu = false;
     }
 }

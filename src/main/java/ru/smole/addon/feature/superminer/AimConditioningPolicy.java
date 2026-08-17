@@ -6,8 +6,8 @@ package ru.smole.addon.feature.superminer;
  *
  * <p><b>Ill-conditioned bearings.</b> {@code SuperMiner.getYaw(Vec3d)} derives the
  * yaw of an aim point from {@code atan2(dz, dx)} over the <em>horizontal</em>
- * eye-to-point offset. For a block directly underfoot — the normal case in
- * dig-down and layer mining — that offset is a fraction of a block, so the bearing
+ * eye-to-point offset. For a block directly underfoot — the normal case when
+ * digging down — that offset is a fraction of a block, so the bearing
  * it produces is numerical noise about the player's own position. A player at
  * (100.62, 200.44) aiming at (100.5, 63.95, 200.5) is told to face +63.4&deg;;
  * creeping a quarter of a block to (100.38, 200.56) — the width of a single walk
@@ -49,29 +49,87 @@ public final class AimConditioningPolicy {
     public static final double MAX_MEAN_PITCH = 89.5;
 
     /**
-     * How far the vertical offset must outweigh the horizontal one before an aim
-     * counts as vertical enough to throw its bearing away: {@code |dy| >= 2 * horiz},
-     * i.e. a look steeper than about 63 degrees.
+     * How far the vertical offset must outweigh the horizontal one before a
+     * <em>downward</em> aim counts as vertical enough to throw its bearing away:
+     * {@code |dy| >= 2 * horiz}, i.e. a look steeper than about 63 degrees.
      *
-     * <p>Sized off the two aim points that matter, and there is room either side of
-     * both. The dig-down point — the top face of the block underfoot — sits ~1.67
-     * below the eye and at most 0.71 out (the player in the far corner of its own
-     * cell), a ratio of 2.4 at worst, so the descent keeps its exemption. The block
-     * two levels up in the same column is aimed at through its BOTTOM FACE, 0.43
-     * above the eye and ~0.3 out, a ratio of 1.4 — nowhere near vertical, and the
-     * one this bound exists to exclude.
+     * <p>Sized off the dig-down aim point — the top face of the block underfoot —
+     * which sits ~1.67 below the eye and at most 0.71 out (the player in the far
+     * corner of its own cell), a ratio of 2.4 at worst, so the descent keeps its
+     * exemption with room to spare. The block underfoot aimed at through a SIDE face
+     * when its top is occluded is ~0.5 under and ~0.45 out, a ratio of 1.1, and keeps
+     * its bearing — which is correct, that bearing is what puts the crosshair on it.
+     *
+     * <p><b>Downward only, since 2026-08-07.</b> A ratio cannot govern the upward
+     * case, because it does not measure what makes a bearing unusable — see
+     * {@link #OVERHEAD_HORIZ_NOISE}.
      */
     public static final double VERTICAL_DOMINANCE = 2.0;
+
+    /**
+     * How close to squarely overhead an aim point must sit before an <em>upward</em>
+     * bearing may be thrown away, in blocks of horizontal eye-to-point offset.
+     *
+     * <p><b>Why the upward case cannot use a ratio.</b> {@link #VERTICAL_DOMINANCE}
+     * was derived from the feet+2 bottom-face point alone — 0.43 above the eye, "a
+     * ratio of 1.4", comfortably not vertical. But {@code BlockScanner.BAND_ABOVE}
+     * keeps one layer MORE, and that layer's own javadoc says so: "a block at
+     * {@code feet + 3} is about 1.4 above the eye". Run the same ratio at that
+     * height and it holds for every {@code horiz <= 1.43 / 2 = 0.715} — while a
+     * player cannot stand further than {@code hypot(0.5, 0.5) = 0.707} from its own
+     * column's centre. So the top layer of the band was degenerate from EVERY
+     * position in the cell: its bearing was discarded unconditionally, the head kept
+     * whatever yaw it held, and the crosshair rose at that bearing into the shaft
+     * the miner had just carved. Nothing was under it, so the break gate reported
+     * {@code xtgt} on a key it was still holding down, the creep found no wanted
+     * mass along the same frozen heading and stood down, the ceiling stance
+     * correctly read {@code under} and kept the body still — and with the eye
+     * stationary the memoized aim point never refreshed, so {@code
+     * SweepPassPolicy.reAim} re-picked the block it was already parked on, at a
+     * screen angle of zero, every tick until the wedge escape fired. Observed
+     * 2026-08-07: {@code 0.0 BPS | dead 20/24 | blk xtgt 20 | aim <minecraft:tnt @
+     * +0,+3,+0> col off2 | yaw 7 pitch -70..-68 | head 16 deg/s} — 16 deg/s being
+     * the humaniser wobble alone, i.e. a commanded aim that was not moving at all.
+     * That is «вскопал несколько блоков над собой и стоял пару секунд»: the miner
+     * clears feet+2, the feet+3 block in its own column becomes the target, and it
+     * parks.
+     *
+     * <p>The deeper reason is that the vertical offset never enters a bearing at
+     * all — {@code atan2(dz, dx)} is horizontal arithmetic, and how well conditioned
+     * it is depends only on how far out the point sits. Raising the target changes
+     * the ratio without changing the bearing by one degree, which is exactly the
+     * substitution that let a well-conditioned aim be called noise.
+     *
+     * <p><b>Why 0.25.</b> The bound is what the discard actually costs. Dropping the
+     * bearing leaves the crosshair anywhere on the circle of radius {@code horizDist}
+     * about the player — the crosshair meets the aim point's plane at horizontal
+     * radius {@code vertDist / tan(pitch)}, and since the commanded pitch is
+     * {@code atan(vertDist / horizDist)} that radius is {@code horizDist} itself, at
+     * any height. Worst case it lands {@code 2 * horizDist} from the column centre,
+     * so staying inside the target's own 1x1 cell needs {@code 2 * horizDist <= 0.5}.
+     * Below that the yaw genuinely carries no information and the flip this class
+     * exists to suppress is the only thing commanding it could produce; above it the
+     * bearing is the one thing that puts the crosshair on the block.
+     */
+    public static final double OVERHEAD_HORIZ_NOISE = 0.25;
 
     /**
      * Whether an aim is steep enough that its bearing carries no information — the
      * crosshair is going essentially straight up or down, so any yaw puts it on the
      * same cell and the pitch alone specifies the look.
      *
+     * <p>Asked differently of the two directions, because they are not the same
+     * geometry: the dig-down point is the face of a block the player is STANDING ON
+     * and its bearing is unstable at any offset, while an overhead point is the
+     * bottom face of a block the player is standing UNDER and its bearing is what
+     * steers the crosshair onto that face. See {@link #VERTICAL_DOMINANCE} and
+     * {@link #OVERHEAD_HORIZ_NOISE} for the two derivations.
+     *
      * @param horizDist horizontal eye-to-aim-point distance
-     * @param vertDist  signed vertical eye-to-aim-point offset
+     * @param vertDist  signed vertical eye-to-aim-point offset; positive is above
      */
     public static boolean nearVertical(double horizDist, double vertDist) {
+        if (vertDist > 0) return horizDist <= OVERHEAD_HORIZ_NOISE;
         return Math.abs(vertDist) >= VERTICAL_DOMINANCE * horizDist;
     }
 

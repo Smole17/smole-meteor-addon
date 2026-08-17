@@ -2,14 +2,14 @@ package ru.smole.addon.feature.superminer;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import net.minecraft.util.math.BlockPos;
-import net.minecraft.util.math.Vec3d;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.phys.Vec3;
 import org.junit.jupiter.api.Test;
 class EvalInvalidationTest {
     @Test
     void eye_move_threshold() {
-        assertFalse(EvalInvalidation.eyeMoved(new Vec3d(0,0,0), new Vec3d(0.1,0,0), 0.25));
-        assertTrue(EvalInvalidation.eyeMoved(new Vec3d(0,0,0), new Vec3d(0.3,0,0), 0.25));
+        assertFalse(EvalInvalidation.eyeMoved(new Vec3(0,0,0), new Vec3(0.1,0,0), 0.25));
+        assertTrue(EvalInvalidation.eyeMoved(new Vec3(0,0,0), new Vec3(0.3,0,0), 0.25));
     }
     @Test
     void neighborhood_is_full_cube() {

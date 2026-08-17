@@ -5,131 +5,166 @@ import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 import lombok.val;
 import meteordevelopment.meteorclient.systems.modules.Modules;
-import net.minecraft.block.BlockState;
-import net.minecraft.client.MinecraftClient;
-import net.minecraft.client.network.ClientPlayNetworkHandler;
-import net.minecraft.client.network.ClientPlayerInteractionManager;
-import net.minecraft.client.network.SequencedPacketCreator;
-import net.minecraft.client.world.ClientWorld;
-import net.minecraft.entity.attribute.EntityAttributes;
-import net.minecraft.item.ItemStack;
-import net.minecraft.network.packet.c2s.play.PlayerActionC2SPacket;
-import net.minecraft.util.math.BlockPos;
-import net.minecraft.util.math.Direction;
-import net.minecraft.util.math.Vec3i;
-import net.minecraft.world.GameMode;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientPacketListener;
+import net.minecraft.client.multiplayer.MultiPlayerGameMode;
+import net.minecraft.client.multiplayer.prediction.PredictiveAction;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.world.entity.ai.attributes.Attributes;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.network.protocol.game.ServerboundPlayerActionPacket;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.core.Vec3i;
+import net.minecraft.world.level.GameType;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import ru.smole.addon.feature.BetterMine;
 
-@Mixin(ClientPlayerInteractionManager.class)
+/**
+ * Reimplements {@code startDestroyBlock} so BetterMine can break the neighbouring blocks
+ * that come free with an instant-mine hit.
+ *
+ * <p><b>Shadows must use official 26.2 names.</b> 26.x ships unobfuscated and this addon
+ * builds without a refmap, so Mixin matches {@code @Shadow} members against the target
+ * class by their literal name. javac never validates those names — a shadow declaration is
+ * self-contained — so a stale yarn name compiles cleanly and only fails when the target
+ * class is first loaded, i.e. on world join:
+ *
+ * <pre>
+ * InvalidMixinException: @Shadow method sendSequencedPacket(...) in
+ *   smole-addon.json:network.ClientPlayerInteractionManagerMixin was not located in
+ *   the target class net.minecraft.client.multiplayer.MultiPlayerGameMode. No refMap loaded.
+ * </pre>
+ *
+ * <p>The 26.2 renames applied here: {@code client} → {@code minecraft},
+ * {@code gameMode} → {@code localPlayerMode}, {@code sendSequencedPacket} →
+ * {@code startPrediction}, {@code breakBlock} → {@code destroyBlock},
+ * {@code blockBreakingCooldown} → {@code destroyDelay}, {@code breakingBlock} →
+ * {@code isDestroying}, {@code isCurrentlyBreaking} → {@code sameDestroyTarget},
+ * {@code networkHandler} → {@code connection}, {@code currentBreakingProgress} →
+ * {@code destroyProgress}, {@code currentBreakingPos} → {@code destroyBlockPos},
+ * {@code selectedStack} → {@code destroyingItem}, {@code blockBreakingSoundCooldown} →
+ * {@code destroyTicks}, {@code getBlockBreakingProgress} → {@code getDestroyStage}.
+ *
+ * <p>Because the injector cancels and replaces the vanilla method wholesale, the copy below
+ * has to track vanilla. 26.2 also changed the creative branch from {@code gameMode.isCreative()}
+ * to {@code player.getAbilities().instabuild} — mirrored here.
+ */
+@Mixin(MultiPlayerGameMode.class)
 public abstract class ClientPlayerInteractionManagerMixin {
 
     @Shadow
     @Final
-    private MinecraftClient client;
+    private Minecraft minecraft;
 
     @Shadow
-    private GameMode gameMode;
+    private GameType localPlayerMode;
+
+    // private in the target; declared public to match meteor-client's shadow of the same
+    // method, so the two mixins agree on the visibility Mixin conforms it to.
+    @Shadow
+    public abstract void startPrediction(ClientLevel level, PredictiveAction predictiveAction);
 
     @Shadow
-    protected abstract void sendSequencedPacket(ClientWorld world, SequencedPacketCreator packetCreator);
+    public abstract boolean destroyBlock(BlockPos pos);
 
     @Shadow
-    public abstract boolean breakBlock(BlockPos pos);
+    private int destroyDelay;
 
     @Shadow
-    private int blockBreakingCooldown;
+    private boolean isDestroying;
 
     @Shadow
-    private boolean breakingBlock;
-
-    @Shadow
-    protected abstract boolean isCurrentlyBreaking(BlockPos pos);
+    protected abstract boolean sameDestroyTarget(BlockPos pos);
 
     @Shadow
     @Final
-    private ClientPlayNetworkHandler networkHandler;
+    private ClientPacketListener connection;
 
     @Shadow
-    private float currentBreakingProgress;
+    private float destroyProgress;
 
     @Shadow
-    private BlockPos currentBreakingPos;
+    private BlockPos destroyBlockPos;
 
     @Shadow
-    private ItemStack selectedStack;
+    private ItemStack destroyingItem;
 
     @Shadow
-    private float blockBreakingSoundCooldown;
+    private float destroyTicks;
 
     @Shadow
-    public abstract int getBlockBreakingProgress();
+    public abstract int getDestroyStage();
 
-    @Inject(method = "attackBlock", at = @At(value = "HEAD"), cancellable = true)
+    // 26.2: attackBlock -> startDestroyBlock
+    @Inject(method = "startDestroyBlock", at = @At(value = "HEAD"), cancellable = true)
     private void attackBlock(BlockPos pos, Direction direction, CallbackInfoReturnable<Boolean> cir) {
         cir.cancel();
-        if (this.client.player.isBlockBreakingRestricted(this.client.world, pos, this.gameMode)) {
+        if (this.minecraft.player.blockActionRestricted(this.minecraft.level, pos, this.localPlayerMode)) {
             cir.setReturnValue(false);
-        } else if (!this.client.world.getWorldBorder().contains(pos)) {
+        } else if (!this.minecraft.level.getWorldBorder().isWithinBounds(pos)) {
             cir.setReturnValue(false);
         } else {
             BlockState blockState;
-            if (this.gameMode.isCreative()) {
-                blockState = this.client.world.getBlockState(pos);
-                this.client.getTutorialManager().onBlockBreaking(this.client.world, pos, blockState, 1.0F);
-                this.sendSequencedPacket(this.client.world, (sequence) -> {
-                    this.breakBlock(pos);
-                    return new PlayerActionC2SPacket(PlayerActionC2SPacket.Action.START_DESTROY_BLOCK, pos, direction, sequence);
+            // 26.2: vanilla gates this on the abilities flag, not on the game mode
+            if (this.minecraft.player.getAbilities().instabuild) {
+                blockState = this.minecraft.level.getBlockState(pos);
+                this.minecraft.getTutorial().onDestroyBlock(this.minecraft.level, pos, blockState, 1.0F);
+                this.startPrediction(this.minecraft.level, (sequence) -> {
+                    this.destroyBlock(pos);
+                    return new ServerboundPlayerActionPacket(ServerboundPlayerActionPacket.Action.START_DESTROY_BLOCK, pos, direction, sequence);
                 });
-                this.blockBreakingCooldown = 5;
-            } else if (!this.breakingBlock || !this.isCurrentlyBreaking(pos)) {
-                if (this.breakingBlock) {
-                    this.networkHandler.sendPacket(new PlayerActionC2SPacket(PlayerActionC2SPacket.Action.ABORT_DESTROY_BLOCK, this.currentBreakingPos, direction));
+                this.destroyDelay = 5;
+            } else if (!this.isDestroying || !this.sameDestroyTarget(pos)) {
+                if (this.isDestroying) {
+                    this.connection.send(new ServerboundPlayerActionPacket(ServerboundPlayerActionPacket.Action.ABORT_DESTROY_BLOCK, this.destroyBlockPos, direction));
                 }
 
-                blockState = this.client.world.getBlockState(pos);
-                this.client.getTutorialManager().onBlockBreaking(this.client.world, pos, blockState, 0.0F);
-                this.sendSequencedPacket(this.client.world, (sequence) -> {
+                blockState = this.minecraft.level.getBlockState(pos);
+                this.minecraft.getTutorial().onDestroyBlock(this.minecraft.level, pos, blockState, 0.0F);
+                this.startPrediction(this.minecraft.level, (sequence) -> {
                     boolean bl = !blockState.isAir();
-                    if (bl && this.currentBreakingProgress == 0.0F) {
-                        blockState.onBlockBreakStart(this.client.world, pos, this.client.player);
+                    if (bl && this.destroyProgress == 0.0F) {
+                        blockState.attack(this.minecraft.level, pos, this.minecraft.player);
                     }
 
-                    if (bl && blockState.calcBlockBreakingDelta(this.client.player,
-                            this.client.player.getEntityWorld(), pos) >= 1.0F) {
+                    if (bl && blockState.getDestroyProgress(this.minecraft.player,
+                            this.minecraft.player.level(), pos) >= 1.0F) {
                         val betterMine = Modules.get().get(BetterMine.class);
 
 
                         if (betterMine.isActive() && betterMine.blocks.get() > 0 && ThreadLocalRandom.current().nextDouble() <= betterMine.chance.get()) {
                             this.getReachBlocks().stream().filter((blockPos) -> {
-                                BlockState state = client.world.getBlockState(blockPos);
-                                return state.getBlock().getHardness() > -1.0F && !state.isLiquid() && !state.isAir() && !blockPos.equals(pos);
+                                BlockState state = minecraft.level.getBlockState(blockPos);
+                                return state.getBlock().defaultDestroyTime() > -1.0F && !state.liquid() && !state.isAir() && !blockPos.equals(pos);
                             }).limit(betterMine.blocks.get()).forEach(next -> {
-                                BlockState nextBlock = this.client.world.getBlockState(next);
-                                float breakingDelta = nextBlock.calcBlockBreakingDelta(this.client.player, this.client.world, next);
+                                BlockState nextBlock = this.minecraft.level.getBlockState(next);
+                                float breakingDelta = nextBlock.getDestroyProgress(this.minecraft.player, this.minecraft.level, next);
                                 if (breakingDelta >= 1.0F) {
-                                    if (betterMine.starting.get()) this.client.getNetworkHandler().sendPacket(new PlayerActionC2SPacket(PlayerActionC2SPacket.Action.START_DESTROY_BLOCK, next, Direction.UP));
-                                    this.client.getNetworkHandler().sendPacket(new PlayerActionC2SPacket(PlayerActionC2SPacket.Action.STOP_DESTROY_BLOCK, next, Direction.UP));
-                                    this.client.world.setBlockBreakingInfo(this.client.player.getId(), next, 9);
+                                    if (betterMine.starting.get()) this.minecraft.getConnection().send(new ServerboundPlayerActionPacket(ServerboundPlayerActionPacket.Action.START_DESTROY_BLOCK, next, Direction.UP));
+                                    this.minecraft.getConnection().send(new ServerboundPlayerActionPacket(ServerboundPlayerActionPacket.Action.STOP_DESTROY_BLOCK, next, Direction.UP));
+                                    this.minecraft.level.destroyBlockProgress(this.minecraft.player.getId(), next, 9);
                                 }
                             });
                         }
-                        this.breakBlock(pos);
+                        this.destroyBlock(pos);
                     } else {
-                        this.breakingBlock = true;
-                        this.currentBreakingPos = pos;
-                        this.selectedStack = this.client.player.getMainHandStack();
-                        this.currentBreakingProgress = 0.0F;
-                        this.blockBreakingSoundCooldown = 0.0F;
-                        this.client.world.setBlockBreakingInfo(this.client.player.getId(), this.currentBreakingPos, this.getBlockBreakingProgress());
+                        this.isDestroying = true;
+                        this.destroyBlockPos = pos;
+                        this.destroyingItem = this.minecraft.player.getMainHandItem();
+                        this.destroyProgress = 0.0F;
+                        this.destroyTicks = 0.0F;
+                        this.minecraft.level.destroyBlockProgress(this.minecraft.player.getId(), this.destroyBlockPos, this.getDestroyStage());
                     }
 
-                    return new PlayerActionC2SPacket(PlayerActionC2SPacket.Action.START_DESTROY_BLOCK, pos, direction, sequence);
+                    return new ServerboundPlayerActionPacket(ServerboundPlayerActionPacket.Action.START_DESTROY_BLOCK, pos, direction, sequence);
                 });
             }
 
@@ -137,14 +172,17 @@ public abstract class ClientPlayerInteractionManagerMixin {
         }
     }
 
+    // @Unique: this helper is merged into MultiPlayerGameMode, which every client mod
+    // mixes into — an unprefixed name risks colliding with someone else's helper.
+    @Unique
     private Set<BlockPos> getReachBlocks() {
         val blockPos = new HashSet<BlockPos>();
-        val reach = this.client.player.getAttributeBaseValue(EntityAttributes.BLOCK_INTERACTION_RANGE);
-        val tickDelta = this.client.getRenderTickCounter().getTickProgress(true);
-        var cameraPos = this.client.getCameraEntity().getCameraPosVec(tickDelta);
-        val rotation = client.player.getRotationVec(tickDelta);
+        val reach = this.minecraft.player.getAttributeBaseValue(Attributes.BLOCK_INTERACTION_RANGE);
+        val tickDelta = this.minecraft.getDeltaTracker().getGameTimeDeltaPartialTick(true);
+        var cameraPos = this.minecraft.getCameraEntity().getEyePosition(tickDelta);
+        val rotation = minecraft.player.getViewVector(tickDelta);
         val reachPos = cameraPos.add(rotation.x * reach, rotation.y * reach, rotation.z * reach);
-        val decreasedRotation = rotation.multiply(0.1);
+        val decreasedRotation = rotation.scale(0.1);
         while ((int) cameraPos.distanceTo(reachPos) != 0) {
             cameraPos = cameraPos.add(decreasedRotation);
             blockPos.add(new BlockPos(new Vec3i((int) Math.floor(cameraPos.x), (int) Math.floor(cameraPos.y), (int) Math.floor(cameraPos.z))));

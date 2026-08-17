@@ -3,9 +3,9 @@ package ru.smole.addon.bot;
 import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.meteorclient.systems.modules.Modules;
 import meteordevelopment.meteorclient.utils.player.ChatUtils;
-import net.minecraft.client.MinecraftClient;
-import net.minecraft.client.network.ServerInfo;
-import net.minecraft.text.Text;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ServerData;
+import net.minecraft.network.chat.Component;
 import ru.smole.addon.SmoleAddon;
 import ru.smole.addon.feature.SuperMiner;
 
@@ -56,18 +56,18 @@ public final class CommandExecutor {
         /** Drop a pending resume. */
         void cancelPause();
         /** The server we were last connected to, remembered across a disconnect. */
-        ServerInfo lastServer();
+        ServerData lastServer();
         /** Connect to this server shortly, off the current tick. */
-        void scheduleConnect(ServerInfo server);
+        void scheduleConnect(ServerData server);
     }
 
     private static final int MIN_PAUSE_MINUTES = 1;
     private static final int MAX_PAUSE_MINUTES = 240;
 
-    private final MinecraftClient mc;
+    private final Minecraft mc;
     private final Host host;
 
-    public CommandExecutor(MinecraftClient mc, Host host) {
+    public CommandExecutor(Minecraft mc, Host host) {
         this.mc = mc;
         this.host = host;
     }
@@ -145,7 +145,7 @@ public final class CommandExecutor {
 
     private CommandReply say(String text) {
         if (text.isBlank()) return CommandReply.text("Nothing to say.");
-        if (mc.player == null || mc.getNetworkHandler() == null) {
+        if (mc.player == null || mc.getConnection() == null) {
             return CommandReply.text("Not in game.");
         }
         // Routes a leading slash to sendChatCommand and everything else to
@@ -155,27 +155,27 @@ public final class CommandExecutor {
     }
 
     private CommandReply disconnect(String reason) {
-        if (mc.world == null || mc.getNetworkHandler() == null) {
+        if (mc.level == null || mc.getConnection() == null) {
             return CommandReply.text("Not in game.");
         }
         String shown = reason.isBlank() ? "Disconnected by bot" : reason;
-        mc.getNetworkHandler().getConnection().disconnect(Text.literal(shown));
+        mc.getConnection().getConnection().disconnect(Component.literal(shown));
         return CommandReply.text("Left the server: " + shown);
     }
 
     private CommandReply reconnect() {
-        ServerInfo target = mc.getCurrentServerEntry() != null
-            ? mc.getCurrentServerEntry()
+        ServerData target = mc.getCurrentServer() != null
+            ? mc.getCurrentServer()
             : host.lastServer();
         if (target == null) return CommandReply.text("No server to reconnect to.");
 
-        if (mc.getNetworkHandler() != null) {
-            mc.getNetworkHandler().getConnection().disconnect(Text.literal("Reconnecting"));
+        if (mc.getConnection() != null) {
+            mc.getConnection().getConnection().disconnect(Component.literal("Reconnecting"));
         }
         // Not inline: connecting in the same tick as the disconnect races the client's
         // own teardown. The host waits a moment and hops back to the client thread.
         host.scheduleConnect(target);
-        return CommandReply.text("Reconnecting to " + target.address + "…");
+        return CommandReply.text("Reconnecting to " + target.ip + "…");
     }
 
     private CommandReply connect(String address) {
@@ -190,10 +190,10 @@ public final class CommandExecutor {
         // The name field is the address because nothing displays it but the connect
         // screen, where the address is the most useful thing to show.
         String addr = parsed.get().address();
-        ServerInfo server = new ServerInfo(addr, addr, ServerInfo.ServerType.OTHER);
+        ServerData server = new ServerData(addr, addr, ServerData.Type.OTHER);
 
-        if (mc.getNetworkHandler() != null) {
-            mc.getNetworkHandler().getConnection().disconnect(Text.literal("Switching servers"));
+        if (mc.getConnection() != null) {
+            mc.getConnection().getConnection().disconnect(Component.literal("Switching servers"));
         }
         // Not inline, for the same reason as reconnect(): connecting in the same tick as
         // the disconnect races the client's own teardown. The host waits a moment and

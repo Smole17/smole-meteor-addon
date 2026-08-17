@@ -52,6 +52,36 @@ class BreakGatePolicyTest {
         assertEquals(BreakBlocker.LATCH, classifyFloor(false, false, false, true));
     }
 
+    /** As the baseline, plus vanilla's post-break window. */
+    private static BreakBlocker classifyCooling(boolean whitelist, boolean floor,
+                                                boolean latched, boolean cooling) {
+        return BreakGatePolicy.classify(false, whitelist, floor, false, latched,
+            true, false, false, true, cooling);
+    }
+
+    @Test
+    @DisplayName("vanilla's post-break window is named rather than counted as healthy")
+    void postBreakWindowReportsDelay() {
+        // destroyDelay is stamped to 5 on every survival break and continueDestroyBlock
+        // returns early while it runs. Five ticks a block, absent from a one-shot mine and
+        // half the cycle on a mine the tool grinds — and censused as `ok` until now, which
+        // is why the line could account for a whole second and still not say where it went.
+        assertEquals(BreakBlocker.DELAY, classifyCooling(false, false, false, true));
+        assertEquals(BreakBlocker.NONE, classifyCooling(false, false, false, false));
+    }
+
+    @Test
+    @DisplayName("a released tick inside the window is named by the release, not by the window")
+    void releaseOutranksTheWindow() {
+        // The window does not run down with the key up — Minecraft.continueAttack only
+        // reaches continueDestroyBlock while the key is held on a block — so such a tick
+        // costs the release AND still owes the five ticks. Calling it `dly` would report a
+        // mandated tick where a recoverable one stands.
+        assertEquals(BreakBlocker.WHITELIST, classifyCooling(true, false, false, true));
+        assertEquals(BreakBlocker.FLOOR, classifyCooling(false, true, false, true));
+        assertEquals(BreakBlocker.LATCH, classifyCooling(false, false, true, true));
+    }
+
     private static BreakBlocker healthy() {
         return classify(false, false, false, true, false, false, true);
     }

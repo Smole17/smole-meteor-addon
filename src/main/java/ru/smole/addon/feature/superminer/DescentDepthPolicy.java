@@ -92,15 +92,23 @@ public final class DescentDepthPolicy {
      * never how fast, and its own starvation valve is what let the miner fall six
      * layers in a second.
      *
+     * <p>{@code walkHold} is the third brake of that kind and is here for the third time
+     * the same lesson was learned: refusing {@code descendNow} alone never bounds the floor,
+     * because {@code topDownAllows} grants it independently whenever the walk target is past
+     * the ~2.7-block near gate — which, for a mass the operator wants walked to, it always
+     * is. See {@link DigDownPolicy#walkMassHolds}.
+     *
      * @param capped        the depth cap is engaged right now ({@link #capped})
      * @param dwelling      the layer dwell is holding the floor ({@link LayerDwellPolicy#held})
+     * @param walkHold      a walkable mass at or above the feet is holding the floor
+     *                      ({@link DigDownPolicy#walkMassHolds})
      * @param descendNow    the "layer done → dig down" decision, which normally
      *                      overrides the top-down veto
      * @param topDownAllows {@link DigDownPolicy#allowed} for the current walk target
      */
-    public static boolean floorAllowed(boolean capped, boolean dwelling,
+    public static boolean floorAllowed(boolean capped, boolean dwelling, boolean walkHold,
                                        boolean descendNow, boolean topDownAllows) {
-        if (capped || dwelling) return false;
+        if (capped || dwelling || walkHold) return false;
         return descendNow || topDownAllows;
     }
 

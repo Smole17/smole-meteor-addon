@@ -7,8 +7,8 @@ import static org.junit.jupiter.api.Assertions.*;
 /**
  * The 1x2-corridor regression, expressed as decisions.
  *
- * <p>Reported 2026-08-04: in use-area ON / layer-mining OFF the miner bored a passage
- * exactly its own gauge and nothing else. The floor permission was answering two
+ * <p>Reported 2026-08-04: the miner bored a passage exactly its own gauge and nothing
+ * else, for as long as a vertical brake was closed. The floor permission was answering two
  * different questions with one flag, so every vertical brake that closed descent also
  * deleted the whole low ring from the candidate set.
  */

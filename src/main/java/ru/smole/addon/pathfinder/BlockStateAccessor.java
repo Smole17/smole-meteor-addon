@@ -1,9 +1,9 @@
 package ru.smole.addon.pathfinder;
 
-import net.minecraft.block.Blocks;
-import net.minecraft.block.BlockState;
-import net.minecraft.util.math.BlockPos;
-import net.minecraft.world.chunk.WorldChunk;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.chunk.LevelChunk;
 
 /**
  * Fast block-state reads over a {@link ChunkSnapshot}, caching the last chunk
@@ -13,9 +13,9 @@ import net.minecraft.world.chunk.WorldChunk;
 public final class BlockStateAccessor {
     private final ChunkSnapshot snapshot;
     private final SnapshotBlockView view;
-    private WorldChunk cached;
+    private LevelChunk cached;
     private int cachedX = Integer.MIN_VALUE, cachedZ = Integer.MIN_VALUE;
-    private final BlockPos.Mutable mp = new BlockPos.Mutable();
+    private final BlockPos.MutableBlockPos mp = new BlockPos.MutableBlockPos();
 
     public BlockStateAccessor(ChunkSnapshot snapshot) {
         this.snapshot = snapshot;
@@ -24,12 +24,12 @@ public final class BlockStateAccessor {
 
     public BlockState get(int x, int y, int z) {
         int cx = x >> 4, cz = z >> 4;
-        WorldChunk c = cached;
+        LevelChunk c = cached;
         if (c == null || cx != cachedX || cz != cachedZ) {
             c = snapshot.chunkAt(cx, cz);
             cached = c; cachedX = cx; cachedZ = cz;
         }
-        if (c == null) return Blocks.AIR.getDefaultState();
+        if (c == null) return Blocks.AIR.defaultBlockState();
         return c.getBlockState(mp.set(x, y, z));
     }
 

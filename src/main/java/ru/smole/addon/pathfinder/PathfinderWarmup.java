@@ -2,7 +2,7 @@ package ru.smole.addon.pathfinder;
 
 import java.util.List;
 
-import net.minecraft.util.math.BlockPos;
+import net.minecraft.core.BlockPos;
 
 /**
  * One throwaway off-thread A* search at addon init so the FIRST real SuperMiner

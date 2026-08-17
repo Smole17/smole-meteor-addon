@@ -1,8 +1,8 @@
 package ru.smole.addon.feature.superminer.runtime;
 
-import net.minecraft.client.MinecraftClient;
-import net.minecraft.util.math.BlockPos;
-import net.minecraft.util.math.Direction;
+import net.minecraft.client.Minecraft;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import ru.smole.addon.feature.superminer.AscentRoutePolicy;
 import ru.smole.addon.feature.superminer.AscentStepPolicy;
 import ru.smole.addon.feature.superminer.VerticalChoicePolicy;
@@ -103,7 +103,7 @@ public final class AscentGovernor {
      */
     private static final int BAND_LAYERS = 2;
 
-    private final MinecraftClient mc = MinecraftClient.getInstance();
+    private final Minecraft mc = Minecraft.getInstance();
     private final MinerSettings cfg;
     private final BlockScanner scanner;
     private final DescentGovernor descent;
@@ -253,7 +253,7 @@ public final class AscentGovernor {
     private Carve compute() {
         // No specific reasonTick here — the one truly uninformative case (word() falls
         // back to the "off" reasonTick was reset to at the top of carve()).
-        if (mc.player == null || mc.world == null) return null;
+        if (mc.player == null || mc.level == null) return null;
         if (!cfg.climbSteps.get() || !cfg.feetBandGoverns()) {
             reasonTick = AscentStepPolicy.OFF_CFG;
             return null;
@@ -277,7 +277,7 @@ public final class AscentGovernor {
             return null;
         }
 
-        BlockPos feet = mc.player.getBlockPos();
+        BlockPos feet = mc.player.blockPosition();
 
         if (step != null) {
             if (!stillAhead(feet)) {
@@ -335,7 +335,7 @@ public final class AscentGovernor {
         BlockPos[] cands = new BlockPos[order.length];
         Carve[] carves = new Carve[order.length];
         for (int i = 0; i < order.length; i++) {
-            BlockPos cand = feet.offset(order[i]);
+            BlockPos cand = feet.relative(order[i]);
             cands[i] = cand;
             if (cooldowns.containsKey(cand.asLong())) {
                 outcomes[i] = AscentRoutePolicy.RouteOutcome.COOLED;
@@ -381,11 +381,11 @@ public final class AscentGovernor {
      * <p>Costs four world probes of four reads each, on a decision memoized once per tick.
      */
     private Direction[] routeOrder() {
-        Direction facing = Direction.fromHorizontalDegrees(mc.player.getYaw());
+        Direction facing = Direction.fromYRot(mc.player.getYRot());
         return new Direction[] {
             facing,
-            facing.rotateYClockwise(),
-            facing.rotateYCounterclockwise(),
+            facing.getClockWise(),
+            facing.getCounterClockWise(),
             facing.getOpposite()
         };
     }
@@ -401,12 +401,12 @@ public final class AscentGovernor {
     /** Build the carve for an absolute step cell, or {@code null} if this column cannot be
      *  opened. */
     private Carve probeAt(BlockPos feet, BlockPos stepCell) {
-        boolean stepSolid = !MovementHelper.canWalkThrough(mc.world, stepCell);
-        AscentStepPolicy.Cell low = classify(stepCell.up(1));
-        AscentStepPolicy.Cell high = classify(stepCell.up(2));
-        AscentStepPolicy.Cell head = classify(feet.up(2));
+        boolean stepSolid = !MovementHelper.canWalkThrough(mc.level, stepCell);
+        AscentStepPolicy.Cell low = classify(stepCell.above(1));
+        AscentStepPolicy.Cell high = classify(stepCell.above(2));
+        AscentStepPolicy.Cell head = classify(feet.above(2));
         if (!AscentStepPolicy.carvable(stepSolid, low, high, head)) return null;
-        return new Carve(stepCell, stepCell.up(1), stepCell.up(2), feet.up(2),
+        return new Carve(stepCell, stepCell.above(1), stepCell.above(2), feet.above(2),
             AscentStepPolicy.remaining(low, high, head));
     }
 
@@ -419,7 +419,7 @@ public final class AscentGovernor {
      * break, so classifying from it would write off columns that are perfectly open.
      */
     private AscentStepPolicy.Cell classify(BlockPos p) {
-        if (MovementHelper.canWalkThrough(mc.world, p)) return AscentStepPolicy.Cell.CLEAR;
+        if (MovementHelper.canWalkThrough(mc.level, p)) return AscentStepPolicy.Cell.CLEAR;
         return scanner.wantedAt(p) ? AscentStepPolicy.Cell.WANTED : AscentStepPolicy.Cell.BLOCKED;
     }
 
@@ -462,7 +462,7 @@ public final class AscentGovernor {
             return;
         }
 
-        BlockPos feet = mc.player.getBlockPos();
+        BlockPos feet = mc.player.blockPosition();
         double range = cfg.range.get();
         double radiusSq = range * range;
 

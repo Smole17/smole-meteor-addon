@@ -104,10 +104,25 @@ class AimConditioningPolicyTest {
     }
 
     @Test
-    void the_boundary_is_twice_the_horizontal_reach() {
-        assertTrue(AimConditioningPolicy.nearVertical(1.0, 2.0));
-        assertFalse(AimConditioningPolicy.nearVertical(1.0, 1.99));
+    void the_downward_boundary_is_twice_the_horizontal_reach() {
+        // The ratio governs the DOWNWARD case only, as of 2026-08-07 — the dig-down
+        // aim point is the face of a block the player stands on, and its bearing is
+        // unstable at any offset.
         assertTrue(AimConditioningPolicy.nearVertical(1.0, -2.0));
+        assertFalse(AimConditioningPolicy.nearVertical(1.0, -1.99));
+    }
+
+    @Test
+    void the_upward_boundary_is_an_absolute_horizontal_offset() {
+        // Upward it is a distance, not a ratio: raising the target changes the ratio
+        // without changing the bearing by one degree, which is how the top of the
+        // scan band came to be called noise from every position in the cell.
+        assertTrue(AimConditioningPolicy.nearVertical(0.25, 2.0));
+        assertFalse(AimConditioningPolicy.nearVertical(0.26, 2.0));
+        // ...and the height genuinely does not move it.
+        assertFalse(AimConditioningPolicy.nearVertical(0.26, 0.43));
+        assertFalse(AimConditioningPolicy.nearVertical(0.26, 1.43));
+        assertFalse(AimConditioningPolicy.nearVertical(0.26, 12.0));
     }
 
     @Test
@@ -132,6 +147,39 @@ class AimConditioningPolicyTest {
                 AimConditioningPolicy.conditionYaw(-20f, 137.5f,
                         AimConditioningPolicy.degenerate(100, 200, 100, 200, 0.30, 0.43)),
                 EPS);
+    }
+
+    @Test
+    void the_top_of_the_band_in_the_own_column_keeps_its_bearing() {
+        // 2026-08-07, `0.0 BPS | dead 20/24 | blk xtgt 20 | aim <minecraft:tnt @
+        // +0,+3,+0> col off2 | yaw 7 pitch -70..-68 | head 16 deg/s | roof 0% under
+        // | fwd 0%` — the 2026-08-04 park exactly, one layer higher. The crosshair
+        // rose into the shaft the miner had just carved rather than onto a wall, so
+        // the gate read `xtgt` (nothing under the crosshair at all) where the first
+        // report read `wl`.
+        //
+        // The bound above was derived from the feet+2 aim point ALONE — 0.43 above
+        // the eye, "a ratio of 1.4". BlockScanner.BAND_ABOVE keeps one layer more:
+        // feet+3, whose bottom-face point is 1.43 above the eye. The ratio then
+        // holds for every horiz <= 0.715, and a player cannot stand further than
+        // hypot(0.5, 0.5) = 0.707 from its own column's centre — so EVERY position
+        // in the cell is degenerate and the top of the band can never be aimed at.
+        // Walk the whole cell, not one sample.
+        for (double horiz : new double[] {0.25001, 0.30, 0.45, 0.549, 0.707}) {
+            assertFalse(AimConditioningPolicy.degenerate(100, 200, 100, 200, horiz, 1.43),
+                "feet+3 bottom face at horiz " + horiz + " must keep its bearing");
+        }
+    }
+
+    @Test
+    void an_aim_point_squarely_overhead_still_drops_its_bearing() {
+        // The narrowing must not run so far that the genuine upward noise case gets
+        // commanded. Standing all but exactly under the column centre the bearing is
+        // atan2 over a couple of centimetres, and any yaw puts the crosshair on the
+        // same cell — the 180 degree flip this class exists to suppress, at feet+2
+        // and feet+3 alike.
+        assertTrue(AimConditioningPolicy.degenerate(100, 200, 100, 200, 0.05, 0.43));
+        assertTrue(AimConditioningPolicy.degenerate(100, 200, 100, 200, 0.05, 1.43));
     }
 
     @Test

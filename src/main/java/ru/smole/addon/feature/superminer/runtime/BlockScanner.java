@@ -1,19 +1,19 @@
 package ru.smole.addon.feature.superminer.runtime;
 
-import net.minecraft.block.Block;
-import net.minecraft.block.BlockState;
-import net.minecraft.block.ShapeContext;
-import net.minecraft.client.MinecraftClient;
-import net.minecraft.item.Item;
-import net.minecraft.util.hit.BlockHitResult;
-import net.minecraft.util.hit.HitResult;
-import net.minecraft.util.math.BlockPos;
-import net.minecraft.util.math.Direction;
-import net.minecraft.util.math.MathHelper;
-import net.minecraft.util.math.Vec3d;
-import net.minecraft.util.shape.VoxelShape;
-import net.minecraft.world.BlockView;
-import net.minecraft.world.RaycastContext;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.shapes.CollisionContext;
+import net.minecraft.client.Minecraft;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.util.Mth;
+import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.phys.shapes.VoxelShape;
+import net.minecraft.world.level.BlockGetter;
+import net.minecraft.world.level.ClipContext;
 import ru.smole.addon.feature.superminer.*;
 
 import java.util.*;
@@ -62,7 +62,7 @@ public final class BlockScanner {
     private static final double SCAN_MOVE_EPS_SQ = 2.25;
     private static final double EVAL_EYE_EPS = 0.25;
     /** Marks a block PROVEN unreachable, as distinct from absent == not yet computed. */
-    private static final Vec3d AIM_MISS = new Vec3d(Double.NaN, Double.NaN, Double.NaN);
+    private static final Vec3 AIM_MISS = new Vec3(Double.NaN, Double.NaN, Double.NaN);
 
     /**
      * Layers ABOVE the feet the free-Sweep band keeps.
@@ -91,7 +91,7 @@ public final class BlockScanner {
      */
     private static final int BAND_BELOW = DescentGovernor.DESCEND_FLOOR_SOLID_MIN;
 
-    private final MinecraftClient mc = MinecraftClient.getInstance();
+    private final Minecraft mc = Minecraft.getInstance();
     private final MinerSettings cfg;
     private final MiningArea area;
 
@@ -101,14 +101,14 @@ public final class BlockScanner {
 
     private int scanTicks = 0;
 
-    private final Map<Long, Vec3d> aimPointMemo = new HashMap<>();
+    private final Map<Long, Vec3> aimPointMemo = new HashMap<>();
     private final Map<Long, BlockEval> evalMemo = new HashMap<>();
 
-    private Vec3d lastEvalEyePos;
+    private Vec3 lastEvalEyePos;
     private Item lastHeldItem;
 
     /** Eye position the current scan set was collected from; see {@link #SCAN_MOVE_EPS_SQ}. */
-    private Vec3d lastScanPos;
+    private Vec3 lastScanPos;
 
     /** The block currently being watched for a completed break. Written by the
      *  mining driver, consumed by {@link #invalidateStale}. */
@@ -155,11 +155,11 @@ public final class BlockScanner {
      */
     public boolean wantedAt(BlockPos pos) {
         if (blockSet.contains(pos)) return true;
-        if (mc.world == null) return false;
-        BlockState state = mc.world.getBlockState(pos);
+        if (mc.level == null) return false;
+        BlockState state = mc.level.getBlockState(pos);
         return WantedBlockPolicy.wanted(false,
             state.isAir(),
-            state.getHardness(mc.world, pos) < 0,
+            state.getDestroySpeed(mc.level, pos) < 0,
             listAllows(state.getBlock()),
             area.contains(pos));   // true whenever area mode is off
     }
@@ -198,20 +198,23 @@ public final class BlockScanner {
      *         when a wall next to it comes down). Null otherwise.
      */
     public BlockPos invalidateStale() {
-        if (mc.player == null || mc.world == null) return null;
+        if (mc.player == null || mc.level == null) return null;
 
         // (a) player moved enough that reachability/aim points may have shifted
-        Vec3d evalEye = mc.player.getEyePos();
+        Vec3 evalEye = mc.player.getEyePosition();
         if (EvalInvalidation.eyeMoved(lastEvalEyePos, evalEye, EVAL_EYE_EPS)) {
             evalMemo.clear();
             aimPointMemo.clear();
             lastEvalEyePos = evalEye;
         }
         // (b) held tool changed -> break progress per tool changed
-        Item held = mc.player.getMainHandStack().getItem();
+        Item held = mc.player.getMainHandItem().getItem();
         if (held != lastHeldItem) { evalMemo.clear(); lastHeldItem = held; }
-        // (c) the block we were breaking is now air -> its neighbourhood's occlusion/facts changed
-        if (evalBreakWatch != null && mc.world.getBlockState(evalBreakWatch).isAir()) {
+        // (c) the block we were breaking is now air -> its neighbourhood's occlusion/facts
+        // changed. Only the AIM target, which in Sweep is a small minority of what actually
+        // breaks; the rest is caught where it is read, by the live-state compare in
+        // {@link #evalAt}. This stays because it also reports the break to the caller.
+        if (evalBreakWatch != null && mc.level.getBlockState(evalBreakWatch).isAir()) {
             BlockPos broke = evalBreakWatch;
             invalidateAround(broke);
             evalBreakWatch = null;
@@ -247,7 +250,7 @@ public final class BlockScanner {
      *  set by the scan itself, and the throttle already fires on the first tick. */
     private boolean movedSinceScan() {
         if (lastScanPos == null || mc.player == null) return false;
-        return mc.player.getEyePos().squaredDistanceTo(lastScanPos) > SCAN_MOVE_EPS_SQ;
+        return mc.player.getEyePosition().distanceToSqr(lastScanPos) > SCAN_MOVE_EPS_SQ;
     }
 
     /** Scan now and restart the throttle. */
@@ -259,10 +262,10 @@ public final class BlockScanner {
     private void scanBlocks() {
         blocks.clear();
         blockSet.clear();
-        if (mc.player == null || mc.world == null) return;
+        if (mc.player == null || mc.level == null) return;
 
-        Vec3d eyePos = mc.player.getEyePos();
-        BlockPos playerPos = mc.player.getBlockPos();
+        Vec3 eyePos = mc.player.getEyePosition();
+        BlockPos playerPos = mc.player.blockPosition();
         lastScanPos = eyePos;
 
         double extendedRange = cfg.range.get() * 3;
@@ -317,7 +320,7 @@ public final class BlockScanner {
         }
 
         // Sort by distance, penalize blocks above player when jump is disabled.
-        // Key is computed inline (no Vec3d.ofCenter allocation per comparison).
+        // Key is computed inline (no Vec3.ofCenter allocation per comparison).
         final double eyeX = eyePos.x, eyeY = eyePos.y, eyeZ = eyePos.z;
         final boolean penalizeUp = !cfg.allowJump.get();
         final int refY = playerPos.getY();
@@ -362,7 +365,7 @@ public final class BlockScanner {
      */
     private void collect(int minX, int maxX, int minZ, int maxZ,
                          int loY, int hiY, boolean areaMode,
-                         double extendedRangeSq, Vec3d eyePos) {
+                         double extendedRangeSq, Vec3 eyePos) {
         // Hoisted out of the ~24k-cell loop (settings don't change mid-scan); the
         // area-mode distance branch was dead (`useArea && !useArea`), so the per-cell
         // distance is only needed — and only computed — in radius mode.
@@ -370,7 +373,7 @@ public final class BlockScanner {
         var wl = cfg.whitelist.get();
         var bl = cfg.blacklist.get();
         final double eyeX = eyePos.x, eyeY = eyePos.y, eyeZ = eyePos.z;
-        BlockPos.Mutable probe = new BlockPos.Mutable();
+        BlockPos.MutableBlockPos probe = new BlockPos.MutableBlockPos();
 
         for (int x = minX; x <= maxX; x++) {
             for (int y = loY; y <= hiY; y++) {
@@ -381,13 +384,13 @@ public final class BlockScanner {
                     }
 
                     probe.set(x, y, z);
-                    BlockState blockState = mc.world.getBlockState(probe);
+                    BlockState blockState = mc.level.getBlockState(probe);
                     if (blockState.isAir()) continue;
-                    if (blockState.getHardness(mc.world, probe) < 0) continue;
+                    if (blockState.getDestroySpeed(mc.level, probe) < 0) continue;
 
                     if (!listAllows(mode, wl, bl, blockState.getBlock())) continue;
 
-                    blocks.add(probe.toImmutable());
+                    blocks.add(probe.immutable());
                 }
             }
         }
@@ -404,12 +407,35 @@ public final class BlockScanner {
      */
     public BlockEval evalAt(BlockPos playerPos, BlockPos pos) {
         long key = pos.asLong();
+        // Null only while the client is tearing a world down; the compare below then falls
+        // through to the memo, which is exactly what a warm read did before this check
+        // existed. A cold read still fails the same way it always has, one line further on.
+        BlockState state = mc.level == null ? null : mc.level.getBlockState(pos);
         BlockEval e = evalMemo.get(key);
-        if (e != null) return e;
-        BlockState state = mc.world.getBlockState(pos);
-        float hardness = state.getHardness(mc.world, pos);
-        float breakDelta = state.isAir() ? 0f : state.calcBlockBreakingDelta(mc.player, mc.world, pos);
-        int breakTicks = breakDelta > 0f ? BreakTiming.classify(breakDelta, mc.player.isOnGround()).breakTicks() : 0;
+        // The memo is keyed by POSITION and nothing else, so an entry outlives the block
+        // that produced it. {@link #invalidateStale} is the only thing that noticed, and it
+        // watches exactly one block — the aim target — while Sweep holds the attack key
+        // continuously and vanilla breaks everything the crosshair crosses, a dozen or more
+        // blocks a second. Between eye moves the pool therefore keeps offering mass that is
+        // already air: the sweep aims at it, vanilla's crosshair ray finds no block, and the
+        // tick is censused `xtgt`. Measured 2026-08-09 over 483 windows, where BPS is
+        // `19 - gated ticks` to within a tenth: with the body standing (the only other
+        // trigger gone) `xtgt` runs 4.26 ticks a second against 1.56 with the body moving at
+        // 3+ b/s, and those windows are the low tail of the session.
+        //
+        // The mirror costs as much and is harder to see: these mines refill on a timer, and
+        // a refilled block whose entry still says AIR is mass no selector can reach.
+        //
+        // BlockStates are interned, so catching both is one chunk lookup and a reference
+        // compare per candidate — and the range filter has already bounded who asks.
+        if (e != null && (state == null || e.state == state)) return e;
+        // Changed under us, so what can be SEEN past it changed too — the aim-point memo
+        // caches AIM_MISS for a block whose occluder has just come down, which is the same
+        // staleness one layer out.
+        if (e != null) invalidateAround(pos);
+        float hardness = state.getDestroySpeed(mc.level, pos);
+        float breakDelta = state.isAir() ? 0f : state.getDestroyProgress(mc.player, mc.level, pos);
+        int breakTicks = breakDelta > 0f ? BreakTiming.classify(breakDelta, mc.player.onGround()).breakTicks() : 0;
         boolean accessible = isBlockAccessible(playerPos, pos);
         e = new BlockEval(state, hardness, breakDelta, breakTicks, accessible);
         evalMemo.put(key, e);
@@ -431,12 +457,12 @@ public final class BlockScanner {
     // ------------------------------------------------------------ reachability
 
     /** Player-eye aim point for a block, memoized. */
-    public Vec3d visibleAimPoint(BlockPos pos) {
-        if (mc.player == null || mc.world == null) return null;
+    public Vec3 visibleAimPoint(BlockPos pos) {
+        if (mc.player == null || mc.level == null) return null;
         long key = pos.asLong();
-        Vec3d cached = aimPointMemo.get(key);
+        Vec3 cached = aimPointMemo.get(key);
         if (cached != null) return cached == AIM_MISS ? null : cached;
-        Vec3d result = findVisibleAimPoint(mc.player.getEyePos(), pos);
+        Vec3 result = findVisibleAimPoint(mc.player.getEyePosition(), pos);
         aimPointMemo.put(key, result == null ? AIM_MISS : result);
         return result;
     }
@@ -446,7 +472,32 @@ public final class BlockScanner {
         return visibleAimPoint(pos) != null;
     }
 
-    public boolean isBlockReachable(Vec3d eyePos, Vec3d blockCenter) {
+    /**
+     * Smallest half-extent of the block's outline bounding box, in blocks — 0.5 for
+     * any full cube, 0.25 for a skull, 0.0625 for a lever.
+     *
+     * <p>This is the number every absolute angular constant in the sweep silently
+     * assumed to be 0.5; {@link SubCubeAimPolicy} is where that assumption is undone.
+     * The SMALLEST of the three axes on purpose: the crosshair has to stay inside the
+     * outline in whichever screen direction the head happens to drift, so the tightest
+     * axis is the one that decides how much drift the block can absorb.
+     *
+     * <p>Answers 0.5 for an empty outline — a block with no outline has no aim point
+     * either, so {@link #findVisibleAimPoint} has already rejected it and nothing
+     * downstream will ask; returning the full-cube value keeps the fallback on the
+     * untouched path rather than on the special-cased one.
+     */
+    public double aimHalfExtent(BlockPos pos) {
+        if (mc.level == null) return SubCubeAimPolicy.FULL_CUBE_HALF;
+        VoxelShape outline = mc.level.getBlockState(pos).getShape(mc.level, pos);
+        if (outline.isEmpty()) return SubCubeAimPolicy.FULL_CUBE_HALF;
+        double hx = (outline.max(Direction.Axis.X) - outline.min(Direction.Axis.X)) / 2.0;
+        double hy = (outline.max(Direction.Axis.Y) - outline.min(Direction.Axis.Y)) / 2.0;
+        double hz = (outline.max(Direction.Axis.Z) - outline.min(Direction.Axis.Z)) / 2.0;
+        return Math.min(SubCubeAimPolicy.FULL_CUBE_HALF, Math.min(hx, Math.min(hy, hz)));
+    }
+
+    public boolean isBlockReachable(Vec3 eyePos, Vec3 blockCenter) {
         BlockPos pos = new BlockPos(
             (int) Math.floor(blockCenter.x),
             (int) Math.floor(blockCenter.y),
@@ -464,21 +515,69 @@ public final class BlockScanner {
      * "reachable through a mineable neighbour" ghosts — targets one block
      * behind a wall — are rejected outright instead of stalling the sweep.
      */
-    public Vec3d findVisibleAimPoint(Vec3d eyePos, BlockPos pos) {
-        List<Vec3d> points = aimCandidatePoints(eyePos, pos);
+    public Vec3 findVisibleAimPoint(Vec3 eyePos, BlockPos pos) {
+        List<Vec3> points = aimCandidatePoints(eyePos, pos);
         if (points == null) return null;
 
-        for (Vec3d point : points) {
+        for (Vec3 point : points) {
             if (!pitchWithinLimits(eyePos, point)) continue;
             // The COLLIDER raycast plus the hit==pos acceptance test (shared with
             // the off-thread stand-spot search via rayReachesTarget) already
             // rejects any occluder between the eye and the target, breakable or
             // not, exactly — no separate unbreakable pre-scan.
-            if (rayReachesTarget(mc.world, eyePos, point, pos, ShapeContext.of(mc.player))) {
+            if (rayReachesTarget(mc.level, eyePos, point, pos, CollisionContext.of(mc.player))) {
                 return point;
             }
         }
         return null;
+    }
+
+    /**
+     * Why {@link #findVisibleAimPoint} refused this block — the reason it computes on
+     * every call and throws away.
+     *
+     * <p>{@link MineGate#NO_CANDIDATE} has named its own cause since
+     * {@code TargetSelector#candidateVeto}; {@link MineGate#NO_REACHABLE} never has, and
+     * that asymmetry is what made the 2026-08-07 baseline unreadable. Over 3509 windows
+     * {@code why nr} covered 465 of them (13 %) at 8.16 BPS against 13.94 for the rest —
+     * and the face was not empty in them: 77 % carried {@code cand >= 20}. The scanner
+     * finds mass, the reachability test rejects all of it, and nothing on the line says
+     * which of the three refusals did it.
+     *
+     * <p>Deliberately re-derived rather than recorded inline: this runs only while
+     * diagnostics are on, only on a tick that already found nothing, and only over the
+     * nearest few blocks — the same bargain {@code findOccluder} strikes for the door probe.
+     *
+     * <p>Returns {@code "ok"} when the block is reachable after all, so a caller that sees
+     * it knows the pool moved under it rather than that some refusal is unaccounted.
+     *
+     * @return {@code pdn} pitch too steep DOWN (below the eye, outside {@code max-pitch},
+     *         and not the own-column dig that is exempt); {@code pup} too steep UP (outside
+     *         {@code min-pitch} and not the ceiling reach); {@code occ} an occluder stops
+     *         the ray short; {@code shape} the block offers no aim point at all
+     */
+    public String reachVeto(Vec3 eyePos, BlockPos pos) {
+        if (mc.level == null || mc.player == null) return "noworld";
+        List<Vec3> points = aimCandidatePoints(eyePos, pos);
+        if (points == null) return "shape";
+
+        boolean anyPitchLegal = false;
+        boolean steepDown = false;
+        for (Vec3 point : points) {
+            if (!pitchWithinLimits(eyePos, point)) {
+                // Which side of the clamp — the two want opposite fixes, and the ceiling
+                // side already has its exemption (CeilingReachPolicy) while the floor side
+                // has only the own-column dig.
+                if (point.y < eyePos.y) steepDown = true;
+                continue;
+            }
+            anyPitchLegal = true;
+            if (rayReachesTarget(mc.level, eyePos, point, pos, CollisionContext.of(mc.player))) {
+                return "ok";
+            }
+        }
+        if (anyPitchLegal) return "occ";
+        return steepDown ? "pdn" : "pup";
     }
 
     /**
@@ -495,17 +594,17 @@ public final class BlockScanner {
      * {@code TargetSelector} calls it only on a dead-end tick and only for the nearest
      * few occluded blocks. See {@code TargetSelector.DOOR_PROBE_LIMIT}.
      */
-    public BlockPos findOccluder(Vec3d eyePos, BlockPos pos) {
-        List<Vec3d> points = aimCandidatePoints(eyePos, pos);
+    public BlockPos findOccluder(Vec3 eyePos, BlockPos pos) {
+        List<Vec3> points = aimCandidatePoints(eyePos, pos);
         if (points == null) return null;
 
-        for (Vec3d point : points) {
+        for (Vec3 point : points) {
             if (!pitchWithinLimits(eyePos, point)) continue;
-            BlockHitResult hit = mc.world.raycast(new RaycastContext(
+            BlockHitResult hit = mc.level.clip(new ClipContext(
                 eyePos, point,
-                RaycastContext.ShapeType.COLLIDER,
-                RaycastContext.FluidHandling.NONE,
-                ShapeContext.of(mc.player)));
+                ClipContext.Block.COLLIDER,
+                ClipContext.Fluid.NONE,
+                CollisionContext.of(mc.player)));
             if (hit == null || hit.getType() != HitResult.Type.BLOCK) continue;
             BlockPos hitPos = hit.getBlockPos();
             if (hitPos.equals(pos)) continue;   // this point was never blocked
@@ -523,10 +622,10 @@ public final class BlockScanner {
      *
      * @return null when the block is refused outright (see the own-column note below)
      */
-    private List<Vec3d> aimCandidatePoints(Vec3d eyePos, BlockPos pos) {
-        if (mc.world == null || mc.player == null) return null;
+    private List<Vec3> aimCandidatePoints(Vec3 eyePos, BlockPos pos) {
+        if (mc.level == null || mc.player == null) return null;
 
-        Vec3d blockCenter = Vec3d.ofCenter(pos);
+        Vec3 blockCenter = Vec3.atCenterOf(pos);
         double dx = blockCenter.x - eyePos.x;
         double dy = blockCenter.y - eyePos.y;
         double dz = blockCenter.z - eyePos.z;
@@ -551,7 +650,7 @@ public final class BlockScanner {
 
         // Aim points sit 0.05 inside the face so the raycast unambiguously
         // enters the block instead of grazing a shared face plane.
-        List<Vec3d> points = new ArrayList<>(6);
+        List<Vec3> points = new ArrayList<>(6);
 
         // Non-full-cube targets — passable plants (flowers, short grass,
         // saplings, crops, sugarcane) and slabs/stairs — have an outline
@@ -564,15 +663,15 @@ public final class BlockScanner {
         // centre first: it is inside the (single-box) outline by construction
         // and is exactly what the crosshair must hit to break the block. Gated
         // on non-full-cube so solid mining and dig-straight-down are untouched.
-        VoxelShape outline = mc.world.getBlockState(pos).getOutlineShape(mc.world, pos);
+        VoxelShape outline = mc.level.getBlockState(pos).getShape(mc.level, pos);
         if (!outline.isEmpty() && (
-                outline.getMin(Direction.Axis.X) > 0.0 || outline.getMax(Direction.Axis.X) < 1.0 ||
-                outline.getMin(Direction.Axis.Y) > 0.0 || outline.getMax(Direction.Axis.Y) < 1.0 ||
-                outline.getMin(Direction.Axis.Z) > 0.0 || outline.getMax(Direction.Axis.Z) < 1.0)) {
-            points.add(new Vec3d(
-                pos.getX() + (outline.getMin(Direction.Axis.X) + outline.getMax(Direction.Axis.X)) / 2.0,
-                pos.getY() + (outline.getMin(Direction.Axis.Y) + outline.getMax(Direction.Axis.Y)) / 2.0,
-                pos.getZ() + (outline.getMin(Direction.Axis.Z) + outline.getMax(Direction.Axis.Z)) / 2.0));
+                outline.min(Direction.Axis.X) > 0.0 || outline.max(Direction.Axis.X) < 1.0 ||
+                outline.min(Direction.Axis.Y) > 0.0 || outline.max(Direction.Axis.Y) < 1.0 ||
+                outline.min(Direction.Axis.Z) > 0.0 || outline.max(Direction.Axis.Z) < 1.0)) {
+            points.add(new Vec3(
+                pos.getX() + (outline.min(Direction.Axis.X) + outline.max(Direction.Axis.X)) / 2.0,
+                pos.getY() + (outline.min(Direction.Axis.Y) + outline.max(Direction.Axis.Y)) / 2.0,
+                pos.getZ() + (outline.min(Direction.Axis.Z) + outline.max(Direction.Axis.Z)) / 2.0));
         }
 
         if (dy > 0 && horizontalDist < 1.5) {
@@ -582,17 +681,17 @@ public final class BlockScanner {
         }
         points.add(blockCenter);
         for (Direction d : Direction.values()) {
-            Vec3d normal = new Vec3d(d.getOffsetX(), d.getOffsetY(), d.getOffsetZ());
-            if (eyePos.subtract(blockCenter).dotProduct(normal) <= 0) continue;
-            if (!mc.world.getBlockState(pos.offset(d)).isAir()) continue;
-            Vec3d point = blockCenter.add(normal.multiply(0.45));
+            Vec3 normal = new Vec3(d.getStepX(), d.getStepY(), d.getStepZ());
+            if (eyePos.subtract(blockCenter).dot(normal) <= 0) continue;
+            if (!mc.level.getBlockState(pos.relative(d)).isAir()) continue;
+            Vec3 point = blockCenter.add(normal.scale(0.45));
             if (!points.contains(point)) points.add(point);
         }
 
         return points;
     }
 
-    public boolean pitchWithinLimits(Vec3d eyePos, Vec3d point) {
+    public boolean pitchWithinLimits(Vec3 eyePos, Vec3 point) {
         double dx = point.x - eyePos.x;
         double dy = point.y - eyePos.y;
         double dz = point.z - eyePos.z;
@@ -620,15 +719,15 @@ public final class BlockScanner {
      * over {@code view} and accepts when the ray reaches {@code target} itself (or
      * flies clear). The caller supplies the block view (live world on the client
      * thread, immutable snapshot on the worker) and the shape context — the player
-     * on-thread, {@link ShapeContext#absent()} off-thread; for the full-cube blocks
+     * on-thread, {@link CollisionContext#absent()} off-thread; for the full-cube blocks
      * mined here the two yield identical collision, so no behaviour drifts between
      * the sync and async reachability tests.
      */
-    public static boolean rayReachesTarget(BlockView view, Vec3d eye, Vec3d point, BlockPos target, ShapeContext ctx) {
-        BlockHitResult hit = view.raycast(new RaycastContext(
+    public static boolean rayReachesTarget(BlockGetter view, Vec3 eye, Vec3 point, BlockPos target, CollisionContext ctx) {
+        BlockHitResult hit = view.clip(new ClipContext(
             eye, point,
-            RaycastContext.ShapeType.COLLIDER,
-            RaycastContext.FluidHandling.NONE,
+            ClipContext.Block.COLLIDER,
+            ClipContext.Fluid.NONE,
             ctx));
         return hit == null || hit.getType() != HitResult.Type.BLOCK || hit.getBlockPos().equals(target);
     }
@@ -647,11 +746,11 @@ public final class BlockScanner {
      * have to be asking about vanilla's ray, not ours.
      */
     public BlockPos getCrosshairBlock() {
-        if (mc.player == null || mc.world == null) return null;
+        if (mc.player == null || mc.level == null) return null;
 
-        Vec3d eyePos = mc.player.getEyePos();
-        Vec3d lookVec = getVectorForRotation(mc.player.getPitch(), mc.player.getYaw());
-        Vec3d endPos = eyePos.add(lookVec.multiply(cfg.range.get()));
+        Vec3 eyePos = mc.player.getEyePosition();
+        Vec3 lookVec = getVectorForRotation(mc.player.getXRot(), mc.player.getYRot());
+        Vec3 endPos = eyePos.add(lookVec.scale(cfg.range.get()));
 
         // OUTLINE, not COLLIDER: this is the break gate. Vanilla breaks
         // mc.crosshairTarget, an OUTLINE raycast. Passable blocks (sugarcane,
@@ -661,23 +760,23 @@ public final class BlockScanner {
         // key is never held on it, so foot-level plants never break while
         // dig-straight-down (solid, full collision cube) works. OUTLINE ==
         // COLLIDER for full cubes, so normal mining and dig-down are unchanged.
-        BlockHitResult hitResult = mc.world.raycast(new RaycastContext(
+        BlockHitResult hitResult = mc.level.clip(new ClipContext(
             eyePos, endPos,
-            RaycastContext.ShapeType.OUTLINE,
-            RaycastContext.FluidHandling.NONE,
+            ClipContext.Block.OUTLINE,
+            ClipContext.Fluid.NONE,
             mc.player
         ));
 
         return hitResult.getType() == HitResult.Type.BLOCK ? hitResult.getBlockPos() : null;
     }
 
-    private static Vec3d getVectorForRotation(float pitch, float yaw) {
+    private static Vec3 getVectorForRotation(float pitch, float yaw) {
         float yawRad = (float) Math.toRadians(yaw);
         float pitchRad = (float) Math.toRadians(pitch);
-        float cosYaw = MathHelper.cos(-yawRad - (float) Math.PI);
-        float sinYaw = MathHelper.sin(-yawRad - (float) Math.PI);
-        float cosPitch = -MathHelper.cos(-pitchRad);
-        float sinPitch = MathHelper.sin(-pitchRad);
-        return new Vec3d(sinYaw * cosPitch, sinPitch, cosYaw * cosPitch);
+        float cosYaw = Mth.cos(-yawRad - (float) Math.PI);
+        float sinYaw = Mth.sin(-yawRad - (float) Math.PI);
+        float cosPitch = -Mth.cos(-pitchRad);
+        float sinPitch = Mth.sin(-pitchRad);
+        return new Vec3(sinYaw * cosPitch, sinPitch, cosYaw * cosPitch);
     }
 }

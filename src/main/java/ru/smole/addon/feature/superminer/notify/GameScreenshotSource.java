@@ -4,16 +4,16 @@ import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.function.BiConsumer;
 
-import net.minecraft.client.MinecraftClient;
-import net.minecraft.client.gui.screen.ingame.InventoryScreen;
-import net.minecraft.client.texture.NativeImage;
-import net.minecraft.client.util.ScreenshotRecorder;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.inventory.InventoryScreen;
+import com.mojang.blaze3d.platform.NativeImage;
+import net.minecraft.client.Screenshot;
 import ru.smole.addon.SmoleAddon;
 
 /**
  * Captures the real framebuffer, driven entirely from the client tick.
  *
- * <p><b>Why tick-driven, not render-driven.</b> {@link ScreenshotRecorder#takeScreenshot}
+ * <p><b>Why tick-driven, not render-driven.</b> {@link Screenshot#takeScreenshot}
  * does not capture synchronously: it schedules a GPU copy and hands its consumer off to
  * run once the GPU fence signals — some frames later, on the same client thread, not
  * inline with the call. An earlier version of this class called it from a
@@ -24,7 +24,7 @@ import ru.smole.addon.SmoleAddon;
  * before the HUD and before any open screen are composited, so a capture taken there
  * would show neither. Vanilla's own F2 screenshot has the shape this class now copies:
  * it is triggered from the keyboard handler, not a render hook, and works because
- * {@link MinecraftClient#getFramebuffer()} always holds the last fully composited
+ * {@link Minecraft#getFramebuffer()} always holds the last fully composited
  * frame, however it got there. So there is no render hook here at all — the previous
  * {@code onRender()} entry point is gone — and instead a small state machine advances
  * one step per {@link #tick}, taking as many ticks as the async capture and the
@@ -33,7 +33,7 @@ import ru.smole.addon.SmoleAddon;
  * <p><b>The capture callback owns the image and must close it.</b> {@link NativeImage}
  * wraps a buffer allocated with {@code MemoryUtil.nmemAlloc}; {@code close()} is the
  * only path to {@code nmemFree}, and there is no {@code Cleaner} and no finalizer
- * behind it. {@link ScreenshotRecorder#takeScreenshot} closes only its {@code
+ * behind it. {@link Screenshot#takeScreenshot} closes only its {@code
  * MappedView} and its {@code GpuBuffer} — ownership of the image transfers to the
  * consumer, exactly as vanilla's own consumer treats it. So every path through both
  * callbacks below closes the image, and does the pixel copy first: at 1080p a missed
@@ -54,7 +54,7 @@ import ru.smole.addon.SmoleAddon;
  *
  * <p><b>Requests are decoupled from the state machine by a bounded queue.</b> Every
  * caller today is on the client thread — including the disconnect path, which reaches
- * us from {@code ClientConnection.tick()} via {@code MinecraftClient.tick()}, not from
+ * us from {@code ClientConnection.tick()} via {@code Minecraft.tick()}, not from
  * netty — so the concurrent queue is belt-and-braces rather than load-bearing. It is
  * kept because it also does the job it is named for: {@link #request} never touches
  * the state machine, it hands the request over and returns, so a capture already in
@@ -84,7 +84,7 @@ public final class GameScreenshotSource implements ScreenshotSource {
 
     private record QueuedRequest(boolean withInventory, BiConsumer<Frame, Frame> callback) {}
 
-    private final MinecraftClient mc;
+    private final Minecraft mc;
     private final long deadlineMs;
 
     /** Decouples {@link #request} from the state machine; concurrent because it is
@@ -114,7 +114,7 @@ public final class GameScreenshotSource implements ScreenshotSource {
      *  accepted during that window would be stranded all over again. */
     private boolean draining;
 
-    public GameScreenshotSource(MinecraftClient mc, long deadlineMs) {
+    public GameScreenshotSource(Minecraft mc, long deadlineMs) {
         this.mc = mc;
         this.deadlineMs = deadlineMs;
     }
@@ -191,7 +191,7 @@ public final class GameScreenshotSource implements ScreenshotSource {
 
     private void requestGame() {
         long gen = generation;
-        ScreenshotRecorder.takeScreenshot(mc.getFramebuffer(), image -> {
+        Screenshot.takeScreenshot(mc.gameRenderer.mainRenderTarget(), image -> {
             // Runs later, once the GPU fence signals, but still on the client
             // thread — possibly many ticks later, e.g. while the window is
             // minimised and no frame ever renders to drain the fenced task. By
@@ -207,7 +207,7 @@ public final class GameScreenshotSource implements ScreenshotSource {
             try (NativeImage img = image) {
                 if (gen != generation) return;
                 try {
-                    gameFrame = new Frame(img.copyPixelsArgb(), img.getWidth(), img.getHeight());
+                    gameFrame = new Frame(img.getPixels(), img.getWidth(), img.getHeight());
                 } catch (Throwable t) {
                     SmoleAddon.LOG.debug("SuperMiner notify: game frame copy failed", t);
                 } finally {
@@ -220,14 +220,14 @@ public final class GameScreenshotSource implements ScreenshotSource {
 
     private void afterGame() {
         if (!gameArrived) return; // still waiting on the fenced GPU callback
-        if (!wantInventory || mc.currentScreen != null || mc.player == null) {
+        if (!wantInventory || mc.gui.screen() != null || mc.player == null) {
             // No inventory wanted, someone else's GUI is already open (never reach
             // into a container the operator opened), or there is no player to open
             // one for.
             finish(gameFrame, null);
             return;
         }
-        mc.setScreen(new InventoryScreen(mc.player));
+        mc.gui.setScreen(new InventoryScreen(mc.player));
         inventoryOpenedByUs = true;
         inventoryOpenedAtTick = tickCounter;
         stage = Stage.INVENTORY_WAIT;
@@ -242,19 +242,19 @@ public final class GameScreenshotSource implements ScreenshotSource {
         // Recheck rather than trust the state from afterGame(): the operator has had
         // the whole settle window to close or replace the screen we opened, and this
         // image leaves the machine, so an unintended screen must never be captured.
-        if (!inventoryOpenedByUs || !(mc.currentScreen instanceof InventoryScreen)) {
+        if (!inventoryOpenedByUs || !(mc.gui.screen() instanceof InventoryScreen)) {
             closeInventory();
             finish(gameFrame, null);
             return;
         }
         long gen = generation;
-        ScreenshotRecorder.takeScreenshot(mc.getFramebuffer(), image -> {
+        Screenshot.takeScreenshot(mc.gameRenderer.mainRenderTarget(), image -> {
             // See requestGame() for why a generation mismatch must be dropped, not
             // applied, and why the image is closed on every path including that one.
             try (NativeImage img = image) {
                 if (gen != generation) return;
                 try {
-                    inventoryFrame = new Frame(img.copyPixelsArgb(), img.getWidth(), img.getHeight());
+                    inventoryFrame = new Frame(img.getPixels(), img.getWidth(), img.getHeight());
                 } catch (Throwable t) {
                     SmoleAddon.LOG.debug("SuperMiner notify: inventory frame copy failed", t);
                 } finally {
@@ -335,7 +335,7 @@ public final class GameScreenshotSource implements ScreenshotSource {
     private void closeInventory() {
         if (inventoryOpenedByUs) {
             inventoryOpenedByUs = false;
-            if (mc.currentScreen instanceof InventoryScreen) mc.setScreen(null);
+            if (mc.gui.screen() instanceof InventoryScreen) mc.gui.setScreen(null);
         }
     }
 

@@ -23,13 +23,18 @@ public enum BreakBlocker {
     WHITELIST("wl"),
 
     /**
-     * The crosshair rests on a below-feet block the vertical brakes refuse — see
-     * {@link FloorScopePolicy} and {@link StepDownPolicy}.
+     * The crosshair rests on a below-feet block the vertical brakes refuse — both halves,
+     * through {@link BelowFeetPolicy}.
      *
      * <p>The selectors never aim at such a block, but the sweep holds the attack key
      * CONTINUOUSLY and vanilla breaks whatever the crosshair crosses, so a pass between
      * two perfectly legal endpoints could take the ground out from under the player with
      * the depth cap fully engaged.
+     *
+     * <p>Read {@link BelowFeetPolicy} for what happened while this gate asked only the
+     * first half: the footing of the cell ahead was one graze from breaking on every
+     * feet-level face the miner worked, which is a pit in the body's path and a layer lost
+     * to it with no descent decision behind the drop.
      */
     FLOOR("flr"),
 
@@ -57,7 +62,22 @@ public enum BreakBlocker {
     PIERCING("prc"),
 
     /** {@code mc.crosshairTarget} is not a BLOCK hit (entity in the way, or a miss). */
-    NO_BLOCK_TARGET("xtgt");
+    NO_BLOCK_TARGET("xtgt"),
+
+    /**
+     * Vanilla's post-break dead window: {@code destroyDelay} is still running, so no block
+     * can take damage this tick however the key is held. See {@link BreakDelayPolicy}.
+     *
+     * <p>Last, because that is where {@code continueDestroyBlock} tests it — after every
+     * term {@code Minecraft.continueAttack} evaluates on the way in.
+     *
+     * <p>These ticks are owed and unavoidable, so a non-zero {@code dly} is not a fault:
+     * it is the mandated share of a grinding cycle, finally on the line. Five per break is
+     * healthy. What is NOT healthy is the window being served while the key is up — it does
+     * not run down then, and the census names that tick by its real cause (the release) so
+     * the two readings stay distinguishable.
+     */
+    DELAY("dly");
 
     private final String label;
 

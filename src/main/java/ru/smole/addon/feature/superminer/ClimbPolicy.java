@@ -14,12 +14,11 @@ import java.util.function.IntPredicate;
  * tick, the hop changes nothing, and mining throughput goes to zero for as long
  * as the target stays nominated.
  *
- * <p>This matters most under layer mining, where {@code blocksToMine} is clamped
- * to the current layer: when that layer sits above the feet there is no other
- * mass in the set to fall back to, so the miner fixates on the unclimbable one
- * instead of working what is in front of it. The design priority is throughput
- * (~20 BPS), so the correct answer is to drop the cluster and let the layer
- * progression move on, not to grind at a wall.
+ * <p>It matters because {@code blocksToMine} is clamped to the feet-anchored scan
+ * band: when the mass in the set sits above the feet there may be nothing else to
+ * fall back to, so the miner fixates on the unclimbable cluster instead of working
+ * what is in front of it. The design priority is throughput (~20 BPS), so the
+ * correct answer is to drop the cluster and carry on, not to grind at a wall.
  *
  * <p>Pure so it can be unit-tested without Minecraft classes (mirrors
  * {@link DirectRepositionPolicy} / {@link MineVsWalkPolicy}). The world probes

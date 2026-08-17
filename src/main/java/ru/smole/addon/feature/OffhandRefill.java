@@ -9,9 +9,9 @@ import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.meteorclient.utils.player.FindItemResult;
 import meteordevelopment.meteorclient.utils.player.InvUtils;
 import meteordevelopment.orbit.EventHandler;
-import net.minecraft.item.Item;
-import net.minecraft.item.ItemStack;
-import net.minecraft.item.Items;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import ru.smole.addon.SmoleAddon;
 
 public class OffhandRefill extends Module {
@@ -66,9 +66,9 @@ public class OffhandRefill extends Module {
         Item target = item.get();
         if (target == Items.AIR) return;
 
-        if (mc.player.currentScreenHandler != mc.player.playerScreenHandler) return;
+        if (mc.player.containerMenu != mc.player.inventoryMenu) return;
 
-        ItemStack off = mc.player.getOffHandStack();
+        ItemStack off = mc.player.getOffhandItem();
         boolean offhandHasTarget = !off.isEmpty() && off.getItem() == target;
         if (!shouldRefill(offhandHasTarget, off.getCount(), minCount.get())) return;
 
@@ -82,7 +82,7 @@ public class OffhandRefill extends Module {
     @Override
     public String getInfoString() {
         Item target = item.get();
-        return target == Items.AIR ? null : target.getName().getString();
+        return target == Items.AIR ? null : target.getDefaultInstance().getHoverName().getString();
     }
 
     static boolean shouldRefill(boolean offhandHasTarget, int offhandCount, int minCount) {

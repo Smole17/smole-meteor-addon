@@ -56,10 +56,10 @@ class DescentDepthPolicyTest {
     void floor_is_refused_while_the_cap_is_engaged() {
         // Capped: neither the descend preference nor the top-down rule may unlock the
         // floor. This is the whole point of the cap — it must dominate both.
-        assertFalse(DescentDepthPolicy.floorAllowed(true, false, false, false));
-        assertFalse(DescentDepthPolicy.floorAllowed(true, false, false, true));
-        assertFalse(DescentDepthPolicy.floorAllowed(true, false, true, false));
-        assertFalse(DescentDepthPolicy.floorAllowed(true, false, true, true));
+        assertFalse(DescentDepthPolicy.floorAllowed(true, false, false, false, false));
+        assertFalse(DescentDepthPolicy.floorAllowed(true, false, false, false, true));
+        assertFalse(DescentDepthPolicy.floorAllowed(true, false, false, true, false));
+        assertFalse(DescentDepthPolicy.floorAllowed(true, false, false, true, true));
     }
 
     /** The dwell is the RATE brake and dominates the same way the cap dominates the
@@ -67,23 +67,35 @@ class DescentDepthPolicyTest {
      *  in a second, so a released cap must not imply a released floor. */
     @Test
     void floor_is_refused_while_the_layer_dwell_holds() {
-        assertFalse(DescentDepthPolicy.floorAllowed(false, true, false, false));
-        assertFalse(DescentDepthPolicy.floorAllowed(false, true, false, true));
-        assertFalse(DescentDepthPolicy.floorAllowed(false, true, true, false));
-        assertFalse(DescentDepthPolicy.floorAllowed(false, true, true, true));
+        assertFalse(DescentDepthPolicy.floorAllowed(false, true, false, false, false));
+        assertFalse(DescentDepthPolicy.floorAllowed(false, true, false, false, true));
+        assertFalse(DescentDepthPolicy.floorAllowed(false, true, false, true, false));
+        assertFalse(DescentDepthPolicy.floorAllowed(false, true, false, true, true));
+    }
+
+    /** The walk hold is the third dominating brake, and it has to reach the FLOOR and
+     *  not only the descend decision: `topDownAllows` grants the floor independently
+     *  whenever the walk target is past the ~2.7-block near gate, which is the exact
+     *  mistake the depth cap made and paid for (`depth 12/5` and still climbing). */
+    @Test
+    void floor_is_refused_while_a_walkable_mass_holds_it() {
+        assertFalse(DescentDepthPolicy.floorAllowed(false, false, true, false, false));
+        assertFalse(DescentDepthPolicy.floorAllowed(false, false, true, false, true));
+        assertFalse(DescentDepthPolicy.floorAllowed(false, false, true, true, false));
+        assertFalse(DescentDepthPolicy.floorAllowed(false, false, true, true, true));
     }
 
     @Test
     void descend_decision_unlocks_the_floor_when_not_capped() {
         // Layer done -> descend overrides the top-down veto, exactly as before.
-        assertTrue(DescentDepthPolicy.floorAllowed(false, false, true, false));
+        assertTrue(DescentDepthPolicy.floorAllowed(false, false, false, true, false));
     }
 
     @Test
     void top_down_rule_still_governs_the_floor_when_not_capped() {
         // Cap off/within band: unchanged behaviour — DigDownPolicy has the final say.
-        assertTrue(DescentDepthPolicy.floorAllowed(false, false, false, true));
-        assertFalse(DescentDepthPolicy.floorAllowed(false, false, false, false));
+        assertTrue(DescentDepthPolicy.floorAllowed(false, false, false, false, true));
+        assertFalse(DescentDepthPolicy.floorAllowed(false, false, false, false, false));
     }
 
     // --- trackTop: the band has to FOLLOW a miner that ended up under it.

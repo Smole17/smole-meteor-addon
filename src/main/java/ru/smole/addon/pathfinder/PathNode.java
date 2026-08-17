@@ -1,6 +1,6 @@
 package ru.smole.addon.pathfinder;
 
-import net.minecraft.util.math.BlockPos;
+import net.minecraft.core.BlockPos;
 
 /**
  * Represents a node in the pathfinding graph

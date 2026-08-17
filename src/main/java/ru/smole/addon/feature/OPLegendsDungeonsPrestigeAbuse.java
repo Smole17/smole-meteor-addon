@@ -13,8 +13,8 @@ import meteordevelopment.meteorclient.settings.StringSetting;
 import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.meteorclient.utils.player.ChatUtils;
 import meteordevelopment.orbit.EventHandler;
-import net.minecraft.network.packet.c2s.play.CloseHandledScreenC2SPacket;
-import net.minecraft.screen.slot.SlotActionType;
+import net.minecraft.network.protocol.game.ServerboundContainerClosePacket;
+import net.minecraft.world.inventory.ContainerInput;
 import ru.smole.addon.SmoleAddon;
 import ru.smole.addon.event.inventory.InventoryOpenEvent;
 import ru.smole.addon.util.TextUtil;
@@ -102,9 +102,9 @@ public class OPLegendsDungeonsPrestigeAbuse extends Module {
 
         event.setHidden(isHidden.get());
 
-        AutoInventoryClick.clickSlot(event.getSyncId(), slot.get(), 0, SlotActionType.PICKUP);
+        AutoInventoryClick.clickSlot(event.getSyncId(), slot.get(), 0, ContainerInput.PICKUP);
 
-        mc.getNetworkHandler().sendPacket(new CloseHandledScreenC2SPacket(event.getSyncId()));
+        mc.getConnection().send(new ServerboundContainerClosePacket(event.getSyncId()));
     }
 
     @EventHandler

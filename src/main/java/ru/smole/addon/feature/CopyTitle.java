@@ -13,6 +13,6 @@ public class CopyTitle extends Module {
 
     @EventHandler
     private void onOpenInventory(InventoryOpenEvent event) {
-        mc.keyboard.setClipboard(event.getTitle().getString());
+        mc.keyboardHandler.setClipboard(event.getTitle().getString());
     }
 }

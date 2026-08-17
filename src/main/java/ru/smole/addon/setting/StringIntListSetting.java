@@ -15,10 +15,10 @@ import meteordevelopment.meteorclient.gui.widgets.pressable.WButton;
 import meteordevelopment.meteorclient.gui.widgets.pressable.WMinus;
 import meteordevelopment.meteorclient.settings.IVisible;
 import meteordevelopment.meteorclient.settings.Setting;
-import net.minecraft.nbt.NbtCompound;
-import net.minecraft.nbt.NbtElement;
-import net.minecraft.nbt.NbtList;
-import net.minecraft.nbt.NbtString;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.Tag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.StringTag;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -70,14 +70,14 @@ public class StringIntListSetting extends Setting<List<Map.Entry<String, Integer
     }
 
     @Override
-    public NbtCompound save(NbtCompound tag) {
-        NbtList valueTag = new NbtList();
+    public CompoundTag save(CompoundTag tag) {
+        ListTag valueTag = new ListTag();
         int i = 0;
         for (Map.Entry<String, Integer> entry : this.value) {
             String key = entry.getKey();
             int value = entry.getValue();
             
-            valueTag.add(i++, NbtString.of("%s§%d".formatted(key, value)));
+            valueTag.add(i++, StringTag.valueOf("%s§%d".formatted(key, value)));
         }
         
         tag.put("value", valueTag);
@@ -86,11 +86,11 @@ public class StringIntListSetting extends Setting<List<Map.Entry<String, Integer
     }
 
     @Override
-    public List<Map.Entry<String, Integer>> load(NbtCompound tag) {
+    public List<Map.Entry<String, Integer>> load(CompoundTag tag) {
         get().clear();
 
-        NbtList valueTag = tag.getListOrEmpty("value");
-        for (NbtElement tagI : valueTag) {
+        ListTag valueTag = tag.getListOrEmpty("value");
+        for (Tag tagI : valueTag) {
             String[] data = tagI.asString().get().split("§");
             String key = data[0];
             int value = Integer.parseInt(data[1]);

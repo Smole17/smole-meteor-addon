@@ -7,8 +7,10 @@ import net.minecraft.world.phys.HitResult;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.util.Mth;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.phys.Vec3;
 import ru.smole.addon.feature.superminer.*;
+import ru.smole.addon.mixin.IMultiPlayerGameModeAccessor;
 import ru.smole.addon.pathfinder.ClimbProbe;
 
 import java.util.ArrayList;
@@ -182,6 +184,14 @@ public final class MinerStateMachine {
      *  read them back through the accessors below. */
     private BlockPos targetBlock = null;
     private BlockPos nextTarget = null;
+
+    /** Last tick's vanilla break state, for {@link #sampleBreakProgress()}: which block
+     *  progress stood on, how much of it, and what block it was. The type is kept because
+     *  "the progress is gone" alone cannot tell a finished break from an abandoned one —
+     *  vanilla zeroes the field for both — and only the block still standing says which. */
+    private BlockPos lastBreakPos = null;
+    private float lastBreakProgress = 0f;
+    private Block lastBreakBlock = null;
 
     /** Sweep target budget = expected break ticks + this margin (MightyMiner uses 40). */
     private static final int SWEEP_FAILSAFE_TICKS = 40;
@@ -471,6 +481,9 @@ public final class MinerStateMachine {
         pinTriedId = Long.MIN_VALUE;
         aimCommitId = Long.MIN_VALUE;
         committedBreakThisTick = false;
+        lastBreakPos = null;
+        lastBreakProgress = 0f;
+        lastBreakBlock = null;
         head.aimTremorScale = 1f;
         stallAnchor = null;
         arrivalWatch.clear();
@@ -519,6 +532,10 @@ public final class MinerStateMachine {
         // parkHeadKeepMining), and a measurement taken inside it would count the same
         // motion twice on one path and zero times on the other. See DeadAimPolicy.
         measureHeadStep();
+        // ...and what vanilla did with the break we were holding, sampled once and for the
+        // same reason: an abandoned break is one released tick away at all times and shows up
+        // on no other counter. See sampleBreakProgress.
+        sampleBreakProgress();
         // Count the wedge-escape window down first, so the escape spans whole ticks
         // regardless of which exit this tick takes. The body position goes with it: an
         // escape exists to MOVE the body, so once it has, the escape is over and holding
@@ -918,7 +935,22 @@ public final class MinerStateMachine {
             // sustained window (so eating THROUGH a wall does not flap), drop the
             // leftovers and move on. mineBeatsWalk (relaxed for Sweep above) then
             // keeps us walking rather than snapping back onto the same blocks.
-            if (!selector.mineBeatsWalk(selector.findBestReachableBlock(), selector.findWalkTarget())) {
+            //
+            // Asked with the airborne gate OFF, for the reason shouldReturn already states:
+            // "an already-active MINING state must survive airborne blips, or every hop would
+            // release LMB and reset progress". That gate refuses every block the tool cannot
+            // one-shot while the feet are off the ground, and it belongs to the MINING ENTRY
+            // paths, where it stops a jump-and-swing loop. Read here it says "nothing is
+            // reachable" for the whole of a step-up hop — 8 airborne ticks against a
+            // STRAGGLER_ABANDON_TICKS of 5 — on any mine the tool grinds, so the face is
+            // abandoned mid-flight. Measured 2026-08-17: hop windows carried 112 of 240
+            // abandoned breaks, because leaving MINING releases the key and vanilla's
+            // stopDestroyBlock throws the part-done break away (see BreakDelayPolicy); and
+            // exitState cancels the arc, so HopArc never reports LANDED — 1 climb counted
+            // against 133 windows that provably ended a block higher, which then let
+            // MAX_HOP_ATTEMPTS write off columns the body had just climbed.
+            if (!selector.mineBeatsWalk(selector.findBestReachableBlock(false),
+                    selector.findWalkTarget())) {
                 if (++thinMassTicks >= STRAGGLER_ABANDON_TICKS) {
                     thinMassTicks = 0;
                     releaseCreepForward();
@@ -1516,14 +1548,23 @@ public final class MinerStateMachine {
         // measurement and for why the fix pointed the wrong way.
         double aimHalfExtent = scanner.aimHalfExtent(BlockPos.of(aim.id()));
         double aimDist = Math.sqrt(distSqOf(aim));
-        head.aimTremorScale = SubCubeAimPolicy.tremorScale(
-            aimHalfExtent, aimDist, HeadDriver.SWEEP_EXCURSION_DEG);
         // ...and the commitment. Asked of the block's SIZE and of its BREAK TIME, which
         // are two independent ways for the glide-and-cross model to be unable to take a
         // target in passing. A one-shot full cube answers no to both and is crossed
         // exactly as it always was. See AimCommitPolicy.
-        aimCommitId = AimCommitPolicy.commits(aimHalfExtent, aim.breakTicks())
-            ? aim.id() : Long.MIN_VALUE;
+        boolean commits = AimCommitPolicy.commits(aimHalfExtent, aim.breakTicks());
+        aimCommitId = commits ? aim.id() : Long.MIN_VALUE;
+        // The humaniser is sized by what the target can ABSORB, and on a block the tool
+        // grinds that is the wrong question: what changes is not the block's size but the
+        // price of leaving it. Vanilla keeps progress only while the crosshair stays put, so
+        // one 3.6-degree excursion across a boundary throws away every tick already paid —
+        // measured at 240 abandoned breaks and 100 blocks of lost work over 450s, a quarter of
+        // it in windows where the body was still and no gate fired. So while progress stands
+        // on this block, the head stops wandering; travel and the whole post-break window keep
+        // the full tremor, where it costs nothing. See GrindHoldPolicy.
+        head.aimTremorScale = GrindHoldPolicy.tremorScale(
+            SubCubeAimPolicy.tremorScale(aimHalfExtent, aimDist, HeadDriver.SWEEP_EXCURSION_DEG),
+            commits, vanillaProgressOn(BlockPos.of(aim.id())));
 
         head.rotTargetYaw = aim.yaw();
         head.rotTargetPitch = Mth.clamp(aim.pitch(), head.clampMinPitch, head.clampMaxPitch);
@@ -1648,8 +1689,13 @@ public final class MinerStateMachine {
         // AND mineBeatsWalk said mine it, so the token that names these ticks is itself
         // the proof that walking was never the better move. Every one of those escapes
         // bought a second of standing still at 0 BPS next to ~34 reachable candidates.
+        //
+        // Airborne gate off, same as the straggler check above and for the same reason: this
+        // runs with MINING already active, and the gate would answer "nowhere is minable"
+        // for every tick of a hop, turning a refused turn into an escape on the strength of
+        // the feet being off the ground.
         boolean walkOnOffer = !selector.mineBeatsWalk(
-            selector.findBestReachableBlock(), selector.findWalkTarget());
+            selector.findBestReachableBlock(false), selector.findWalkTarget());
 
         // Anchor the bet as it is made: a refusal with no alternative on offer is written
         // off on the spot, one with a real alternative earns its window and is audited by
@@ -1787,30 +1833,130 @@ public final class MinerStateMachine {
         // the head STILL cannot be a transit at all, and gets the shorter threshold.
         deadAim.tick(releaseForWhitelist || releaseForFloor || releaseForStep || cross == null,
             headStillThisTick);
+        // ...and the one state in which all three of those releases are guarding against
+        // something that cannot happen. Inside vanilla's post-break window
+        // (`destroyDelay > 0`) continueDestroyBlock returns before it looks at the position
+        // at all: no progress, no packet, nothing to protect the crosshair block from. The
+        // window only runs down while the key is HELD on a block, so releasing through it
+        // does not shorten it — the five ticks are still owed afterwards, and the cycle
+        // stretches one tick for one. Five ticks a block is half the cycle on a mine the
+        // tool grinds, which is why this is the fix and not a tidy-up. See BreakDelayPolicy.
+        //
+        // breakPaused and the attack latch below are deliberately NOT excused: the operator
+        // asked for the key up, and with `missTime` stamped continueAttack returns before
+        // continueDestroyBlock is reached, so holding buys no decrement there either.
+        int destroyDelay = vanillaDestroyDelay();
+        boolean cooling = BreakDelayPolicy.cooling(destroyDelay);
+        boolean holdThrough = BreakDelayPolicy.gateMayHold(destroyDelay);
+        boolean keyUpForWhitelist = releaseForWhitelist && !holdThrough;
+        boolean keyUpForFloor = releaseForFloor && !holdThrough;
+        boolean keyUpForStep = releaseForStep && !holdThrough;
         if (mc.options != null) {
             mc.options.keyAttack.setDown(
-                !breakPaused && !releaseForWhitelist && !releaseForFloor && !releaseForStep
+                !breakPaused && !keyUpForWhitelist && !keyUpForFloor && !keyUpForStep
                     && !breaker.attackLatched);
         }
-        recordBreakGate(breakPaused, releaseForWhitelist, releaseForFloor, releaseForStep);
+        recordBreakGate(breakPaused, keyUpForWhitelist, keyUpForFloor, keyUpForStep, cooling);
+    }
+
+    /**
+     * {@code MultiPlayerGameMode.destroyDelay} — ticks vanilla will refuse to advance any
+     * break. Zero when there is no game mode yet, which reads as "not cooling" and leaves
+     * every gate exactly as it was.
+     */
+    private int vanillaDestroyDelay() {
+        return mc.gameMode == null ? 0
+            : ((IMultiPlayerGameModeAccessor) mc.gameMode).getDestroyDelay();
+    }
+
+    /**
+     * Vanilla's accumulated break progress ON {@code pos}, or zero when the progress it holds
+     * belongs to some other block.
+     *
+     * <p>The position test is the whole of it: {@code destroyProgress} is a single field and
+     * asking it without asking {@code destroyBlockPos} would read a neighbour's part-done break
+     * as this target's, which is precisely the confusion the aim is being steadied to prevent.
+     */
+    private float vanillaProgressOn(BlockPos pos) {
+        if (mc.gameMode == null || pos == null) return 0f;
+        IMultiPlayerGameModeAccessor gm = (IMultiPlayerGameModeAccessor) mc.gameMode;
+        return pos.equals(gm.getDestroyBlockPos()) ? gm.getDestroyProgress() : 0f;
+    }
+
+    /**
+     * Notice a break that was thrown away part-done rather than finished.
+     *
+     * <p>Runs once per tick, before any gate: {@link #driveBreakGate} is reachable twice in a
+     * tick and a sample taken inside it would count one path twice and the other never — the
+     * same trap {@link #measureHeadStep} documents.
+     *
+     * <p>Nothing else can see this. Vanilla zeroes {@code destroyProgress} on a finished break
+     * and on an abort alike, and an abort is one released tick away at all times: with the
+     * attack key up, {@code Minecraft.continueAttack(false)} calls {@code stopDestroyBlock},
+     * which zeroes the progress standing on {@code destroyBlockPos} and sends ABORT to the
+     * server. On a mine the tool one-shots that costs a single tick and is invisible by right;
+     * on one it grinds it costs everything paid for the block so far, and the loss showed up
+     * nowhere on the diagnostics line.
+     */
+    private void sampleBreakProgress() {
+        if (mc.gameMode == null || mc.level == null) {
+            lastBreakPos = null;
+            lastBreakProgress = 0f;
+            return;
+        }
+        IMultiPlayerGameModeAccessor gm = (IMultiPlayerGameModeAccessor) mc.gameMode;
+        BlockPos now = gm.getDestroyBlockPos();
+        float progress = gm.getDestroyProgress();
+
+        // A tick of grinding off the ground is worth a fifth of one — vanilla divides the
+        // destroy progress by five when the player is airborne — and on a one-shot mine that
+        // is invisible by right, since a block whose ground delta is >= 5 still falls in the
+        // air. Counted, not acted on: a hop over a half-broken block is a movement decision
+        // and the number has to exist before it is worth changing one.
+        if (progress > 0f && cfg.diagnostics.get() && mc.player != null && !mc.player.onGround()) {
+            diag.airborneBreakTicks++;
+        }
+
+        if (lastBreakPos != null && cfg.diagnostics.get()) {
+            boolean stillThere = mc.level.getBlockState(lastBreakPos).getBlock() == lastBreakBlock;
+            boolean stillOnIt = progress > 0f && lastBreakPos.equals(now);
+            if (BreakDelayPolicy.abandoned(lastBreakProgress, stillThere, stillOnIt)) {
+                diag.progressAborts++;
+                diag.progressLostBlocks += BreakDelayPolicy.lostWork(lastBreakProgress);
+            }
+        }
+
+        if (progress > 0f && now != null) {
+            lastBreakPos = now.immutable();
+            lastBreakProgress = progress;
+            lastBreakBlock = mc.level.getBlockState(lastBreakPos).getBlock();
+        } else {
+            lastBreakPos = null;
+            lastBreakProgress = 0f;
+            lastBreakBlock = null;
+        }
     }
 
     /**
      * Whether the vertical brakes refuse the block the crosshair is resting on.
      *
-     * <p>Deliberately {@link FloorScopePolicy} and not a rule of its own: the candidate
+     * <p>Deliberately the selector's own rule and not one of its own: the candidate
      * set, the break gate and the body must refuse the same blocks, or the miner simply
      * does through one what it was forbidden through another. That is exactly how the
      * depth cap came to read {@code c100%} while the player sank a layer a second.
+     *
+     * <p><b>And it asked half of it for eleven days.</b> The rule grew a second half
+     * ({@link StepDownPolicy#mayMineFooting}, which spares the footing of the cell the body
+     * is creeping into while the layer dwell holds) and only the candidate set was taught
+     * it. So nothing aimed at that block and nothing stopped the sweep from grazing it
+     * either — and mining a feet-level face points the head at it by construction: the tick
+     * the face breaks, the ray carries on into the cell behind and lands on its floor. That
+     * is the reported «вскапывает блок ниже ног перед собой и падает в эту дыру». Both
+     * halves now live in {@link BelowFeetPolicy} and both callers ask it.
      */
     private boolean floorRefuses(BlockPos cross) {
         if (cross == null || mc.player == null) return false;
-        BlockPos feet = mc.player.blockPosition();
-        if (cross.getY() >= feet.getY()) return false;      // not the floor at all
-        return !FloorScopePolicy.mineable(
-            descent.floorAllowed(selector.findWalkTarget()),
-            cross.getX() == feet.getX() && cross.getZ() == feet.getZ(),
-            feet.getY() - cross.getY());
+        return !selector.stanceAllows(cross);
     }
 
     /**
@@ -1826,9 +1972,10 @@ public final class MinerStateMachine {
      * requirement drops the carve the moment the hop's floored feet Y leaves that layer, which
      * happens on the way UP, well before touchdown — not on landing. For the rest of the
      * flight the body is airborne over its own take-off column and nothing else in the gate
-     * names the step — {@link #floorRefuses} resolves {@code FloorScopePolicy.mineable} to
-     * <em>true</em> there, so it does not refuse either — while the attack key is still held
-     * and the sweep is still flying the head. One graze takes the step out from under the
+     * names the step — {@link #floorRefuses} may or may not refuse it, depending on where the
+     * airborne feet round to and on whether the dwell happens to be holding, so it protects
+     * nothing reliably — while the attack key is still held and the sweep is still flying the
+     * head. One graze takes the step out from under the
      * landing and the body drops back exactly where it started. So the arc carries the
      * protection for the rest of the flight; both fields below already hold exactly the right
      * values for exactly that window.
@@ -1897,7 +2044,8 @@ public final class MinerStateMachine {
      * the most recently suspected one. See {@link BreakGatePolicy}.
      */
     private void recordBreakGate(boolean breakPaused, boolean releaseForWhitelist,
-                                 boolean releaseForFloor, boolean releaseForStep) {
+                                 boolean releaseForFloor, boolean releaseForStep,
+                                 boolean cooling) {
         if (mc.player == null) return;
         BreakBlocker blocker = BreakGatePolicy.classify(
             breakPaused,
@@ -1908,7 +2056,8 @@ public final class MinerStateMachine {
             mc.mouseHandler != null && mc.mouseHandler.isMouseGrabbed(),
             mc.player.isUsingItem(),
             mc.player.getMainHandItem().has(DataComponents.PIERCING_WEAPON),
-            mc.hitResult != null && mc.hitResult.getType() == HitResult.Type.BLOCK);
+            mc.hitResult != null && mc.hitResult.getType() == HitResult.Type.BLOCK,
+            cooling);
         diag.blockedSinceBreak[blocker.ordinal()]++;
         if (cfg.diagnostics.get()) {
             diag.blocked[blocker.ordinal()]++;
@@ -2291,6 +2440,20 @@ public final class MinerStateMachine {
             ascent.hopWrittenOff();
             return false;
         }
+
+        // A hop over a break that is already paid for is the one take-off worth waiting out.
+        // Off the ground vanilla divides the destroy progress by five, and the arc moves the
+        // eye a block and a quarter in twelve ticks, which walks the crosshair off the target
+        // and zeroes what it had — the same loss GrindHoldPolicy steadies the head against,
+        // arriving by way of the body instead.
+        //
+        // Measured 2026-08-17, after the airborne mine-gate fix stopped the miner leaving
+        // MINING mid-flight: hop windows still carry 0.90 abandoned breaks each against 0.495
+        // over the session, and 28% of their ticks are airborne. Deferring costs nothing — the
+        // block is down within its own break time and the carve holds a 60-tick deadline —
+        // and it is a DEFERRAL, not a refusal: attempts and the carve are untouched, so the
+        // climb happens on the next tick that is not mid-break.
+        if (vanillaProgressOn(targetBlock) > 0f) return false;
 
         ClimbProbe.Ahead ahead = ClimbProbe.probe(mc.level, feet, travelTo(feet, carve.step()));
         if (!ClimbPolicy.climbHop(ahead.rise(), ahead.landingClear(), ahead.headroomClear(),

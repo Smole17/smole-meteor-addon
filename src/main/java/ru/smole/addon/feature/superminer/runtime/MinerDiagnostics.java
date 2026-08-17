@@ -1,10 +1,10 @@
 package ru.smole.addon.feature.superminer.runtime;
 
 import meteordevelopment.meteorclient.utils.player.ChatUtils;
-import net.minecraft.client.MinecraftClient;
-import net.minecraft.registry.Registries;
-import net.minecraft.util.math.BlockPos;
-import net.minecraft.util.math.MathHelper;
+import net.minecraft.client.Minecraft;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.BlockPos;
+import net.minecraft.util.Mth;
 import ru.smole.addon.SmoleAddon;
 import ru.smole.addon.feature.superminer.*;
 
@@ -36,7 +36,7 @@ import java.util.function.Supplier;
  */
 public final class MinerDiagnostics {
 
-    private final MinecraftClient mc = MinecraftClient.getInstance();
+    private final Minecraft mc = Minecraft.getInstance();
     private final MinerSettings cfg;
     private final DescentGovernor descent;
     private final MinerExclusions exclusions;
@@ -69,6 +69,7 @@ public final class MinerDiagnostics {
     public int candSum = 0;                    // sum of in-range candidate counts over mining ticks
     public int cappedTicks = 0;                // ticks the depth cap actively refused the floor
     public int dwellTicks = 0;                 // ticks the layer dwell held the floor
+    public int walkHoldTicks = 0;              // ticks walk-before-descend held the floor
     public int walkPastReachable = 0;          // times mine-vs-walk chose WALK with a reachable block present
     /**
      * Times the approach commitment held the walk on because the block in reach was
@@ -151,6 +152,21 @@ public final class MinerDiagnostics {
      *  the window boundary falls on an arbitrary tick and a blanked word reads as a
      *  state that never occurred. */
     public String roofState = CeilingStancePolicy.OFF_AIM;
+    /** The overhead shelf as {@code MinerStateMachine#ceilingGoal} sees it, held from the
+     *  last tick that asked — standable columns carrying mass, blocks of it in the body's
+     *  OWN column, and the horizontal distance to the nearest other column ({@code -1} when
+     *  there is none). Not cleared with the window, for the same reason {@link #roofState}
+     *  is not: the boundary lands on an arbitrary tick. */
+    public int shelfColumns = 0, shelfOwnBlocks = 0;
+    public double shelfAltDist = -1.0;
+
+    /** One tick of the shelf census — see {@code MinerStateMachine#recordCeilingShelf}. */
+    public void ceilingShelf(int columns, int ownBlocks, double altDist) {
+        if (!enabled()) return;
+        shelfColumns = columns;
+        shelfOwnBlocks = ownBlocks;
+        shelfAltDist = altDist;
+    }
     /** Layers actually gained this window — feet Y above the step it took off from.
      *  Written by {@code MinerStateMachine#tickStepHop}, on the tick its {@code HopArc}
      *  reports {@code Phase.LANDED} — deliberately NOT by {@code AscentGovernor}, whose own
@@ -233,13 +249,15 @@ public final class MinerDiagnostics {
     public int stuckExcluded = 0;              // unbreakable blocks excluded this window
     public int frontDrillTicks = 0;            // MINING ticks the front-drill preemption supplied the aim
     /**
-     * MINING ticks the sub-cube commit held the aim on a target smaller than a block
-     * (skull, slab, pot). Zero in an ordinary stone mine — nothing there is sub-cube —
-     * so a non-zero {@code sub} is the tell that the head is working decoration, and a
-     * {@code sub} that climbs while BPS stays flat is a small target the crosshair is
-     * on and the tool is not getting through. See {@code SubCubeAimPolicy}.
+     * MINING ticks the aim commit held the head on one target instead of sweeping past
+     * it — either a target smaller than a block (skull, slab, pot) or one the tool
+     * cannot take down in the single tick a pass gives it. Zero in a mine the tool
+     * one-shots, so a non-zero {@code cmt} is the tell that the head is grinding rather
+     * than mowing, and it should track {@code BPS x} the block's break time: {@code cmt}
+     * climbing while BPS stays flat is a target the crosshair is on and the tool is not
+     * getting through. See {@code AimCommitPolicy}.
      */
-    public int subCubeTicks = 0;
+    public int commitTicks = 0;
     public int reseeds = 0;                    // mid-episode sweep-face re-seeds (stale-face re-aims)
     // The worth veto, printed as "turn <refused>/<rescued>". Refused = the miner
     // walked away from the face; rescued = pick() vetoed its winner but the wider
@@ -329,6 +347,41 @@ public final class MinerDiagnostics {
      *  log says nothing more than this one did. */
     public String pinBlockId = null;
     public int pinDx, pinDy, pinDz;
+
+    /**
+     * Breaks abandoned part-done this window, and the work that went with them — in
+     * BLOCKS, since {@code destroyProgress} is already a fraction of one.
+     *
+     * <p>Printed on the {@code blk} token as {@code lost <n>/<blocks>}, and suppressed
+     * when zero: on a mine the tool one-shots it is structurally zero (no break ever
+     * spans two ticks) and an always-blank field on a line this long costs more than it
+     * tells.
+     *
+     * <p>The one loss no other counter can show. An abandoned break and a finished one
+     * look identical in vanilla's state — {@code destroyProgress} goes to zero for both —
+     * and an abandonment is one released tick away at all times, because
+     * {@code Minecraft.continueAttack(false)} calls {@code stopDestroyBlock}. Where a
+     * block falls in a single tick that is worth one tick and is invisible by right; where
+     * it takes twenty-four it is worth everything paid so far, and {@code blk flr 3} was
+     * the whole of what the line said about it. See
+     * {@link ru.smole.addon.feature.superminer.BreakDelayPolicy}.
+     */
+    public int progressAborts = 0;
+    public float progressLostBlocks = 0f;
+
+    /**
+     * Ticks a break was accumulating while the player was off the ground, where vanilla
+     * divides the progress by five ({@code BlockState.getDestroyProgress}).
+     *
+     * <p>Printed as {@code airbrk N} on the {@code blk} token, and the third hole in the
+     * grinding accounting. The existing {@code air %} counts airborne ticks over the whole
+     * window, which on a one-shot mine is all it needs to: a block whose ground delta is
+     * >= 5 still falls in one tick in the air, which is exactly what
+     * {@code BreakTier.INSTANT} means. On a mine the tool grinds, the same tick is worth a
+     * fifth of one, and nothing said so. A hop taken over a half-broken block is the case
+     * to watch.
+     */
+    public int airborneBreakTicks = 0;
 
     /** Per-reason census of sweep ticks that made no break progress. */
     public final int[] blocked = new int[BreakBlocker.values().length];
@@ -527,9 +580,9 @@ public final class MinerDiagnostics {
     public void hopRefused(BlockPos face) {
         if (!enabled()) return;
         hopsRefused++;
-        if (face == null || mc.world == null || mc.player == null) return;
-        BlockPos feet = mc.player.getBlockPos();
-        hopBlockId = Registries.BLOCK.getId(mc.world.getBlockState(face).getBlock()).toString();
+        if (face == null || mc.level == null || mc.player == null) return;
+        BlockPos feet = mc.player.blockPosition();
+        hopBlockId = BuiltInRegistries.BLOCK.getKey(mc.level.getBlockState(face).getBlock()).toString();
         hopDx = face.getX() - feet.getX();
         hopDy = face.getY() - feet.getY();
         hopDz = face.getZ() - feet.getZ();
@@ -556,15 +609,30 @@ public final class MinerDiagnostics {
         mineGateTaken = true;
         mineGate[gate.ordinal()]++;
         if (gate != MineGate.NO_CANDIDATE || offender == null
-                || mc.world == null || mc.player == null) {
+                || mc.level == null || mc.player == null) {
             return;
         }
-        BlockPos feet = mc.player.getBlockPos();
-        gateBlockId = Registries.BLOCK.getId(mc.world.getBlockState(offender).getBlock())
+        BlockPos feet = mc.player.blockPosition();
+        gateBlockId = BuiltInRegistries.BLOCK.getKey(mc.level.getBlockState(offender).getBlock())
             + " " + veto;
         gateDx = offender.getX() - feet.getX();
         gateDy = offender.getY() - feet.getY();
         gateDz = offender.getZ() - feet.getZ();
+    }
+
+    /**
+     * Per-reason tally of why the nearest scanned blocks all failed reachability, as
+     * {@code "pdn 6 occ 2"} — rendered inside the gate token as {@code nr[...]}.
+     *
+     * <p>{@link MineGate#NO_CANDIDATE} has named its own cause for a while;
+     * {@code NO_REACHABLE} never did, and it is the bigger of the two. See
+     * {@link BlockScanner#reachVeto}.
+     */
+    public String reachVetoTally = null;
+
+    /** Record the reach-veto tally for this window (last writer wins, like every offender tag). */
+    public void reachVetoes(String tally) {
+        if (enabled()) reachVetoTally = tally;
     }
 
     /** Re-arm the once-per-tick census latches. */
@@ -614,15 +682,15 @@ public final class MinerDiagnostics {
                 yMax = Math.max(yMax, py);
             }
             windowEndY = py;
-            if (mc.options != null && mc.options.jumpKey.isPressed()) jumpTicks++;
+            if (mc.options != null && mc.options.keyJump.isDown()) jumpTicks++;
             // Airborne share and TAKEOFFS, against the human's. The bot's `hop` token
             // counts only the step-up driver's own jumps; these count the body actually
             // leaving the ground, whatever put it there.
-            boolean onGround = mc.player.isOnGround();
+            boolean onGround = mc.player.onGround();
             if (!onGround) airTicks++;
             if (wasOnGround && !onGround) takeoffs++;
             wasOnGround = onGround;
-            float y = mc.player.getYaw(), p = mc.player.getPitch();
+            float y = mc.player.getYRot(), p = mc.player.getXRot();
             if (!havePitchRange) {
                 pitchMin = pitchMax = p;
                 havePitchRange = true;
@@ -631,7 +699,7 @@ public final class MinerDiagnostics {
                 pitchMax = Math.max(pitchMax, p);
             }
             if (haveLastLook) {
-                float dYaw = MathHelper.wrapDegrees(y - lastYaw);
+                float dYaw = Mth.wrapDegrees(y - lastYaw);
                 double step = Math.hypot(dYaw, p - lastPitch);
                 headTravelDeg += step;
                 // Unwrapped, so the sector the sweep actually works is a real range and
@@ -653,6 +721,7 @@ public final class MinerDiagnostics {
         lastState = state.get();
         if (descent.capped()) cappedTicks++;
         if (descent.dwelling()) dwellTicks++;
+        if (descent.walkHeld()) walkHoldTicks++;
 
         long elapsed = now - winStartMs;
         if (elapsed < 1000) return;
@@ -679,7 +748,7 @@ public final class MinerDiagnostics {
         int winTicks = miningTicks + walkingTicks + idleTicks;
         int capPct = winTicks > 0 ? cappedTicks * 100 / winTicks : 0;
         String depthStr = (capOn && descent.cycleTopY() != Integer.MIN_VALUE && mc.player != null)
-            ? (descent.cycleTopY() - mc.player.getBlockPos().getY()) + "/" + cfg.maxDescentDepth.get()
+            ? (descent.cycleTopY() - mc.player.blockPosition().getY()) + "/" + cfg.maxDescentDepth.get()
                 + " c" + capPct + "%"
             : offReason(bandGoverns, cfg.maxDescentDepth.get());
         // Layer-dwell readout: "<age>/<dwell> dw<pct>%" — how long the current layer
@@ -693,14 +762,31 @@ public final class MinerDiagnostics {
             ? Math.min(descent.layerAgeTicks(), dwellSet) + "/" + dwellSet
                 + " dw" + (winTicks > 0 ? dwellTicks * 100 / winTicks : 0) + "%"
             : offReason(bandGoverns, dwellSet);
+        // walk-before-descend readout, appended to the dwell token because it is the third
+        // brake on the same floor: "wh<pct>%" is the share of the window a walkable mass at
+        // or above the feet refused it. Depth climbing with wh0% is the veto never engaging;
+        // 0 BPS with wh100% is the veto holding for a mass the body cannot reach, and the
+        // walk exclusions are then the thing to read. Suppressed when the knob is off so the
+        // line never carries a permanently-zero field.
+        if (bandGoverns && cfg.walkBeforeDescend.get() > 0) {
+            dwellStr += " wh" + (winTicks > 0 ? walkHoldTicks * 100 / winTicks : 0) + "%";
+        }
         // Break-gate census: every sweep tick that made no progress, by reason.
         // Only non-zero blockers are listed (the line is already chat-width), and
         // "-" means the sweep was never gated this window — which itself rules the
         // whole class of "head sweeps, nothing breaks" bugs out for that second.
+        // `dly N` inside that census is vanilla's own post-break window — five ticks a
+        // block in which nothing can break, absent entirely from a one-shot mine and half
+        // the cycle on a mine the tool grinds. `lost n/blocks` is the other half of the
+        // grinding economy: breaks paid for and thrown away, which no counter on this line
+        // could show before. Both suppressed when zero.
         String blkStr = BreakGatePolicy.census(blocked)
             + BreakGatePolicy.typeTally(wlTypes)
             + BreakGatePolicy.offenderTag(wlBlockId, wlDx, wlDy, wlDz)
-            + (cursorGrabs > 0 ? " grab " + cursorGrabs : "");
+            + (cursorGrabs > 0 ? " grab " + cursorGrabs : "")
+            + (progressAborts > 0
+                ? String.format(" lost %d/%.1f", progressAborts, progressLostBlocks) : "")
+            + (airborneBreakTicks > 0 ? " airbrk " + airborneBreakTicks : "");
         // ...and what the head was TRYING to look at while that gate fired. Read as a
         // pair with `blk`: same block means the gate and the scan disagree about one
         // block, different block means the head is not where the aim asked. See the
@@ -720,6 +806,7 @@ public final class MinerDiagnostics {
         // achieved — the pair that tells a legitimate trek from a stand-spot vigil
         // waiting out the no-progress clock. See MineGate.
         String gateStr = MineGate.census(mineGate)
+            + (reachVetoTally == null ? "" : " nr[" + reachVetoTally + "]")
             + BreakGatePolicy.offenderTag(gateBlockId, gateDx, gateDy, gateDz);
         // Climb readout: hops taken / hops refused as unmountable, plus the last face
         // that refused one. The reported bug was jumping at things a vanilla jump can
@@ -765,9 +852,23 @@ public final class MinerDiagnostics {
         // 2026-08-04 side-by-side showed the two lines shared only three metrics: how long
         // the head sat somewhere nothing could break, the SHAPE of its motion rather than
         // the mean, how far off the mass it works is, and whether it climbs.
+        // `dead <gated>/<longest run> still<n>`: of the gated ticks, the ones the head spent
+        // motionless. That split is the diagnosis the 2026-08-07 session had to be
+        // reconstructed offline to get — gated ticks with a MOVING head are transit and are
+        // meant to be there, the same ticks with it STILL are the park DeadAimPolicy ends.
+        // `still` near the gated total is a head that never glides; `still 0` beside a live
+        // `dead` count means the shorter threshold is costing nothing and buying nothing.
         String deadStr = deadAim == null ? "-"
-            : deadAim.windowTicks() + "/" + deadAim.windowLongestRun();
+            : deadAim.windowTicks() + "/" + deadAim.windowLongestRun()
+                + (deadAim.windowStillTicks() > 0 ? " still" + deadAim.windowStillTicks() : "");
         String headShape = headStillTicks + "/" + headGlideTicks + "/" + headSnapTicks;
+        // The shelf rides on the roof word rather than taking a token of its own: it is only
+        // ever read beside that word, and on a line this long an always-present token that is
+        // blank most of the time costs more than it tells. Suppressed when nothing is
+        // overhead, which is the majority of windows.
+        String roofStr = shelfColumns == 0 ? roofState
+            : String.format("%s [%dc own%d alt%s]", roofState, shelfColumns, shelfOwnBlocks,
+                shelfAltDist < 0 ? "-" : String.format("%.1f", shelfAltDist));
         double meanDist = breakDistN > 0 ? breakDistSum / breakDistN : 0;
         double dY = (Double.isNaN(windowStartY) || Double.isNaN(windowEndY))
             ? 0 : windowEndY - windowStartY;
@@ -781,7 +882,7 @@ public final class MinerDiagnostics {
             + BreakGatePolicy.offenderTag(doorBlockId, doorDx, doorDy, doorDz);
         ChatUtils.info("[SM diag %.1fs] %.1f BPS (down %d / flat %d) | eases/blk %.1f snap %d/%d | "
                 + "head %.0f deg/s | "
-                + "stall %d | state M%d W%d I%d flips %d | shape %s | fwd %d%% ledge %d roof %d%% %s front %d%% sub %d reseed %d turn %s depth %s "
+                + "stall %d | state M%d W%d I%d flips %d | shape %s | fwd %d%% ledge %d roof %d%% %s front %d%% cmt %d reseed %d turn %s depth %s "
                 + "| dwell %s | cand~%.1f | stuck %d/%d | latch %d xtgt %d "
                 + "| dead %s | hd %s | yaw %.0f pitch %.0f..%.0f | spd %.1f b/s | dist %.1f "
                 + "| air %d%% jmp %d takeoff %d dY %+.1f Yrng %.1f "
@@ -789,8 +890,8 @@ public final class MinerDiagnostics {
             elapsed / 1000.0, bps, brokeDown, brokeFlat, easesPerBlock,
             snaps, transitions, headDegPerSec,
             stallTicks, miningTicks, walkingTicks, idleTicks,
-            stateFlips, shapeStr, fwdPct, ledgeHolds, roofPct, roofState,
-            frontPct, subCubeTicks, reseeds, turnStr,
+            stateFlips, shapeStr, fwdPct, ledgeHolds, roofPct, roofStr,
+            frontPct, commitTicks, reseeds, turnStr,
             depthStr, dwellStr,
             avgCand, stuckExcluded, exclusions.stuckSize(), latchTicks,
             noBlockTargetTicks, deadStr, headShape, yawMax - yawMin, pitchMin, pitchMax,
@@ -840,15 +941,18 @@ public final class MinerDiagnostics {
         // window boundary would hand the veto back to a head still parked on dead mass
         // once a second for as long as it lasted. See DeadAimPolicy#clearWindow.
         if (deadAim != null) deadAim.clearWindow();
-        stuckExcluded = frontDrillTicks = subCubeTicks = reseeds = turnRefusals = turnVetoRescued = 0;
+        stuckExcluded = frontDrillTicks = commitTicks = reseeds = turnRefusals = turnVetoRescued = 0;
         turnRefusedHarvest = turnRefusedAngle = 0f;
         turnVetoOffTicks = turnParkTicks = 0;
         headTravelDeg = 0;
         latchTicks = noBlockTargetTicks = cappedTicks = 0;
-        dwellTicks = pinFires = 0;
+        dwellTicks = walkHoldTicks = pinFires = 0;
         walkFrozenTicks = 0;
         hopsTaken = hopsRefused = 0;
         ascClimbs = ascAbandons = 0;
+        progressAborts = 0;
+        progressLostBlocks = 0f;
+        airborneBreakTicks = 0;
         wlBlockId = null;
         aimBlockId = null;
         aimOffDeg = 0f;
@@ -856,6 +960,7 @@ public final class MinerDiagnostics {
         wlTypes.clear();
         pinBlockId = null;
         gateBlockId = null;
+        reachVetoTally = null;
         hopBlockId = null;
         Arrays.fill(blocked, 0);
         Arrays.fill(walkBranch, 0);

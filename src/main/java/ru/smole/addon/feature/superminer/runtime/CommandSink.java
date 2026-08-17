@@ -2,7 +2,7 @@ package ru.smole.addon.feature.superminer.runtime;
 
 import meteordevelopment.meteorclient.commands.Commands;
 import meteordevelopment.meteorclient.utils.player.ChatUtils;
-import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.Minecraft;
 
 /**
  * The one place a configured command line becomes client traffic.
@@ -23,11 +23,11 @@ public final class CommandSink {
      * @param label what to call this list in the warning when a Meteor command throws
      */
     public static void send(String line, String label) {
-        MinecraftClient mc = MinecraftClient.getInstance();
+        Minecraft mc = Minecraft.getInstance();
         // Both sinks below need a network handler; Commands.dispatch reads the command
         // source off it. Without one the caller's sequence still advances and the module
         // still stands down — there is simply nobody to say it to.
-        if (mc.player == null || mc.getNetworkHandler() == null) return;
+        if (mc.player == null || mc.getConnection() == null) return;
 
         if (line.startsWith(".")) {
             try {

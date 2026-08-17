@@ -1,30 +1,30 @@
 package ru.smole.addon.pathfinder;
 
-import net.minecraft.block.AbstractSignBlock;
-import net.minecraft.block.Block;
-import net.minecraft.block.BlockState;
-import net.minecraft.block.Blocks;
-import net.minecraft.block.ButtonBlock;
-import net.minecraft.block.DoorBlock;
-import net.minecraft.block.FenceBlock;
-import net.minecraft.block.FenceGateBlock;
-import net.minecraft.block.PlantBlock;
-import net.minecraft.block.PressurePlateBlock;
-import net.minecraft.block.SlabBlock;
-import net.minecraft.block.StairsBlock;
-import net.minecraft.block.TallPlantBlock;
-import net.minecraft.block.TrapdoorBlock;
-import net.minecraft.block.WallBlock;
-import net.minecraft.client.MinecraftClient;
-import net.minecraft.fluid.FluidState;
-import net.minecraft.util.math.BlockPos;
-import net.minecraft.world.World;
+import net.minecraft.world.level.block.SignBlock;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.ButtonBlock;
+import net.minecraft.world.level.block.DoorBlock;
+import net.minecraft.world.level.block.FenceBlock;
+import net.minecraft.world.level.block.FenceGateBlock;
+import net.minecraft.world.level.block.VegetationBlock;
+import net.minecraft.world.level.block.PressurePlateBlock;
+import net.minecraft.world.level.block.SlabBlock;
+import net.minecraft.world.level.block.StairBlock;
+import net.minecraft.world.level.block.DoublePlantBlock;
+import net.minecraft.world.level.block.TrapDoorBlock;
+import net.minecraft.world.level.block.WallBlock;
+import net.minecraft.client.Minecraft;
+import net.minecraft.world.level.material.FluidState;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.Level;
 
 /**
  * Helper methods for movement calculations
  */
 public class MovementHelper {
-    private static final MinecraftClient mc = MinecraftClient.getInstance();
+    private static final Minecraft mc = Minecraft.getInstance();
 
     // Reused per calling thread for getCollisionShape in the accessor-backed
     // (worker) methods below: every solid cell examined during a search would
@@ -32,18 +32,18 @@ public class MovementHelper {
     // signature. Thread-local because the main thread also calls these statics.
     // Vanilla getCollisionShape reads the position immediately and never retains
     // it, so reusing a mutable is safe.
-    private static final ThreadLocal<BlockPos.Mutable> SHAPE_POS =
-        ThreadLocal.withInitial(BlockPos.Mutable::new);
+    private static final ThreadLocal<BlockPos.MutableBlockPos> SHAPE_POS =
+        ThreadLocal.withInitial(BlockPos.MutableBlockPos::new);
 
     /**
      * Check if a block can be walked through (is passable)
      */
     public static boolean canWalkThrough(BlockPos pos) {
-        if (mc.world == null) return false;
-        return canWalkThrough(mc.world, pos);
+        if (mc.level == null) return false;
+        return canWalkThrough(mc.level, pos);
     }
 
-    public static boolean canWalkThrough(World world, BlockPos pos) {
+    public static boolean canWalkThrough(Level world, BlockPos pos) {
         BlockState state = world.getBlockState(pos);
         Block block = state.getBlock();
 
@@ -65,24 +65,24 @@ public class MovementHelper {
         if (state.getCollisionShape(world, pos).isEmpty()) return true;
 
         // Flowers, grass, etc are passable
-        if (block instanceof PlantBlock) return true;
-        if (block instanceof TallPlantBlock) return true;
+        if (block instanceof VegetationBlock) return true;
+        if (block instanceof DoublePlantBlock) return true;
 
         // Open doors/gates are passable
         if (block instanceof DoorBlock) {
-            return state.get(DoorBlock.OPEN);
+            return state.getValue(DoorBlock.OPEN);
         }
         if (block instanceof FenceGateBlock) {
-            return state.get(FenceGateBlock.OPEN);
+            return state.getValue(FenceGateBlock.OPEN);
         }
 
         // Trapdoors are not passable (unless open and horizontal)
-        if (block instanceof TrapdoorBlock) {
+        if (block instanceof TrapDoorBlock) {
             return false;
         }
 
         // Signs, buttons, pressure plates are passable
-        if (block instanceof AbstractSignBlock) return true;
+        if (block instanceof SignBlock) return true;
         if (block instanceof ButtonBlock) return true;
         if (block instanceof PressurePlateBlock) return true;
 
@@ -91,7 +91,7 @@ public class MovementHelper {
     }
 
     /**
-     * {@link BlockStateAccessor}-backed mirror of {@link #canWalkThrough(World, BlockPos)},
+     * {@link BlockStateAccessor}-backed mirror of {@link #canWalkThrough(Level, BlockPos)},
      * reading through the cached snapshot accessor instead of the live world.
      */
     public static boolean canWalkThrough(BlockStateAccessor a, int x, int y, int z) {
@@ -105,19 +105,19 @@ public class MovementHelper {
         if (block == Blocks.POWDER_SNOW) return false;
         if (!state.getFluidState().isEmpty()) return false;
         if (state.getCollisionShape(a.view(), SHAPE_POS.get().set(x, y, z)).isEmpty()) return true;
-        if (block instanceof PlantBlock) return true;
-        if (block instanceof TallPlantBlock) return true;
-        if (block instanceof DoorBlock) return state.get(DoorBlock.OPEN);
-        if (block instanceof FenceGateBlock) return state.get(FenceGateBlock.OPEN);
-        if (block instanceof TrapdoorBlock) return false;
-        if (block instanceof AbstractSignBlock) return true;
+        if (block instanceof VegetationBlock) return true;
+        if (block instanceof DoublePlantBlock) return true;
+        if (block instanceof DoorBlock) return state.getValue(DoorBlock.OPEN);
+        if (block instanceof FenceGateBlock) return state.getValue(FenceGateBlock.OPEN);
+        if (block instanceof TrapDoorBlock) return false;
+        if (block instanceof SignBlock) return true;
         if (block instanceof ButtonBlock) return true;
         if (block instanceof PressurePlateBlock) return true;
         return false;
     }
 
     /**
-     * {@link BlockStateAccessor}-backed mirror of {@link #canStandOn(World, BlockPos)},
+     * {@link BlockStateAccessor}-backed mirror of {@link #canStandOn(Level, BlockPos)},
      * reading through the cached snapshot accessor instead of the live world.
      */
     public static boolean canStandOn(BlockStateAccessor a, int x, int y, int z) {
@@ -129,7 +129,7 @@ public class MovementHelper {
         if (block instanceof FenceBlock) return true;
         if (block instanceof WallBlock) return true;
         if (block instanceof SlabBlock) return true;
-        if (block instanceof StairsBlock) return true;
+        if (block instanceof StairBlock) return true;
         return true;
     }
 
@@ -137,11 +137,11 @@ public class MovementHelper {
      * Check if a block can be stood on (is solid)
      */
     public static boolean canStandOn(BlockPos pos) {
-        if (mc.world == null) return false;
-        return canStandOn(mc.world, pos);
+        if (mc.level == null) return false;
+        return canStandOn(mc.level, pos);
     }
 
-    public static boolean canStandOn(World world, BlockPos pos) {
+    public static boolean canStandOn(Level world, BlockPos pos) {
         BlockState state = world.getBlockState(pos);
         Block block = state.getBlock();
 
@@ -168,7 +168,7 @@ public class MovementHelper {
         }
 
         // Stairs are standable
-        if (block instanceof StairsBlock) {
+        if (block instanceof StairBlock) {
             return true;
         }
 
@@ -180,29 +180,29 @@ public class MovementHelper {
      * Check if player can fit at a position (2 blocks tall)
      */
     public static boolean canFitAt(BlockPos pos) {
-        if (mc.world == null) return false;
-        return canFitAt(mc.world, pos);
+        if (mc.level == null) return false;
+        return canFitAt(mc.level, pos);
     }
 
-    public static boolean canFitAt(World world, BlockPos pos) {
+    public static boolean canFitAt(Level world, BlockPos pos) {
         // Need 2 blocks of clearance for player
-        return canWalkThrough(world, pos) && canWalkThrough(world, pos.up());
+        return canWalkThrough(world, pos) && canWalkThrough(world, pos.above());
     }
 
     /**
      * Check if position is safe to stand at
      */
     public static boolean isSafeToStandAt(BlockPos pos) {
-        if (mc.world == null) return false;
-        return isSafeToStandAt(mc.world, pos);
+        if (mc.level == null) return false;
+        return isSafeToStandAt(mc.level, pos);
     }
 
-    public static boolean isSafeToStandAt(World world, BlockPos pos) {
+    public static boolean isSafeToStandAt(Level world, BlockPos pos) {
         // Must be able to fit at position
         if (!canFitAt(world, pos)) return false;
 
         // Must have solid ground below
-        if (!canStandOn(world, pos.down())) return false;
+        if (!canStandOn(world, pos.below())) return false;
 
         return true;
     }
@@ -211,11 +211,11 @@ public class MovementHelper {
      * Check if we can walk from one position to adjacent position
      */
     public static boolean canWalkTo(BlockPos from, BlockPos to) {
-        if (mc.world == null) return false;
-        return canWalkTo(mc.world, from, to);
+        if (mc.level == null) return false;
+        return canWalkTo(mc.level, from, to);
     }
 
-    public static boolean canWalkTo(World world, BlockPos from, BlockPos to) {
+    public static boolean canWalkTo(Level world, BlockPos from, BlockPos to) {
         // Target must be safe to stand at
         if (!isSafeToStandAt(world, to)) return false;
 
@@ -240,19 +240,19 @@ public class MovementHelper {
      * Calculate fall distance from a position
      */
     public static int getFallDistance(BlockPos pos) {
-        if (mc.world == null) return 0;
-        return getFallDistance(mc.world, pos);
+        if (mc.level == null) return 0;
+        return getFallDistance(mc.level, pos);
     }
 
-    public static int getFallDistance(World world, BlockPos pos) {
+    public static int getFallDistance(Level world, BlockPos pos) {
         int fall = 0;
-        BlockPos check = pos.down();
+        BlockPos check = pos.below();
         while (!canStandOn(world, check) && fall < 256) {
             // A block we can neither stand on nor pass through is a hazard or
             // obstruction (lava, fire, cobweb, closed trapdoor...): no landing.
             if (!canWalkThrough(world, check)) return Integer.MAX_VALUE;
             fall++;
-            check = check.down();
+            check = check.below();
         }
         return fall;
     }

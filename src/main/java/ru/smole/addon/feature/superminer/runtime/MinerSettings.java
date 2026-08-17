@@ -3,8 +3,8 @@ package ru.smole.addon.feature.superminer.runtime;
 import meteordevelopment.meteorclient.renderer.ShapeMode;
 import meteordevelopment.meteorclient.settings.*;
 import meteordevelopment.meteorclient.utils.misc.Keybind;
-import net.minecraft.block.Block;
-import net.minecraft.util.math.BlockPos;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.core.BlockPos;
 import ru.smole.addon.feature.superminer.ListMode;
 import ru.smole.addon.feature.superminer.MineMode;
 import ru.smole.addon.feature.superminer.failsafe.FailsafeReaction;
@@ -81,6 +81,8 @@ public final class MinerSettings {
     public final Setting<Boolean> allowJump;
     public final Setting<Integer> maxDescentDepth;
     public final Setting<Integer> layerDwellTicks;
+    public final Setting<Integer> descendLeftoverMax;
+    public final Setting<Integer> walkBeforeDescend;
     public final Setting<Boolean> useSneak;
     public final Setting<Boolean> returnToArea;
     public final Setting<Boolean> pauseMiningWhileMoving;
@@ -249,7 +251,7 @@ public final class MinerSettings {
         pos1 = sgArea.add(new BlockPosSetting.Builder()
             .name("pos-1")
             .description("First corner of the mining area.")
-            .defaultValue(BlockPos.ORIGIN)
+            .defaultValue(BlockPos.ZERO)
             .visible(useArea::get)
             .build()
         );
@@ -257,7 +259,7 @@ public final class MinerSettings {
         pos2 = sgArea.add(new BlockPosSetting.Builder()
             .name("pos-2")
             .description("Second corner of the mining area.")
-            .defaultValue(BlockPos.ORIGIN)
+            .defaultValue(BlockPos.ZERO)
             .visible(useArea::get)
             .build()
         );
@@ -360,6 +362,24 @@ public final class MinerSettings {
             .description("How long (in ticks, 20 = 1s) the bot works a layer before dropping to the next, WHILE that layer still has reachable blocks left at or above your feet. max-descent-depth says how DEEP it may go and nothing said how FAST: with no brake the bot drills six layers in a second and strands itself at a worked-out bottom. Once the layer is spent within reach the dwell lifts at once and the bot digs down instead of trekking after the last scattered blocks - chasing crumbs is the slower answer and it is not what a player does. A short hard gap (12 ticks) between layers always applies, so the plunge stays impossible either way. 0 disables the brake. Sweep mode only.")
             .defaultValue(60)
             .min(0).max(400).sliderRange(0, 200)
+            .visible(() -> feetBandGoverns())
+            .build()
+        );
+
+        descendLeftoverMax = sgPathfinder.add(new IntSetting.Builder()
+            .name("descend-leftover-max")
+            .description("How many still-reachable blocks at or above your feet may be left before the bot gives up on them and digs down instead. This was a hardcoded 3 and it is the reason it dug down with blocks in arm's reach: three blocks you can already hit is not 'the layer is done'. 0 (default) means the reach has to be genuinely empty first, so the sides always win. Raise it to write off that many leftovers per layer - 3 restores the old behaviour. The layer dwell reads the same count, so its hold lifts exactly when descent wants to act. Sweep mode only.")
+            .defaultValue(0)
+            .min(0).max(8).sliderRange(0, 8)
+            .visible(() -> feetBandGoverns())
+            .build()
+        );
+
+        walkBeforeDescend = sgPathfinder.add(new IntSetting.Builder()
+            .name("walk-before-descend")
+            .description("Blocks. While a REAL mass (not a lone straggler) at or above your feet sits within this far, the bot walks over and mines it instead of taking the ground out from under itself. Without it the only thing that ever vetoed the floor was a mass inside ~2.7 blocks, so a face five blocks to the side was simply ignored and the bot sank. Mass BELOW the feet never holds the floor - that is what you descend into. A mass it cannot actually get to is written off by the walk exclusions within a few seconds and the hold lifts on its own. 0 disables it (old behaviour). Sweep mode only.")
+            .defaultValue(8)
+            .min(0).max(16).sliderRange(0, 16)
             .visible(() -> feetBandGoverns())
             .build()
         );

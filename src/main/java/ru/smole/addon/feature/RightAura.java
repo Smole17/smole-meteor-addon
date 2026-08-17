@@ -1,5 +1,8 @@
 package ru.smole.addon.feature;
 
+import net.minecraft.world.phys.EntityHitResult;
+import net.minecraft.world.entity.EntityTypes;
+import ru.smole.addon.compat.EntityAgeTest;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -30,25 +33,25 @@ import meteordevelopment.meteorclient.utils.player.PlayerUtils;
 import meteordevelopment.meteorclient.utils.player.Rotations;
 import meteordevelopment.meteorclient.utils.world.TickRate;
 import meteordevelopment.orbit.EventHandler;
-import net.minecraft.entity.Entity;
-import net.minecraft.entity.EntityType;
-import net.minecraft.entity.LivingEntity;
-import net.minecraft.entity.Tameable;
-import net.minecraft.entity.mob.EndermanEntity;
-import net.minecraft.entity.mob.ZombifiedPiglinEntity;
-import net.minecraft.entity.passive.AnimalEntity;
-import net.minecraft.entity.passive.WolfEntity;
-import net.minecraft.entity.player.PlayerEntity;
-import net.minecraft.item.AxeItem;
-import net.minecraft.item.ItemStack;
-import net.minecraft.item.MaceItem;
-import net.minecraft.item.TridentItem;
-import net.minecraft.network.packet.c2s.play.UpdateSelectedSlotC2SPacket;
-import net.minecraft.registry.tag.ItemTags;
-import net.minecraft.util.Hand;
-import net.minecraft.util.math.Box;
-import net.minecraft.util.math.MathHelper;
-import net.minecraft.world.GameMode;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.OwnableEntity;
+import net.minecraft.world.entity.monster.EnderMan;
+import net.minecraft.world.entity.monster.zombie.ZombifiedPiglin;
+import net.minecraft.world.entity.animal.Animal;
+import net.minecraft.world.entity.animal.wolf.Wolf;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.AxeItem;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.MaceItem;
+import net.minecraft.world.item.TridentItem;
+import net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket;
+import net.minecraft.tags.ItemTags;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.util.Mth;
+import net.minecraft.world.level.GameType;
 import ru.smole.addon.SmoleAddon;
 
 public class RightAura extends Module {
@@ -107,7 +110,7 @@ public class RightAura extends Module {
             .name("entities")
             .description("Entities to attack.")
             .onlyAttackable()
-            .defaultValue(EntityType.PLAYER)
+            .defaultValue(EntityTypes.PLAYER)
             .build()
     );
 
@@ -146,10 +149,10 @@ public class RightAura extends Module {
             .build()
     );
 
-    private final Setting<KillAura.EntityAge> mobAgeFilter = sgTargeting.add(new EnumSetting.Builder<KillAura.EntityAge>()
+    private final Setting<EntityAgeTest> mobAgeFilter = sgTargeting.add(new EnumSetting.Builder<EntityAgeTest>()
             .name("mob-age-filter")
             .description("Determines the age of the mobs to target (baby, adult, or both).")
-            .defaultValue(KillAura.EntityAge.Adult)
+            .defaultValue(EntityAgeTest.Adult)
             .build()
     );
 
@@ -245,20 +248,20 @@ public class RightAura extends Module {
 
     @EventHandler
     private void onTick(TickEvent.Pre event) {
-        if (!mc.player.isAlive() || PlayerUtils.getGameMode() == GameMode.SPECTATOR) return;
-        if (pauseOnUse.get() && (mc.interactionManager.isBreakingBlock() || mc.player.isUsingItem())) return;
-        if (onlyOnClick.get() && !mc.options.attackKey.isPressed()) return;
+        if (!mc.player.isAlive() || PlayerUtils.getGameMode() == GameType.SPECTATOR) return;
+        if (pauseOnUse.get() && (mc.gameMode.isDestroying() || mc.player.isUsingItem())) return;
+        if (onlyOnClick.get() && !mc.options.keyAttack.isDown()) return;
         if (TickRate.INSTANCE.getTimeSinceLastTick() >= 1f && pauseOnLag.get()) return;
         if (pauseOnCA.get() && Modules.get().get(CrystalAura.class).isActive() && Modules.get().get(CrystalAura.class).kaTimer > 0) return;
 
         if (onlyOnLook.get()) {
-            Entity targeted = mc.targetedEntity;
+            Entity targeted = mc.crosshairPickEntity;
 
             if (targeted == null) return;
             if (!entityCheck(targeted)) return;
 
             targets.clear();
-            targets.add(mc.targetedEntity);
+            targets.add(mc.crosshairPickEntity);
         } else {
             targets.clear();
             TargetUtils.getList(targets, this::entityCheck, priority.get(), maxTargets.get());
@@ -277,10 +280,10 @@ public class RightAura extends Module {
         if (autoSwitch.get()) {
             Predicate<ItemStack> predicate = switch (weapon.get()) {
                 case Axe -> stack -> stack.getItem() instanceof AxeItem;
-                case Sword -> stack -> stack.isIn(ItemTags.SWORDS);
+                case Sword -> stack -> stack.is(ItemTags.SWORDS);
                 case Mace -> stack -> stack.getItem() instanceof MaceItem;
                 case Trident -> stack -> stack.getItem() instanceof TridentItem;
-                case All -> stack -> stack.getItem() instanceof AxeItem || stack.isIn(ItemTags.SWORDS) || stack.getItem() instanceof MaceItem || stack.getItem() instanceof TridentItem;
+                case All -> stack -> stack.getItem() instanceof AxeItem || stack.is(ItemTags.SWORDS) || stack.getItem() instanceof MaceItem || stack.getItem() instanceof TridentItem;
                 default -> o -> true;
             };
             FindItemResult weaponResult = InvUtils.findInHotbar(predicate);
@@ -301,7 +304,7 @@ public class RightAura extends Module {
 
     @EventHandler
     private void onSendPacket(PacketEvent.Send event) {
-        if (event.packet instanceof UpdateSelectedSlotC2SPacket) {
+        if (event.packet instanceof ServerboundSetCarriedItemPacket) {
             switchTimer = switchDelay.get();
         }
     }
@@ -310,13 +313,13 @@ public class RightAura extends Module {
         if (entity.equals(mc.player) || entity.equals(mc.getCameraEntity())) {
             return false;
         }
-        if ((entity instanceof LivingEntity livingEntity && livingEntity.isDead()) || !entity.isAlive()) return false;
+        if ((entity instanceof LivingEntity livingEntity && livingEntity.isDeadOrDying()) || !entity.isAlive()) return false;
 
-        Box hitbox = entity.getBoundingBox();
+        AABB hitbox = entity.getBoundingBox();
         if (!PlayerUtils.isWithin(
-                MathHelper.clamp(mc.player.getX(), hitbox.minX, hitbox.maxX),
-                MathHelper.clamp(mc.player.getY(), hitbox.minY, hitbox.maxY),
-                MathHelper.clamp(mc.player.getZ(), hitbox.minZ, hitbox.maxZ),
+                Mth.clamp(mc.player.getX(), hitbox.minX, hitbox.maxX),
+                Mth.clamp(mc.player.getY(), hitbox.minY, hitbox.maxY),
+                Mth.clamp(mc.player.getZ(), hitbox.minZ, hitbox.maxZ),
                 range.get()
         )) return false;
 
@@ -324,21 +327,21 @@ public class RightAura extends Module {
         if (ignoreNamed.get() && entity.hasCustomName()) return false;
         if (!PlayerUtils.canSeeEntity(entity) && !PlayerUtils.isWithin(entity, wallsRange.get())) return false;
         if (ignoreTamed.get()) {
-            if (entity instanceof Tameable tameable
+            if (entity instanceof OwnableEntity tameable
                     && tameable.getOwner() != null
-                    && tameable.getOwner().getUuid().equals(mc.player.getUuid())
+                    && tameable.getOwner().getUUID().equals(mc.player.getUUID())
             ) return false;
         }
         if (ignorePassive.get()) {
-            if (entity instanceof EndermanEntity enderman && !enderman.isAngry()) return false;
-            if (entity instanceof ZombifiedPiglinEntity piglin && !piglin.isAttacking()) return false;
-            if (entity instanceof WolfEntity wolf && !wolf.isAttacking()) return false;
+            if (entity instanceof EnderMan enderman && !enderman.isAngry()) return false;
+            if (entity instanceof ZombifiedPiglin piglin && !piglin.isAggressive()) return false;
+            if (entity instanceof Wolf wolf && !wolf.isAggressive()) return false;
         }
-        if (entity instanceof PlayerEntity player) {
+        if (entity instanceof Player player) {
             if (player.isCreative()) return false;
             if (!Friends.get().shouldAttack(player)) return false;
         }
-        if (entity instanceof AnimalEntity animal) {
+        if (entity instanceof Animal animal) {
             return switch (mobAgeFilter.get()) {
                 case Baby -> animal.isBaby();
                 case Adult -> !animal.isBaby();
@@ -362,24 +365,24 @@ public class RightAura extends Module {
                 hitTimer++;
                 return false;
             } else return true;
-        } else return mc.player.getAttackCooldownProgress(delay) >= 1;
+        } else return mc.player.getAttackStrengthScale(delay) >= 1;
     }
 
     private void click(Entity target) {
         if (rotation.get() == KillAura.RotationMode.OnHit) Rotations.rotate(Rotations.getYaw(target), Rotations.getPitch(target, Target.Body));
 
-        mc.interactionManager.interactEntity(mc.player, target, Hand.MAIN_HAND);
+        mc.gameMode.interact(mc.player, target, new EntityHitResult(target), InteractionHand.MAIN_HAND);
 
         hitTimer = 0;
     }
 
     private boolean itemInHand() {
         return switch (weapon.get()) {
-            case Axe -> mc.player.getMainHandStack().getItem() instanceof AxeItem;
-            case Sword -> mc.player.getMainHandStack().isIn(ItemTags.SWORDS);
-            case Mace -> mc.player.getMainHandStack().getItem() instanceof MaceItem;
-            case Trident -> mc.player.getMainHandStack().getItem() instanceof TridentItem;
-            case All -> mc.player.getMainHandStack().getItem() instanceof AxeItem || mc.player.getMainHandStack().isIn(ItemTags.SWORDS) || mc.player.getMainHandStack().getItem() instanceof MaceItem || mc.player.getMainHandStack().getItem() instanceof TridentItem;
+            case Axe -> mc.player.getMainHandItem().getItem() instanceof AxeItem;
+            case Sword -> mc.player.getMainHandItem().is(ItemTags.SWORDS);
+            case Mace -> mc.player.getMainHandItem().getItem() instanceof MaceItem;
+            case Trident -> mc.player.getMainHandItem().getItem() instanceof TridentItem;
+            case All -> mc.player.getMainHandItem().getItem() instanceof AxeItem || mc.player.getMainHandItem().is(ItemTags.SWORDS) || mc.player.getMainHandItem().getItem() instanceof MaceItem || mc.player.getMainHandItem().getItem() instanceof TridentItem;
             default -> true;
         };
     }

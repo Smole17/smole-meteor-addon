@@ -10,7 +10,7 @@ package ru.smole.addon.feature.superminer;
  * body-level preference ({@link SweepPassPolicy#PREFERRED_WEIGHT}, {@code FrontDrillPolicy})
  * eats it as fast as the face produces it, so what is left overhead is an overhang.
  *
- * <p><b>The geometry.</b> With feet at {@code F} and the cell ahead {@code A = F.offset(travel)},
+ * <p><b>The geometry.</b> With feet at {@code F} and the cell ahead {@code A = F.relative(travel)},
  * gaining a layer needs exactly this:
  *
  * <ul>

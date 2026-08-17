@@ -4,12 +4,12 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
-import net.minecraft.block.Block;
-import net.minecraft.nbt.NbtElement;
-import net.minecraft.nbt.NbtList;
-import net.minecraft.nbt.NbtString;
-import net.minecraft.registry.Registries;
-import net.minecraft.util.Identifier;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.nbt.Tag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.StringTag;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.Identifier;
 
 /**
  * NBT encode/decode helpers shared by the custom settings codecs in this package.
@@ -23,22 +23,22 @@ final class NbtCodecs {
 
     private NbtCodecs() {}
 
-    static NbtList encodeBlocks(List<Block> blocks) {
-        NbtList list = new NbtList();
+    static ListTag encodeBlocks(List<Block> blocks) {
+        ListTag list = new ListTag();
         for (Block block : blocks) {
-            list.add(NbtString.of(Registries.BLOCK.getId(block).toString()));
+            list.add(StringTag.valueOf(BuiltInRegistries.BLOCK.getKey(block).toString()));
         }
         return list;
     }
 
-    static List<Block> decodeBlocks(NbtList list) {
+    static List<Block> decodeBlocks(ListTag list) {
         List<Block> result = new ArrayList<>();
-        for (NbtElement element : list) {
+        for (Tag element : list) {
             String id = element.asString().orElse("");
             if (id.isEmpty()) continue;
             Identifier ident = Identifier.tryParse(id);
             if (ident == null) continue;
-            Block block = Registries.BLOCK.get(ident);
+            Block block = BuiltInRegistries.BLOCK.getValue(ident);
             if (block != null) result.add(block);
         }
         return result;

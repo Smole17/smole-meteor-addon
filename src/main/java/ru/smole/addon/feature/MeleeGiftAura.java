@@ -1,5 +1,6 @@
 package ru.smole.addon.feature;
 
+import net.minecraft.world.entity.EntityTypes;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -21,16 +22,16 @@ import meteordevelopment.meteorclient.utils.entity.TargetUtils;
 import meteordevelopment.meteorclient.utils.player.PlayerUtils;
 import meteordevelopment.meteorclient.utils.world.TickRate;
 import meteordevelopment.orbit.EventHandler;
-import net.minecraft.component.DataComponentTypes;
-import net.minecraft.entity.Entity;
-import net.minecraft.entity.EntityType;
-import net.minecraft.entity.decoration.DisplayEntity.ItemDisplayEntity;
-import net.minecraft.entity.decoration.DisplayEntity.ItemDisplayEntity.Data;
-import net.minecraft.item.ItemStack;
-import net.minecraft.item.PlayerHeadItem;
-import net.minecraft.util.math.Box;
-import net.minecraft.util.math.MathHelper;
-import net.minecraft.world.GameMode;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.Display.ItemDisplay;
+import net.minecraft.world.entity.Display.ItemDisplay.ItemRenderState;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.PlayerHeadItem;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.util.Mth;
+import net.minecraft.world.level.GameType;
 import ru.smole.addon.SmoleAddon;
 
 public class MeleeGiftAura extends Module {
@@ -138,10 +139,10 @@ public class MeleeGiftAura extends Module {
 
     @EventHandler
     private void onTick(TickEvent.Pre event) {
-        if (!mc.player.isAlive() || PlayerUtils.getGameMode() == GameMode.SPECTATOR) {
+        if (!mc.player.isAlive() || PlayerUtils.getGameMode() == GameType.SPECTATOR) {
             return;
         }
-        if (pauseOnUse.get() && (mc.interactionManager.isBreakingBlock()
+        if (pauseOnUse.get() && (mc.gameMode.isDestroying()
                 || mc.player.isUsingItem())) {
             return;
         }
@@ -166,25 +167,25 @@ public class MeleeGiftAura extends Module {
     }
 
     private boolean entityCheck(Entity entity) {
-        if (entity.getType() != EntityType.ITEM_DISPLAY) {
+        if (entity.getType() != EntityTypes.ITEM_DISPLAY) {
             return false;
         }
 
-        Box hitbox = entity.getBoundingBox();
+        AABB hitbox = entity.getBoundingBox();
         if (!PlayerUtils.isWithin(
-                MathHelper.clamp(mc.player.getX(), hitbox.minX, hitbox.maxX),
-                MathHelper.clamp(mc.player.getY(), hitbox.minY, hitbox.maxY),
-                MathHelper.clamp(mc.player.getZ(), hitbox.minZ, hitbox.maxZ),
+                Mth.clamp(mc.player.getX(), hitbox.minX, hitbox.maxX),
+                Mth.clamp(mc.player.getY(), hitbox.minY, hitbox.maxY),
+                Mth.clamp(mc.player.getZ(), hitbox.minZ, hitbox.maxZ),
                 range.get()
         )) {
             return false;
         }
 
-        if (!(entity instanceof ItemDisplayEntity display)) {
+        if (!(entity instanceof ItemDisplay display)) {
             return false;
         }
 
-        Data data = display.getData();
+        ItemRenderState data = display.itemRenderState();
 
         if (data == null) {
             return false;
@@ -195,7 +196,7 @@ public class MeleeGiftAura extends Module {
             return false;
         }
 
-        PropertyMap properties = itemStack.get(DataComponentTypes.PROFILE).getGameProfile()
+        PropertyMap properties = itemStack.get(DataComponents.PROFILE).partialProfile()
                 .properties();
         String textureValue = properties.get("textures").stream().findFirst().get().value();
 
@@ -216,7 +217,7 @@ public class MeleeGiftAura extends Module {
                 return true;
             }
         } else {
-            return mc.player.getAttackCooldownProgress(delay) >= 1;
+            return mc.player.getAttackStrengthScale(delay) >= 1;
         }
     }
 
@@ -226,7 +227,7 @@ public class MeleeGiftAura extends Module {
             return;
         }
 
-        mc.interactionManager.attackEntity(mc.player, interaction);
+        mc.gameMode.attack(mc.player, interaction);
 
         hitTimer = 0;
     }
@@ -239,8 +240,8 @@ public class MeleeGiftAura extends Module {
     }
 
     private Entity foundInteraction(Entity entity) {
-        return TargetUtils.get(target -> target.getType() == EntityType.INTERACTION
-                        && entity.squaredDistanceTo(target) <= 1,
+        return TargetUtils.get(target -> target.getType() == EntityTypes.INTERACTION
+                        && entity.distanceToSqr(target) <= 1,
                 priority.get());
     }
 

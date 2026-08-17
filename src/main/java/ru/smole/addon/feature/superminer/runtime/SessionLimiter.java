@@ -65,6 +65,26 @@ public final class SessionLimiter {
         return budget.elapsedMs(nowMs);
     }
 
+    /**
+     * Hand the budget back by hand.
+     *
+     * <p>The only door out of the accumulate-across-toggles rule that
+     * {@link SessionLimitPolicy} exists to enforce, which is why it is a button in the
+     * module's GUI and not something an ordinary toggle can reach: stopping and starting
+     * still must not buy a fresh session, but the operator who knows the last three hours
+     * were a reconnect loop rather than mining should not have to wait them out.
+     *
+     * <p>Cancels a shutdown already under way as well. Pressed while the end-of-session
+     * commands are being typed, the question being answered is "should this session
+     * stop?", and the answer is no; leaving {@code spent} set would otherwise forfeit the
+     * fresh budget at the very next deactivation.
+     */
+    public void resetBudget(long nowMs) {
+        sequence = null;
+        spent = false;
+        budget.reset(nowMs);
+    }
+
     public Status tick(long nowMs) {
         if (sequence == null) {
             long limitMs = (long) (cfg.sessionLimitHours.get() * MS_PER_HOUR);

@@ -13,10 +13,9 @@ package ru.smole.addon.feature.superminer;
  * beliefs formed tens of blocks below, and the reported symptom is the module
  * standing perfectly still and then starting to mine "after a couple of seconds".
  *
- * <p>Area mode has had this event all along — {@code LayerPlanner} re-picks the
- * layer, clears the walk exclusions and forces a rescan the moment the player is off
- * the current band, with "mine reset teleports, falls" written in the comment. This
- * is the same event for the mode that never got one.
+ * <p>Layer mining used to carry this event for area mode alone — its planner re-picked
+ * the band, cleared the walk exclusions and forced a rescan the moment the player was
+ * lifted off it. That mode is gone; this is the same event, for every mode.
  *
  * <h2>Why a packet AND a distance</h2>
  * The packet alone is too eager: {@code PlayerPositionLookS2CPacket} is also how an
@@ -29,8 +28,20 @@ package ru.smole.addon.feature.superminer;
  * <p>Together they are unambiguous. A packet plus {@link #SERVER_MOVE_BLOCKS} says
  * the server moved us and it was not a correction. Past
  * {@link #UNEXPLAINED_BLOCKS} no vanilla tick can have produced the displacement at
- * all, so it counts on its own — that is the backstop for a world swap, a proxy hop,
- * or simply a packet shape this addon does not translate.
+ * all, so it counts on its own — that is the backstop for a proxy hop or simply a
+ * packet shape this addon does not translate.
+ *
+ * <h2>Why the world is asked too, and not left to the distance</h2>
+ * Displacement was once the whole of this test, and a world change was assumed to fall
+ * out of the unexplained bar. It does not: a warp to another world can land on the
+ * SAME coordinates, which is zero blocks travelled and total invalidation at the same
+ * time. The gap was a live bug rather than a theoretical one — the descent's depth
+ * baseline stayed anchored to the world we left, the cap then read the new world's
+ * floor as tens of blocks past its limit and refused it for good, and Sweep dropped
+ * every below-feet candidate and never pressed the attack key again until the operator
+ * toggled the module. So the world is compared directly, exactly as the failsafe
+ * layer's own probe does, and the distance rules below decide only what happens WITHIN
+ * one world.
  *
  * <p>Pure so it can be unit-tested without Minecraft classes. The flag is written on
  * the netty thread and read on the client thread, which is the whole reason
@@ -83,6 +94,8 @@ public final class RelocationWatch {
 
     private double lastX, lastY, lastZ;
     private boolean anchored;
+    /** The world the anchor was taken in, as an opaque key. */
+    private String worldKey;
 
     /**
      * The server sent us a position. Netty thread: stamp a flag and nothing else.
@@ -100,16 +113,39 @@ public final class RelocationWatch {
      * can return early — or the anchor goes stale and a walk taken while a screen was
      * open is read as a teleport once the module resumes.
      *
+     * @param worldKey the world we are in right now, as an opaque key. Null or blank
+     *                 is ignored outright — {@code mc.world} is briefly null around a
+     *                 disconnect, and recording that as the current world would make
+     *                 the first tick back in the SAME world read as a change.
      * @return true when the body was relocated since the previous poll
      */
-    public boolean poll(double x, double y, double z) {
+    public boolean poll(String worldKey, double x, double y, double z) {
         boolean flagged = serverMoved;
         serverMoved = false;
+
+        boolean worldChanged = observeWorld(worldKey);
 
         if (!anchored) {          // nothing to compare against yet: this IS the anchor
             anchor(x, y, z);
             anchored = true;
             return false;
+        }
+
+        // A world change is a relocation whatever the displacement says, and this is
+        // the case the displacement rules below CANNOT see: a warp to another world
+        // that lands on the same coordinates moves the body zero blocks while making
+        // every belief in the module stale at once. The depth baseline is the one that
+        // bites — held from the world we left, the cap reads the new world's floor as
+        // tens of blocks past its limit and refuses it for good, which drops every
+        // below-feet candidate and leaves the attack key unpressed until the operator
+        // toggles the module.
+        //
+        // Re-anchored rather than measured: coordinates in two worlds are not
+        // commensurable, so comparing the arrival against the world we left would only
+        // fire a second, phantom relocation on the following tick.
+        if (worldChanged) {
+            anchor(x, y, z);
+            return true;
         }
 
         double dy = y - lastY;
@@ -125,10 +161,30 @@ public final class RelocationWatch {
         return flagged && moved >= SERVER_MOVE_BLOCKS && !fall;
     }
 
-    /** Fresh activation / world change: forget the anchor so the next poll re-arms it. */
+    /** Fresh activation: forget the anchor so the next poll re-arms it. A world change
+     *  needs no such call — {@link #poll} answers it itself. */
     public void reset() {
         serverMoved = false;
         anchored = false;
+        worldKey = null;
+    }
+
+    /**
+     * Record the world we are in and say whether it changed.
+     *
+     * <p>The first sighting is not a change — it is the observation that primes the
+     * watch — and an absent key is no information at all, so it leaves the stored one
+     * alone rather than overwriting it with nothing.
+     */
+    private boolean observeWorld(String key) {
+        if (key == null || key.isBlank()) return false;
+        if (worldKey == null) {
+            worldKey = key;
+            return false;
+        }
+        if (worldKey.equals(key)) return false;
+        worldKey = key;
+        return true;
     }
 
     private void anchor(double x, double y, double z) {

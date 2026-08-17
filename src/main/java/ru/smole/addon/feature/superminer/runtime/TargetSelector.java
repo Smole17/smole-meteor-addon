@@ -1,10 +1,10 @@
 package ru.smole.addon.feature.superminer.runtime;
 
-import net.minecraft.block.BlockState;
-import net.minecraft.client.MinecraftClient;
-import net.minecraft.util.math.BlockPos;
-import net.minecraft.util.math.Direction;
-import net.minecraft.util.math.Vec3d;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.client.Minecraft;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.world.phys.Vec3;
 import ru.smole.addon.feature.superminer.*;
 
 import java.util.ArrayList;
@@ -60,7 +60,7 @@ public final class TargetSelector {
     private static final float MINING_COEF = 3.0f;
     private static final float DISTANCE_COEF = 0.3f;
 
-    private final MinecraftClient mc = MinecraftClient.getInstance();
+    private final Minecraft mc = Minecraft.getInstance();
     private final MinerSettings cfg;
     private final BlockScanner scanner;
     private final DescentGovernor descent;
@@ -153,10 +153,34 @@ public final class TargetSelector {
         return walkTargetViable;
     }
 
+    /**
+     * Whether a mass worth walking to is holding the floor shut this tick — the
+     * {@code walk-before-descend} veto, bound into {@code DescentGovernor#walkHeld}.
+     *
+     * <p>Lives here because the walk target and its viability do. {@link #findWalkTarget()}
+     * is memoized per tick and also refreshes {@code walkTargetViable}, so this is a couple
+     * of comparisons however many times the governor asks.
+     *
+     * @see DigDownPolicy#walkMassHolds for why a self-clearing input is what keeps this
+     *      from becoming the 2026-07-09 descend-nearby-radius lock
+     */
+    public boolean walkMassHoldsFloor() {
+        if (mc.player == null) return false;
+        double hold = cfg.walkBeforeDescend.get();
+        if (hold <= 0) return false;              // early-out: skip the walk-target scan entirely
+        BlockPos target = findWalkTarget();
+        double distSq = target == null ? 0.0
+            : mc.player.getEyePosition().distanceToSqr(Vec3.atCenterOf(target));
+        return DigDownPolicy.walkMassHolds(
+            target != null, walkTargetViable,
+            mc.player.blockPosition().getY(), target == null ? 0 : target.getY(),
+            distSq, hold * hold);
+    }
+
     private boolean isNearMass(BlockPos target) {
         if (mc.player == null) return true;
         double gate = cfg.nearMassGate();
-        return mc.player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(target)) <= gate * gate;
+        return mc.player.getEyePosition().distanceToSqr(Vec3.atCenterOf(target)) <= gate * gate;
     }
     /**
      * Enough reachable blocks in reach that sweeping right here beats walking
@@ -170,10 +194,10 @@ public final class TargetSelector {
      * exposed edge. See {@link DigDownPolicy}.
      */
     private boolean hasLocalMass(BlockPos walkTarget) {
-        if (mc.player == null || mc.world == null) return false;
+        if (mc.player == null || mc.level == null) return false;
 
-        Vec3d eyePos = mc.player.getEyePos();
-        BlockPos playerPos = mc.player.getBlockPos();
+        Vec3 eyePos = mc.player.getEyePosition();
+        BlockPos playerPos = mc.player.blockPosition();
         // Count only blocks within the snug gate, not the full mining range: a
         // mass clipping the far edge of reach while walking forward must not
         // trip MINING. Doing so mined the leading crescent, walked a hair, and
@@ -192,8 +216,8 @@ public final class TargetSelector {
 
         for (BlockPos pos : scanner.blocks) {
             if (pos.getY() < minCountedY) continue;
-            Vec3d blockCenter = Vec3d.ofCenter(pos);
-            if (eyePos.squaredDistanceTo(blockCenter) > gateSq) continue;
+            Vec3 blockCenter = Vec3.atCenterOf(pos);
+            if (eyePos.distanceToSqr(blockCenter) > gateSq) continue;
 
             BlockEval e = scanner.evalAt(playerPos, pos);
             if (e.state.isAir() || e.hardness < 0) continue;
@@ -221,13 +245,13 @@ public final class TargetSelector {
         return stuckOverrideTick;
     }
     private boolean computeStuckOverride() {
-        if (mc.player == null || mc.world == null || exclusions.stuckSize() == 0) return false;
-        Vec3d eyePos = mc.player.getEyePos();
-        BlockPos playerPos = mc.player.getBlockPos();
+        if (mc.player == null || mc.level == null || exclusions.stuckSize() == 0) return false;
+        Vec3 eyePos = mc.player.getEyePosition();
+        BlockPos playerPos = mc.player.blockPosition();
         double rangeSq = cfg.range.get() * cfg.range.get();
         boolean sawExcluded = false;
         for (BlockPos pos : scanner.blocks) {
-            if (eyePos.squaredDistanceTo(Vec3d.ofCenter(pos)) > rangeSq) continue;
+            if (eyePos.distanceToSqr(Vec3.atCenterOf(pos)) > rangeSq) continue;
             BlockEval e = scanner.evalAt(playerPos, pos);
             if (e.state.isAir() || e.hardness < 0 || e.breakDelta <= 0f || !e.accessible) continue;
             if (scanner.visibleAimPoint(pos) == null) continue;
@@ -246,7 +270,7 @@ public final class TargetSelector {
         if (reachable == null || mc.player == null) return false;
         if (walkTarget == null) return true;
 
-        boolean upper = reachable.getY() >= mc.player.getBlockPos().getY();
+        boolean upper = reachable.getY() >= mc.player.blockPosition().getY();
         if (upper) {
             // Non-Sweep: strict nearest-first — any at/above block is mined before
             // trekking (skip the pricey mass passes). Sweep is speed-first: a thin
@@ -283,7 +307,7 @@ public final class TargetSelector {
             // would terminate on the crescent the arm just reaches. Keep closing
             // until the working gate, where hasLocalMass takes over on its own.
             // See ApproachCommitPolicy.
-            double reachDist = mc.player.getEyePos().distanceTo(Vec3d.ofCenter(reachable));
+            double reachDist = mc.player.getEyePosition().distanceTo(Vec3.atCenterOf(reachable));
             if (ApproachCommitPolicy.keepClosing(thereCluster, reachDist, cfg.nearMassGate())) {
                 if (cfg.diagnostics.get()) diag.approachHolds++;
                 return false;
@@ -323,12 +347,12 @@ public final class TargetSelector {
      *  pocket we can't currently walk-target" (keep working). */
     private int nearbyMineableCount() {
         if (mc.player == null) return 0;
-        Vec3d eye = mc.player.getEyePos();
+        Vec3 eye = mc.player.getEyePosition();
         double r = cfg.range.get() * 1.5;
         double rSq = r * r;
         int n = 0;
         for (BlockPos pos : scanner.blocks) {
-            if (eye.squaredDistanceTo(Vec3d.ofCenter(pos)) <= rSq && ++n >= CRUMB_STOP_MIN) {
+            if (eye.distanceToSqr(Vec3.atCenterOf(pos)) <= rSq && ++n >= CRUMB_STOP_MIN) {
                 return n;
             }
         }
@@ -350,27 +374,72 @@ public final class TargetSelector {
     private boolean stanceAllows(BlockPos pos, BlockPos playerPos,
                                  boolean digDownAllowed, boolean dwelling) {
         if (pos.getY() >= playerPos.getY()) return true;
-        // A refused descent refuses the SINKING COLUMN, not every low block in reach.
-        // Applying it to both is what bored the 1x2 corridor: the brakes deleted the
-        // whole low ring, the workspace shrank to the scan band's feet..feet+3, and
-        // passage-first plus the forward creep collapsed that to the walkable slot.
-        // See FloorScopePolicy.
-        if (!FloorScopePolicy.mineable(digDownAllowed,
-                pos.getX() == playerPos.getX() && pos.getZ() == playerPos.getZ(),
-                playerPos.getY() - pos.getY())) return false;
-        // ...and do not dig the ground out from under the body's own path while the
-        // dwell says this layer is unfinished. This is the descent PACE, moved off the
-        // body: holding the creep back paced it perfectly and cost a third of the
-        // throughput doing it. See StepDownPolicy.
-        return StepDownPolicy.mayMineFooting(inWalkPath(pos, playerPos), dwelling);
+        // Both halves — the scoped descent permission and the spared footing — asked
+        // through the one definition the break gate asks as well. See BelowFeetPolicy
+        // for what asking only the first half cost.
+        return BelowFeetPolicy.mineable(digDownAllowed,
+            pos.getX() == playerPos.getX() && pos.getZ() == playerPos.getZ(),
+            playerPos.getY() - pos.getY(),
+            inWalkPath(pos, playerPos),
+            dwelling);
+    }
+
+    /**
+     * The same question, resolved against the live world for a caller that has no candidate
+     * pass to hang it on — the break gate.
+     *
+     * <p>The gate needs it because the sweep does not break what it aims at: it breaks what
+     * the crosshair crosses with the attack key held down, so a block this method refuses is
+     * one graze away from breaking anyway. It costs the two governor reads a candidate pass
+     * would have hoisted, once per tick. @see BelowFeetPolicy
+     */
+    public boolean stanceAllows(BlockPos pos) {
+        if (pos == null || mc.player == null) return true;
+        BlockPos playerPos = mc.player.blockPosition();
+        if (pos.getY() >= playerPos.getY()) return true;
+        return stanceAllows(pos, playerPos, descent.floorAllowed(findWalkTarget()), descent.dwelling());
+    }
+
+    /**
+     * The step a committed carve is sparing — refused here for exactly the reason
+     * {@code MinerStateMachine#stepRefuses} refuses it at the break gate.
+     *
+     * <p><b>The bug this closes.</b> {@link BreakBlocker#STEP}'s javadoc says "nothing aims
+     * at it — the carve targets the three cells around it", and that was true of the CARVE
+     * branch of the aim chain and of nothing else. The step is a wanted block like any other
+     * (in the reported mine, a {@code tnt}), and it is by construction the nearest block
+     * dead ahead at feet level — which is the top pick for {@code FrontDrillPolicy} and, with
+     * a turn cost of ~0, the highest-value pass {@link SweepPassPolicy#pick} can score. So
+     * the sweep committed to it, the gate refused it, and the attack key stayed up for the
+     * whole carve-and-hop episode.
+     *
+     * <p>Measured 2026-08-07: 24 windows carried a {@code step} gate tick and averaged
+     * 10.0 BPS against the session's 14.0; the session's only two 0.0 BPS seconds were both
+     * {@code asc hop} with {@code step 20/20} — every mining tick of the second refused —
+     * one of them with 31 candidates in reach. That is the reported «смотрит наверх,
+     * вскапывает блоки и думает 1-2 секунды»: the carve cells sit at {@code feet+2}, so
+     * clearing them IS looking up, and the dead second is what follows.
+     *
+     * <p>Deliberately asked of {@link AscentGovernor} rather than re-derived, and applied
+     * through this one method rather than at each loop: the aim pool, the MINING gate and
+     * the breakthrough door must refuse the same block, or the miner does through one what
+     * it was forbidden through another — the same sentence {@link #stanceAllows} carries,
+     * and the same failure.
+     *
+     * <p>Bounded by the carve's own deadline, so a step can never be barred for longer than
+     * the commitment that is sparing it.
+     */
+    private boolean sparedStep(BlockPos pos) {
+        AscentGovernor.Carve carve = ascent.carve();
+        return carve != null && pos.equals(carve.step());
     }
 
     public List<SweepAimController.Candidate> collectAimCandidates() {
         List<SweepAimController.Candidate> candidates = new ArrayList<>();
-        if (mc.player == null || mc.world == null) return candidates;
+        if (mc.player == null || mc.level == null) return candidates;
 
-        Vec3d eyePos = mc.player.getEyePos();
-        BlockPos playerPos = mc.player.getBlockPos();
+        Vec3 eyePos = mc.player.getEyePosition();
+        BlockPos playerPos = mc.player.blockPosition();
         double rangeSq = cfg.range.get() * cfg.range.get();
 
         // Top-down: blocks below the feet are the floor the player stands
@@ -392,9 +461,10 @@ public final class TargetSelector {
             if (isStuckSkipped(pos)) continue; // won't break — skip (unless it's all that's left)
             boolean below = pos.getY() < playerPos.getY();
             if (!stanceAllows(pos, playerPos, digDownAllowed, dwelling)) continue;
+            if (sparedStep(pos)) continue;
 
-            Vec3d blockCenter = Vec3d.ofCenter(pos);
-            double distSq = eyePos.squaredDistanceTo(blockCenter);
+            Vec3 blockCenter = Vec3.atCenterOf(pos);
+            double distSq = eyePos.distanceToSqr(blockCenter);
             if (distSq > rangeSq) continue;
             // Descending: abandon the scattered upper crumbs beyond arm's reach
             // (the allowed <20% remnant). A crumb still snug at the feet is mined
@@ -411,7 +481,7 @@ public final class TargetSelector {
             // The sweep aims at the exact point the visibility raycast passed,
             // so the crosshair is guaranteed to land on this block and not on
             // whatever is in front of it.
-            Vec3d aimPoint = scanner.visibleAimPoint(pos);
+            Vec3 aimPoint = scanner.visibleAimPoint(pos);
             if (aimPoint == null) continue;
 
             int breakTicks = e.breakTicks;
@@ -446,11 +516,11 @@ public final class TargetSelector {
         if (candidates.isEmpty()) {
             BlockPos door = breakthroughDoor();
             if (door != null) {
-                Vec3d doorAim = scanner.visibleAimPoint(door);
+                Vec3 doorAim = scanner.visibleAimPoint(door);
                 if (doorAim != null) {
                     candidates.add(new SweepAimController.Candidate(
                         door.asLong(), head.yawTo(doorAim, door), head.pitchTo(doorAim),
-                        0f, scanner.evalAt(mc.player.getBlockPos(), door).breakTicks));
+                        0f, scanner.evalAt(mc.player.blockPosition(), door).breakTicks));
                 }
             }
         }
@@ -473,10 +543,10 @@ public final class TargetSelector {
      * count it is {@link #hasMineableCandidate}.
      */
     public boolean hasOrdinaryCandidate() {
-        if (mc.player == null || mc.world == null) return false;
+        if (mc.player == null || mc.level == null) return false;
 
-        Vec3d eyePos = mc.player.getEyePos();
-        BlockPos playerPos = mc.player.getBlockPos();
+        Vec3 eyePos = mc.player.getEyePosition();
+        BlockPos playerPos = mc.player.blockPosition();
         double rangeSq = cfg.range.get() * cfg.range.get();
         // Mirror collectAimCandidates' descend gating so MINING is only entered
         // on a block the sweep will actually keep (else it flaps MINING<->WALKING
@@ -493,13 +563,14 @@ public final class TargetSelector {
             // must agree block for block or MINING is entered on candidates the sweep
             // then drops, which is the MINING<->WALKING flap this method prevents.
             if (!stanceAllows(pos, playerPos, digDownAllowed, dwelling)) continue;
-            double distSq = eyePos.squaredDistanceTo(Vec3d.ofCenter(pos));
+            if (sparedStep(pos)) continue;
+            double distSq = eyePos.distanceToSqr(Vec3.atCenterOf(pos));
             if (distSq > rangeSq) continue;
             if (descend && !below && distSq > nearGateSq) continue;
 
-            BlockState blockState = mc.world.getBlockState(pos);
-            if (blockState.isAir() || blockState.getHardness(mc.world, pos) < 0) continue;
-            if (blockState.calcBlockBreakingDelta(mc.player, mc.world, pos) <= 0f) continue;
+            BlockState blockState = mc.level.getBlockState(pos);
+            if (blockState.isAir() || blockState.getDestroySpeed(mc.level, pos) < 0) continue;
+            if (blockState.getDestroyProgress(mc.player, mc.level, pos) <= 0f) continue;
             if (!BlockScanner.isBlockAccessible(playerPos, pos)) continue;
             if (scanner.visibleAimPoint(pos) == null) continue;
 
@@ -562,7 +633,7 @@ public final class TargetSelector {
     }
 
     private BlockPos computeBreakthroughDoor() {
-        if (mc.player == null || mc.world == null) return null;
+        if (mc.player == null || mc.level == null) return null;
         // Budget first: on a spent episode this is the whole cost of the feature.
         if (!BreakthroughPolicy.mayOpen(true, doorsOpened)) return null;
         // ...then the dead end. hasOrdinaryCandidate, NOT hasMineableCandidate — the
@@ -572,8 +643,8 @@ public final class TargetSelector {
         // pass just filled.
         if (hasOrdinaryCandidate()) return null;
 
-        Vec3d eyePos = mc.player.getEyePos();
-        BlockPos playerPos = mc.player.getBlockPos();
+        Vec3 eyePos = mc.player.getEyePosition();
+        BlockPos playerPos = mc.player.blockPosition();
         double rangeSq = cfg.range.get() * cfg.range.get();
         boolean descend = descent.descendNow();
         boolean digDownAllowed = descent.floorAllowed(findWalkTarget());
@@ -587,7 +658,7 @@ public final class TargetSelector {
             // block the sweep would drop anyway buys nothing and spends budget.
             if (isStuckSkipped(pos)) continue;
             if (!stanceAllows(pos, playerPos, digDownAllowed, dwelling)) continue;
-            double distSq = eyePos.squaredDistanceTo(Vec3d.ofCenter(pos));
+            double distSq = eyePos.distanceToSqr(Vec3.atCenterOf(pos));
             if (distSq > rangeSq) continue;
             if (descend && pos.getY() >= playerPos.getY() && distSq > nearGateSq) continue;
             BlockEval e = scanner.evalAt(playerPos, pos);
@@ -613,22 +684,21 @@ public final class TargetSelector {
      * protection the user asked for, and overriding any of it would be doing through
      * the breakthrough what the miner is forbidden through the sweep.
      */
-    private boolean doorWorkable(BlockPos door, BlockPos playerPos, Vec3d eyePos,
+    private boolean doorWorkable(BlockPos door, BlockPos playerPos, Vec3 eyePos,
                                  double rangeSq, boolean digDownAllowed, boolean dwelling) {
         // Held the crosshair on it and it did not break: server-protected, and it will
         // not break this time either.
         if (exclusions.stuckExcluded(door.asLong())) return false;
         // The user drew a box. A door outside it is someone else's block.
         if (!scanner.insideArea(door)) return false;
-        if (eyePos.squaredDistanceTo(Vec3d.ofCenter(door)) > rangeSq) return false;
+        if (eyePos.distanceToSqr(Vec3.atCenterOf(door)) > rangeSq) return false;
         BlockEval e = scanner.evalAt(playerPos, door);
         if (e.state.isAir() || e.hardness < 0 || e.breakDelta <= 0f || !e.accessible) return false;
         // Descent brakes: a door under the feet is still the ground under the feet.
         if (!stanceAllows(door, playerPos, digDownAllowed, dwelling)) return false;
         // The step a committed carve is sparing. Taking it out drops the landing and the
         // body falls back exactly where it started. See AscentGovernor.
-        AscentGovernor.Carve carve = ascent.carve();
-        if (carve != null && door.equals(carve.step())) return false;
+        if (sparedStep(door)) return false;
         // And it has to be aimable itself, or this trades one unreachable block for
         // another. A second layer of wall is opened by the NEXT dead-end tick, on the
         // next unit of budget — never by recursing here.
@@ -656,10 +726,13 @@ public final class TargetSelector {
      */
     public String candidateVeto(BlockPos pos) {
         if (pos == null) return "nopos";
-        if (mc.player == null || mc.world == null) return "noworld";
+        if (mc.player == null || mc.level == null) return "noworld";
 
-        BlockPos playerPos = mc.player.getBlockPos();
+        BlockPos playerPos = mc.player.blockPosition();
         if (isStuckSkipped(pos)) return "stuck";
+        // hasOrdinaryCandidate refuses the spared step right after the stance; without it
+        // this mirror answers "-" for the one block a committed carve depends on surviving.
+        if (sparedStep(pos)) return "step";
 
         boolean below = pos.getY() < playerPos.getY();
         // Mirrors the real filter, scoping included — a diagnostic that reports "floor" for
@@ -671,16 +744,16 @@ public final class TargetSelector {
         if (below && !StepDownPolicy.mayMineFooting(inWalkPath(pos, playerPos), descent.dwelling()))
             return "path";
 
-        double distSq = mc.player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(pos));
+        double distSq = mc.player.getEyePosition().distanceToSqr(Vec3.atCenterOf(pos));
         if (distSq > cfg.range.get() * cfg.range.get()) return "range";
 
         double nearGateSq = cfg.nearMassGate() * cfg.nearMassGate();
         if (descent.descendNow() && !below && distSq > nearGateSq) return "descend";
 
-        BlockState state = mc.world.getBlockState(pos);
+        BlockState state = mc.level.getBlockState(pos);
         if (state.isAir()) return "air";
-        if (state.getHardness(mc.world, pos) < 0) return "unbreakable";
-        if (state.calcBlockBreakingDelta(mc.player, mc.world, pos) <= 0f) return "tool";
+        if (state.getDestroySpeed(mc.level, pos) < 0) return "unbreakable";
+        if (state.getDestroyProgress(mc.player, mc.level, pos) <= 0f) return "tool";
         if (!BlockScanner.isBlockAccessible(playerPos, pos)) return "access";
         if (scanner.visibleAimPoint(pos) == null) return "aim";
         return "-";
@@ -699,9 +772,52 @@ public final class TargetSelector {
         if (playerPos.getY() - pos.getY() != 1) return false;
         double dx = pos.getX() + 0.5 - mc.player.getX();
         double dz = pos.getZ() + 0.5 - mc.player.getZ();
-        double yawRad = Math.toRadians(mc.player.getYaw());
+        double yawRad = Math.toRadians(mc.player.getYRot());
         double forward = dx * -Math.sin(yawRad) + dz * Math.cos(yawRad);
         return StepDownPolicy.inPath(forward, Math.sqrt(dx * dx + dz * dz));
+    }
+
+    /**
+     * Diagnostics only: which {@link #findBestReachableBlock} filter refuses {@code pos}, in
+     * that method's own evaluation order, or {@code "-"} when it would be accepted.
+     *
+     * <p><b>Not {@link #candidateVeto}, and confusing the two cost a round.</b> That mirror
+     * is of {@link #hasOrdinaryCandidate}, which carries the descent stance, the spared step
+     * and a tool test this method does not — and lacks the airborne insta-break ban, which
+     * this method does. Wiring it to {@code nr} therefore reported vetoes that never fired
+     * and hid the one that did: 68 % of probes came back {@code "-"}. See
+     * {@link ReachVetoPolicy} for the measurement.
+     *
+     * <p>The two {@code continue}s in the loop that are NOT filters — {@code bestIsUpper &&
+     * !upper} and {@code distSq >= bestDistSq} — are ranking skips, and both require a block
+     * to have been accepted already, so neither can contribute to a null. They are correctly
+     * absent here.
+     */
+    public String reachableVeto(BlockPos pos) {
+        if (pos == null) return "nopos";
+        if (mc.player == null || mc.level == null) return "noworld";
+
+        BlockPos playerPos = mc.player.blockPosition();
+        double rangeSq = cfg.range.get() * cfg.range.get();
+        double distSq = mc.player.getEyePosition().distanceToSqr(Vec3.atCenterOf(pos));
+        boolean upper = pos.getY() >= playerPos.getY();
+        boolean descend = descent.descendNow();
+        double nearGateSq = cfg.nearMassGate() * cfg.nearMassGate();
+        // Water and ladders are not "mid-air": the player holds position and mines fine
+        // there. Same three terms, same order, as the selector's own `airborne`.
+        boolean airborne = !mc.player.onGround()
+            && !mc.player.isInWater() && !mc.player.onClimbable();
+
+        BlockEval e = scanner.evalAt(playerPos, pos);
+        return ReachVetoPolicy.veto(
+            isStuckSkipped(pos),
+            distSq > rangeSq,
+            descend && upper && distSq > nearGateSq,
+            e.state.isAir(),
+            e.hardness < 0,
+            airborne && e.breakDelta < 1.0F,
+            !e.accessible,
+            !scanner.reachableFromEye(pos));
     }
 
     public BlockPos findBestReachableBlock() {
@@ -714,16 +830,16 @@ public final class TargetSelector {
      *   airborne blips, or every hop would release LMB and reset progress.
      */
     public BlockPos findBestReachableBlock(boolean gateAirborne) {
-        if (mc.player == null || mc.world == null || scanner.blocks.isEmpty()) return null;
+        if (mc.player == null || mc.level == null || scanner.blocks.isEmpty()) return null;
 
-        Vec3d eyePos = mc.player.getEyePos();
-        BlockPos playerPos = mc.player.getBlockPos();
+        Vec3 eyePos = mc.player.getEyePosition();
+        BlockPos playerPos = mc.player.blockPosition();
         double rangeSq = cfg.range.get() * cfg.range.get();
         // Water and ladders are not "mid-jump": the player holds position and
         // mines fine there (break delta is penalized ~5x afloat and would
         // wrongly fail the insta check forever).
-        boolean airborne = gateAirborne && !mc.player.isOnGround()
-            && !mc.player.isTouchingWater() && !mc.player.isClimbing();
+        boolean airborne = gateAirborne && !mc.player.onGround()
+            && !mc.player.isInWater() && !mc.player.onClimbable();
 
         BlockPos best = null;
         double bestDistSq = Double.MAX_VALUE;
@@ -743,8 +859,8 @@ public final class TargetSelector {
             boolean upper = pos.getY() >= playerPos.getY();
             if (bestIsUpper && !upper) continue;
 
-            Vec3d blockCenter = Vec3d.ofCenter(pos);
-            double distSq = eyePos.squaredDistanceTo(blockCenter);
+            Vec3 blockCenter = Vec3.atCenterOf(pos);
+            double distSq = eyePos.distanceToSqr(blockCenter);
             if (distSq > rangeSq) continue;
             if (descend && upper && distSq > nearGateSq) continue;
             if (upper == bestIsUpper && distSq >= bestDistSq) continue;
@@ -796,7 +912,7 @@ public final class TargetSelector {
         // blocks ago and walks past mass that has since become much closer. Re-scan on a
         // real move; the tick cache and the age cap still keep the O(n*125) scan rare.
         boolean movedSinceCache = walkTargetCachedAtX != Double.MAX_VALUE
-            && mc.player.squaredDistanceTo(walkTargetCachedAtX, mc.player.getY(), walkTargetCachedAtZ)
+            && mc.player.distanceToSqr(walkTargetCachedAtX, mc.player.getY(), walkTargetCachedAtZ)
                > WALK_TARGET_RESCAN_DISTSQ;
         if (walkTargetCached != null
             && ++walkTargetCacheAge <= WALK_TARGET_CACHE_TICKS
@@ -835,8 +951,8 @@ public final class TargetSelector {
      * {@code mc.player != null} and a non-empty {@code scanner.blocks}.
      */
     private BlockPos scanWalkTarget() {
-        Vec3d eyePos = mc.player.getEyePos();
-        BlockPos playerPos = mc.player.getBlockPos();
+        Vec3 eyePos = mc.player.getEyePosition();
+        BlockPos playerPos = mc.player.blockPosition();
         // Best among viable masses (cluster >= MIN_VIABLE_CLUSTER) and its
         // no-jump variant; plus a fallback over ANY candidate so lone stragglers
         // are still eventually mined when no real mass remains. See WalkTargetPolicy.
@@ -846,7 +962,7 @@ public final class TargetSelector {
         double bestNoJumpScore = -Double.MAX_VALUE;
         BlockPos fallback = null;
         double fallbackScore = -Double.MAX_VALUE;
-        BlockPos.Mutable probe = new BlockPos.Mutable();
+        BlockPos.MutableBlockPos probe = new BlockPos.MutableBlockPos();
 
         for (BlockPos pos : scanner.blocks) {
             if (exclusions.walkExcluded(pos.asLong())) continue;
@@ -866,7 +982,7 @@ public final class TargetSelector {
                     }
                 }
             }
-            double dist = Math.sqrt(eyePos.squaredDistanceTo(Vec3d.ofCenter(pos)));
+            double dist = Math.sqrt(eyePos.distanceToSqr(Vec3.atCenterOf(pos)));
             // Nearest-among-viable, capped-density scoring (was cluster - dist*0.5,
             // which let a far dense mass beat a near sparse one ~9-18x).
             double score = WalkTargetPolicy.score(cluster, dist);
@@ -916,7 +1032,7 @@ public final class TargetSelector {
      */
     private int clusterAround(BlockPos pos) {
         if (pos == null) return 0;
-        BlockPos.Mutable probe = new BlockPos.Mutable();
+        BlockPos.MutableBlockPos probe = new BlockPos.MutableBlockPos();
         int n = 0;
         for (int dx = -2; dx <= 2; dx++) {
             for (int dy = -2; dy <= 2; dy++) {
@@ -929,26 +1045,26 @@ public final class TargetSelector {
         return n;
     }
     private boolean hasAirNeighbor(BlockPos pos) {
-        if (mc.world == null) return true;
+        if (mc.level == null) return true;
         for (Direction d : Direction.values()) {
-            if (mc.world.getBlockState(pos.offset(d)).isAir()) return true;
+            if (mc.level.getBlockState(pos.relative(d)).isAir()) return true;
         }
         return false;
     }
     public BlockPos findNextTarget(BlockPos targetBlock) {
         BlockPos nextTarget = null;
-        if (mc.player == null || mc.world == null || targetBlock == null) return null;
+        if (mc.player == null || mc.level == null || targetBlock == null) return null;
 
-        Vec3d eyePos = mc.player.getEyePos();
-        BlockPos playerPos = mc.player.getBlockPos();
+        Vec3 eyePos = mc.player.getEyePosition();
+        BlockPos playerPos = mc.player.blockPosition();
         double rangeSq = cfg.range.get() * cfg.range.get();
         double bestDistSq = Double.MAX_VALUE;
 
         for (BlockPos pos : scanner.blocks) {
             if (pos.equals(targetBlock)) continue;
 
-            Vec3d blockCenter = Vec3d.ofCenter(pos);
-            double distSq = eyePos.squaredDistanceTo(blockCenter);
+            Vec3 blockCenter = Vec3.atCenterOf(pos);
+            double distSq = eyePos.distanceToSqr(blockCenter);
             if (distSq > rangeSq || distSq >= bestDistSq) continue;
 
             BlockEval e = scanner.evalAt(playerPos, pos);
@@ -1001,7 +1117,7 @@ public final class TargetSelector {
      */
     public void excludeWalkCluster(BlockPos center) {
         exclusions.excludeWalk(center.asLong());
-        BlockPos.Mutable p = new BlockPos.Mutable();
+        BlockPos.MutableBlockPos p = new BlockPos.MutableBlockPos();
         for (int dx = -2; dx <= 2; dx++) {
             for (int dy = -2; dy <= 2; dy++) {
                 for (int dz = -2; dz <= 2; dz++) {

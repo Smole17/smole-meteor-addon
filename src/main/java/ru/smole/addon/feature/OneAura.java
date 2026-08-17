@@ -1,5 +1,6 @@
 package ru.smole.addon.feature;
 
+import net.minecraft.world.entity.EntityTypes;
 import java.util.Set;
 
 import meteordevelopment.meteorclient.events.world.TickEvent;
@@ -15,13 +16,13 @@ import meteordevelopment.meteorclient.utils.entity.SortPriority;
 import meteordevelopment.meteorclient.utils.entity.TargetUtils;
 import meteordevelopment.meteorclient.utils.player.PlayerUtils;
 import meteordevelopment.orbit.EventHandler;
-import net.minecraft.entity.Entity;
-import net.minecraft.entity.EntityType;
-import net.minecraft.entity.LivingEntity;
-import net.minecraft.util.Hand;
-import net.minecraft.util.math.Box;
-import net.minecraft.util.math.MathHelper;
-import net.minecraft.world.GameMode;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.util.Mth;
+import net.minecraft.world.level.GameType;
 import ru.smole.addon.SmoleAddon;
 
 public class OneAura extends Module {
@@ -35,7 +36,7 @@ public class OneAura extends Module {
             .name("entities")
             .description("Entities to attack.")
             .onlyAttackable()
-            .defaultValue(EntityType.PLAYER)
+            .defaultValue(EntityTypes.PLAYER)
             .build()
     );
 
@@ -91,7 +92,7 @@ public class OneAura extends Module {
 
     @EventHandler
     private void onTick(TickEvent.Pre event) {
-        if (!mc.player.isAlive() || PlayerUtils.getGameMode() == GameMode.SPECTATOR) return;
+        if (!mc.player.isAlive() || PlayerUtils.getGameMode() == GameType.SPECTATOR) return;
         
         primary = TargetUtils.get(this::entityCheck, priority.get());
         if (primary == null) previousPrimary = null;
@@ -103,8 +104,8 @@ public class OneAura extends Module {
     }
 
     private void attack(Entity target) {
-        mc.interactionManager.attackEntity(mc.player, target);
-        if (swingHand.get()) mc.player.swingHand(Hand.MAIN_HAND);
+        mc.gameMode.attack(mc.player, target);
+        if (swingHand.get()) mc.player.swing(InteractionHand.MAIN_HAND);
     }
 
     @Override
@@ -116,13 +117,13 @@ public class OneAura extends Module {
         if (entity.equals(mc.player) || entity.equals(mc.getCameraEntity())) {
             return false;
         }
-        if ((ignoreWithoutCustomName.get() && !entity.hasCustomName()) || (entity instanceof LivingEntity livingEntity && livingEntity.isDead()) || !entity.isAlive()) return false;
+        if ((ignoreWithoutCustomName.get() && !entity.hasCustomName()) || (entity instanceof LivingEntity livingEntity && livingEntity.isDeadOrDying()) || !entity.isAlive()) return false;
 
-        Box hitbox = entity.getBoundingBox();
+        AABB hitbox = entity.getBoundingBox();
         if (!PlayerUtils.isWithin(
-                MathHelper.clamp(mc.player.getX(), hitbox.minX, hitbox.maxX),
-                MathHelper.clamp(mc.player.getY(), hitbox.minY, hitbox.maxY),
-                MathHelper.clamp(mc.player.getZ(), hitbox.minZ, hitbox.maxZ),
+                Mth.clamp(mc.player.getX(), hitbox.minX, hitbox.maxX),
+                Mth.clamp(mc.player.getY(), hitbox.minY, hitbox.maxY),
+                Mth.clamp(mc.player.getZ(), hitbox.minZ, hitbox.maxZ),
                 range.get()
         )) return false;
 

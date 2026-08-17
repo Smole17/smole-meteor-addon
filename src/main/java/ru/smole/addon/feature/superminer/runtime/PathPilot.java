@@ -1,11 +1,11 @@
 package ru.smole.addon.feature.superminer.runtime;
 
-import net.minecraft.block.ShapeContext;
-import net.minecraft.client.MinecraftClient;
-import net.minecraft.client.world.ClientWorld;
-import net.minecraft.util.math.BlockPos;
-import net.minecraft.util.math.Direction;
-import net.minecraft.util.math.Vec3d;
+import net.minecraft.world.phys.shapes.CollisionContext;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.world.phys.Vec3;
 import ru.smole.addon.SmoleAddon;
 import ru.smole.addon.feature.superminer.DirectRepositionPolicy;
 import ru.smole.addon.feature.superminer.TravelGaitPolicy;
@@ -53,7 +53,7 @@ public final class PathPilot {
     private static final double DIRECT_REPOSITION_MAX_SQ =
         DIRECT_REPOSITION_MAX * DIRECT_REPOSITION_MAX;
 
-    private final MinecraftClient mc = MinecraftClient.getInstance();
+    private final Minecraft mc = Minecraft.getInstance();
     private final MinerSettings cfg;
     private final BlockScanner scanner;
     private final Walker walker;
@@ -274,6 +274,44 @@ public final class PathPilot {
         }
     }
     /**
+     * The stand spot for {@code target} when the body is <em>already standing on it</em>
+     * — i.e. this walk has nowhere left to go — else {@link Long#MIN_VALUE}.
+     *
+     * <p>Every route this class offers ends at {@code miningSpotFor(target)}, and all of
+     * them drive the body through {@link Walker#moveToward}, which releases the travel
+     * keys and returns inside {@link Walker#ARRIVED_HORIZ_DIST}. So a stand spot this
+     * close makes the whole walk layer a no-op for as long as the target stands — the
+     * {@code wlk dir 21 / froze 21} windows of 2026-08-06. The caller needs to know that
+     * to make a different decision; see {@code ApproachArrivalWatch}.
+     *
+     * <p>Returns the packed spot rather than a boolean so the caller can key its run on
+     * the spot and restart the audit when the approach changes.
+     *
+     * <p>Cheap: pre-gated on the TARGET exactly as {@link #tryDirectReposition} is, so a
+     * far cluster never pays for the main-thread stand-spot search, and the search itself
+     * is memoised per target by {@link #miningSpotFor}.
+     */
+    public long arrivedStandSpot(BlockPos target) {
+        if (mc.player == null || mc.level == null || target == null) return Long.MIN_VALUE;
+
+        double tdx = target.getX() + 0.5 - mc.player.getX();
+        double tdz = target.getZ() + 0.5 - mc.player.getZ();
+        double preGate = cfg.range.get() + 2.0;
+        if (tdx * tdx + tdz * tdz > preGate * preGate) return Long.MIN_VALUE;
+
+        BlockPos spot = miningSpotFor(target);
+        if (spot == null) return Long.MIN_VALUE;
+
+        double sdx = spot.getX() + 0.5 - mc.player.getX();
+        double sdz = spot.getZ() + 0.5 - mc.player.getZ();
+        // Horizontal only, because moveToward's own early return is horizontal only: a
+        // stand spot straight above or below the body is just as unwalkable-to.
+        double arrived = Walker.ARRIVED_HORIZ_DIST;
+        if (sdx * sdx + sdz * sdz >= arrived * arrived) return Long.MIN_VALUE;
+        return spot.asLong();
+    }
+
+    /**
      * Instant reposition on trivial terrain. When the stand spot for
      * {@code target} is one flat step away or a single block up/down and the
      * straight corridor to it is clear, walk there this tick with simple
@@ -284,7 +322,7 @@ public final class PathPilot {
      * fall through to the normal off-thread pathfinding.
      */
     private boolean tryDirectReposition(BlockPos target) {
-        if (mc.player == null || mc.world == null) return false;
+        if (mc.player == null || mc.level == null) return false;
         if (!walking.getAsBoolean()) return false;
 
         // Cheap pre-gate on the TARGET so we never run the (main-thread)
@@ -298,7 +336,7 @@ public final class PathPilot {
         BlockPos spot = miningSpotFor(target);
         if (spot == null) return false;
 
-        BlockPos playerPos = mc.player.getBlockPos();
+        BlockPos playerPos = mc.player.blockPosition();
         double sdx = spot.getX() + 0.5 - mc.player.getX();
         double sdz = spot.getZ() + 0.5 - mc.player.getZ();
         double spotHorizSq = sdx * sdx + sdz * sdz;
@@ -329,7 +367,7 @@ public final class PathPilot {
      * returns false so the caller falls back to A*.
      */
     private boolean directCorridorClear(BlockPos from, BlockPos to) {
-        if (mc.world == null) return false;
+        if (mc.level == null) return false;
         int dx = to.getX() - from.getX();
         int dz = to.getZ() - from.getZ();
         int steps = Math.max(Math.abs(dx), Math.abs(dz));
@@ -339,25 +377,25 @@ public final class PathPilot {
             int cx = from.getX() + Math.round((float) dx * i / steps);
             int cz = from.getZ() + Math.round((float) dz * i / steps);
             BlockPos feet = new BlockPos(cx, bodyY, cz);
-            if (!MovementHelper.canWalkThrough(mc.world, feet)) return false;
-            if (!MovementHelper.canWalkThrough(mc.world, feet.up())) return false;
+            if (!MovementHelper.canWalkThrough(mc.level, feet)) return false;
+            if (!MovementHelper.canWalkThrough(mc.level, feet.above())) return false;
         }
         return true;
     }
     private void calculatePath(BlockPos target) {
-        if (mc.player == null || mc.world == null || pathfinder == null || pathService == null) return;
+        if (mc.player == null || mc.level == null || pathfinder == null || pathService == null) return;
         // One search at a time: the PathExecutor keeps following the current path
         // while the next is computed, so we never block the tick waiting.
         if (pathService.isBusy()) return;
 
-        BlockPos playerPos = mc.player.getBlockPos();
-        Vec3d eyePos = mc.player.getEyePos();
+        BlockPos playerPos = mc.player.blockPosition();
+        Vec3 eyePos = mc.player.getEyePosition();
 
         // Fast MAIN-THREAD accept: already standing at the cached mining spot and
         // the target is in reach — no search, no snapshot, no worker hop.
         BlockPos cachedSpot = standSpotTarget != null && standSpotTarget.equals(target) ? standSpotCache : null;
-        if (cachedSpot != null && playerPos.getSquaredDistance(cachedSpot) < 2
-                && eyePos.squaredDistanceTo(Vec3d.ofCenter(target)) <= cfg.range.get() * cfg.range.get()
+        if (cachedSpot != null && playerPos.distSqr(cachedSpot) < 2
+                && eyePos.distanceToSqr(Vec3.atCenterOf(target)) <= cfg.range.get() * cfg.range.get()
                 && scanner.reachableFromEye(target)) {
             pathFailures = 0;
             return;
@@ -365,12 +403,12 @@ public final class PathPilot {
 
         // Capture the world (immutable chunk refs) + every scalar the worker needs
         // ON THE MAIN THREAD. The submitted job must never touch mc.world/mc.player.
-        ChunkSnapshot snap = ChunkSnapshot.capture((ClientWorld) mc.world, playerPos, pathfindChunkRadius());
+        ChunkSnapshot snap = ChunkSnapshot.capture((ClientLevel) mc.level, playerPos, pathfindChunkRadius());
         double rangeVal = cfg.range.get();
         double miningDistanceVal = MINING_DISTANCE;
         int gen = pathService.bumpGeneration();
         final BlockPos fTarget = target, fPlayer = playerPos;
-        final Vec3d fEye = eyePos;
+        final Vec3 fEye = eyePos;
 
         // Record the target this search is FOR: until it changes, the per-tick
         // recompute decision (PathReuse#targetChanged) must not cancel/re-issue
@@ -478,29 +516,29 @@ public final class PathPilot {
             // taken at 0.3 air-control cannot carry the body onto the block, so it
             // lands back where it started and the executor hops again — the same
             // bounce moveToward's committed hop exists to prevent.
-            mc.options.sneakKey.setPressed(!adjusted.jump && mc.player.isOnGround());
+            mc.options.keyShift.setDown(!adjusted.jump && mc.player.onGround());
         }
     }
     /** The cell the body is walking into, for the refused-hop offender tag. Same
      *  bearing the executor probed with: body yaw plus the steering error. */
     private BlockPos faceAhead(float steerErrorDeg) {
         if (mc.player == null) return null;
-        return mc.player.getBlockPos()
-            .offset(Direction.fromHorizontalDegrees(mc.player.getYaw() + steerErrorDeg));
+        return mc.player.blockPosition()
+            .relative(Direction.fromYRot(mc.player.getYRot() + steerErrorDeg));
     }
 
     private BlockPos findMiningPosition(BlockPos target) {
-        if (mc.world == null || mc.player == null) return null;
+        if (mc.level == null || mc.player == null) return null;
 
         double targetDistance = MINING_DISTANCE;
         double maxRange = cfg.range.get() - 0.3;         // range min is 1 -> maxRange >= 0.7 > 0
         double maxRangeSq = maxRange * maxRange;
-        BlockPos playerPos = mc.player.getBlockPos();
+        BlockPos playerPos = mc.player.blockPosition();
 
         BlockPos bestPos = null;
         double bestScore = Double.MAX_VALUE;
         int searchRadius = Math.max((int) Math.ceil(targetDistance) + 2, (int) Math.ceil(maxRange));
-        Vec3d targetCenter = Vec3d.ofCenter(target);
+        Vec3 targetCenter = Vec3.atCenterOf(target);
         int tx = target.getX(), ty = target.getY(), tz = target.getZ();
         int px = playerPos.getX(), py = playerPos.getY(), pz = playerPos.getZ();
 
@@ -525,11 +563,11 @@ public final class PathPilot {
                     double score = distanceDiff * 10.0 + Math.sqrt(playerDistSq) * 0.5 + Math.abs(ddy) * 3.0;
                     if (score >= bestScore) continue;
 
-                    BlockPos pos = target.add(dx, dy, dz);
+                    BlockPos pos = target.offset(dx, dy, dz);
                     if (!BlockScanner.isBlockAccessible(pos, target)) continue;
-                    if (!MovementHelper.isSafeToStandAt(mc.world, pos)) continue;
+                    if (!MovementHelper.isSafeToStandAt(mc.level, pos)) continue;
 
-                    Vec3d potentialEyePos = new Vec3d(pos.getX() + 0.5, pos.getY() + 1.62, pos.getZ() + 0.5);
+                    Vec3 potentialEyePos = new Vec3(pos.getX() + 0.5, pos.getY() + 1.62, pos.getZ() + 0.5);
                     if (!scanner.isBlockReachable(potentialEyePos, targetCenter)) continue;
 
                     bestScore = score;
@@ -548,7 +586,7 @@ public final class PathPilot {
      * passed in as scalars snapshotted on the main thread.
      */
     private static BlockPos findMiningPosition(BlockStateAccessor a, WorldPathAccess access,
-                                        BlockPos playerPos, Vec3d eyePos, BlockPos target,
+                                        BlockPos playerPos, Vec3 eyePos, BlockPos target,
                                         double range, double miningDistance) {
         double targetDistance = miningDistance;
         double maxRange = range - 0.3;               // range min is 1 -> maxRange >= 0.7 > 0
@@ -557,7 +595,7 @@ public final class PathPilot {
         BlockPos bestPos = null;
         double bestScore = Double.MAX_VALUE;
         int searchRadius = Math.max((int) Math.ceil(targetDistance) + 2, (int) Math.ceil(maxRange));
-        Vec3d targetCenter = Vec3d.ofCenter(target);
+        Vec3 targetCenter = Vec3.atCenterOf(target);
         int tx = target.getX(), ty = target.getY(), tz = target.getZ();
         int px = playerPos.getX(), py = playerPos.getY(), pz = playerPos.getZ();
 
@@ -587,12 +625,12 @@ public final class PathPilot {
                     double score = distanceDiff * 10.0 + Math.sqrt(playerDistSq) * 0.5 + Math.abs(ddy) * 3.0;
                     if (score >= bestScore) continue;
 
-                    BlockPos pos = target.add(dx, dy, dz);
+                    BlockPos pos = target.offset(dx, dy, dz);
                     if (!BlockScanner.isBlockAccessible(pos, target)) continue;
                     if (!access.isSafeToStandAt(pos.getX(), pos.getY(), pos.getZ())) continue;
 
-                    Vec3d potentialEyePos = new Vec3d(pos.getX() + 0.5, pos.getY() + 1.62, pos.getZ() + 0.5);
-                    if (!BlockScanner.rayReachesTarget(a.view(), potentialEyePos, targetCenter, target, ShapeContext.absent())) continue;
+                    Vec3 potentialEyePos = new Vec3(pos.getX() + 0.5, pos.getY() + 1.62, pos.getZ() + 0.5);
+                    if (!BlockScanner.rayReachesTarget(a.view(), potentialEyePos, targetCenter, target, CollisionContext.empty())) continue;
 
                     bestScore = score;
                     bestPos = pos;
@@ -605,7 +643,7 @@ public final class PathPilot {
     private static BlockPos findNearestSafePosition(WorldPathAccess access, BlockPos playerPos, BlockPos target) {
         BlockPos bestPos = null;
         double bestScore = Double.MAX_VALUE;
-        double playerDistToTarget = playerPos.getSquaredDistance(target);
+        double playerDistToTarget = playerPos.distSqr(target);
         int px = playerPos.getX(), py = playerPos.getY(), pz = playerPos.getZ();
         int tx = target.getX(), ty = target.getY(), tz = target.getZ();
 
@@ -638,7 +676,7 @@ public final class PathPilot {
     /** findMiningPosition is expensive; cache its result per walk target. */
     public BlockPos miningSpotFor(BlockPos target) {
         if (target.equals(standSpotTarget) && standSpotCache != null
-            && MovementHelper.isSafeToStandAt(mc.world, standSpotCache)) {
+            && MovementHelper.isSafeToStandAt(mc.level, standSpotCache)) {
             return standSpotCache;
         }
         standSpotTarget = target;

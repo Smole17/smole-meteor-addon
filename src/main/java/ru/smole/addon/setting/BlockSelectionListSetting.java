@@ -1,5 +1,6 @@
 package ru.smole.addon.setting;
 
+import ru.smole.addon.compat.ListMode;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -23,11 +24,11 @@ import meteordevelopment.meteorclient.settings.BlockListSetting;
 import meteordevelopment.meteorclient.settings.IVisible;
 import meteordevelopment.meteorclient.settings.Setting;
 import meteordevelopment.meteorclient.systems.modules.world.Nuker;
-import net.minecraft.block.Block;
-import net.minecraft.nbt.NbtCompound;
-import net.minecraft.network.packet.c2s.play.PlayerActionC2SPacket;
-import net.minecraft.util.math.BlockPos;
-import net.minecraft.util.math.Direction;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.network.protocol.game.ServerboundPlayerActionPacket;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import ru.smole.addon.feature.supernuker.BlockSelection;
 import ru.smole.addon.feature.supernuker.SubMode;
 
@@ -54,12 +55,12 @@ public class BlockSelectionListSetting extends Setting<List<BlockSelection>> {
     }
 
     @Override
-    public NbtCompound save(NbtCompound tag) {
+    public CompoundTag save(CompoundTag tag) {
         return BlockSelectionListCodec.save(tag, get());
     }
 
     @Override
-    public List<BlockSelection> load(NbtCompound tag) {
+    public List<BlockSelection> load(CompoundTag tag) {
         List<BlockSelection> loaded = BlockSelectionListCodec.load(tag);
         get().clear();
         get().addAll(loaded);
@@ -207,8 +208,8 @@ public class BlockSelectionListSetting extends Setting<List<BlockSelection>> {
 
         // action
         table.add(theme.label("action")).right();
-        WDropdown<PlayerActionC2SPacket.Action> actionDd =
-                table.add(theme.dropdown(PlayerActionC2SPacket.Action.values(), sel.getAction())).widget();
+        WDropdown<ServerboundPlayerActionPacket.Action> actionDd =
+                table.add(theme.dropdown(ServerboundPlayerActionPacket.Action.values(), sel.getAction())).widget();
         actionDd.action = () -> {
             data.set(idx, data.get(idx).toBuilder().action(actionDd.get()).build());
             setting.set(data);
@@ -227,8 +228,8 @@ public class BlockSelectionListSetting extends Setting<List<BlockSelection>> {
 
         // list-mode
         table.add(theme.label("list-mode")).right();
-        WDropdown<Nuker.ListMode> listModeDd =
-                table.add(theme.dropdown(Nuker.ListMode.values(), sel.getListMode())).widget();
+        WDropdown<ListMode> listModeDd =
+                table.add(theme.dropdown(ListMode.values(), sel.getListMode())).widget();
         listModeDd.action = () -> {
             data.set(idx, data.get(idx).toBuilder().listMode(listModeDd.get()).build());
             setting.set(data);
@@ -237,7 +238,7 @@ public class BlockSelectionListSetting extends Setting<List<BlockSelection>> {
         table.row();
 
         // whitelist / blacklist editor
-        if (sel.getListMode() == Nuker.ListMode.Whitelist) {
+        if (sel.getListMode() == ListMode.Whitelist) {
             addBlocksRow(theme, table, "whitelist", sel.getWhitelist(), setting, idx,
                     (s, blocks) -> s.toBuilder().whitelist(blocks).build());
         } else {
@@ -276,7 +277,7 @@ public class BlockSelectionListSetting extends Setting<List<BlockSelection>> {
                     .build();
             transientSetting.get().clear();
             transientSetting.get().addAll(currentBlocks);
-            MeteorClient.mc.setScreen(new BlockListSettingScreen(theme, transientSetting));
+            MeteorClient.mc.gui.setScreen(new BlockListSettingScreen(theme, transientSetting));
         };
         table.row();
     }

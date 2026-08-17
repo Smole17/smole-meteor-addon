@@ -1,10 +1,10 @@
 package ru.smole.addon.feature.superminer.runtime;
 
-import net.minecraft.block.Block;
-import net.minecraft.block.BlockState;
-import net.minecraft.client.MinecraftClient;
-import net.minecraft.client.option.KeyBinding;
-import net.minecraft.util.math.BlockPos;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.KeyMapping;
+import net.minecraft.core.BlockPos;
 import ru.smole.addon.feature.superminer.*;
 import ru.smole.addon.mixin.IKeyBindingAccessor;
 import ru.smole.addon.mixin.IMinecraftClientAccessor;
@@ -41,7 +41,7 @@ public final class BreakDriver {
     private static final int INTER_BLOCK_PAUSE_TICKS = 4;   // ...and between blocks
     private static final int MAX_AIRBORNE_WAIT_TICKS = 12;  // give up waiting to land
 
-    private final MinecraftClient mc = MinecraftClient.getInstance();
+    private final Minecraft mc = Minecraft.getInstance();
     private final MinerSettings cfg;
     private final BlockScanner scanner;
     /** The block the miner has committed to, owned by the state machine. */
@@ -52,7 +52,7 @@ public final class BreakDriver {
     public boolean attackKeyPressed = false;
     /**
      * Vanilla refuses to progress ANY break this tick (a screen or overlay is
-     * open, or a {@code MinecraftClient.attackCooldown} is pending), so every
+     * open, or a {@code Minecraft.attackCooldown} is pending), so every
      * press site must hold the key up. Sampled once per tick, before any path
      * that can press the key.
      */
@@ -93,7 +93,7 @@ public final class BreakDriver {
     public void sampleLatch() {
         attackLatched = AttackLatchPolicy.mustReleaseAttack(
             ((IMinecraftClientAccessor) mc).getAttackCooldown(),
-            mc.currentScreen != null || mc.getOverlay() != null);
+            mc.gui.screen() != null || mc.gui.overlay() != null);
     }
 
     /** Run down the tap settle window. */
@@ -129,7 +129,7 @@ public final class BreakDriver {
     }
 
     public void hold(boolean shouldHold) {
-        if (mc.player == null || mc.world == null) return;
+        if (mc.player == null || mc.level == null) return;
 
         // Never break a block that isn't in the mine list. Releasing here only
         // happens while the crosshair is OFF a wanted block, so it never resets
@@ -177,7 +177,7 @@ public final class BreakDriver {
             // on and grazes neighbours. No timesPressed bump: that fires an
             // extra doAttack swing per press which reads as a discrete click on
             // a server; a purely held key is a clean hold, not a peck.
-            mc.options.attackKey.setPressed(true);
+            mc.options.keyAttack.setDown(true);
             attackKeyPressed = true;
         } else {
             if (attackKeyPressed) {
@@ -200,19 +200,19 @@ public final class BreakDriver {
         // Did the block we were breaking last tick disappear (break) this tick?
         boolean blockJustBroke = false;
         if (breakTargetId != BreakCadenceController.NO_TARGET) {
-            BlockPos prev = BlockPos.fromLong(breakTargetId);
-            Block nowType = mc.world.getBlockState(prev).getBlock();
+            BlockPos prev = BlockPos.of(breakTargetId);
+            Block nowType = mc.level.getBlockState(prev).getBlock();
             if (nowType != breakTargetType) blockJustBroke = true;
         }
 
         long targetId = targetBlock != null
             ? targetBlock.asLong() : BreakCadenceController.NO_TARGET;
 
-        boolean onGround = mc.player.isOnGround();
+        boolean onGround = mc.player.onGround();
         BreakTier tier = BreakTier.MULTI_TICK;
         if (targetBlock != null) {
-            BlockState ts = mc.world.getBlockState(targetBlock);
-            float delta = ts.calcBlockBreakingDelta(mc.player, mc.world, targetBlock);
+            BlockState ts = mc.level.getBlockState(targetBlock);
+            float delta = ts.getDestroyProgress(mc.player, mc.level, targetBlock);
             tier = BreakTiming.classify(delta, onGround).tier();
         }
 
@@ -236,7 +236,7 @@ public final class BreakDriver {
         // Remember the current target's identity for next-tick break detection.
         if (targetBlock != null) {
             breakTargetId = targetBlock.asLong();
-            breakTargetType = mc.world.getBlockState(targetBlock).getBlock();
+            breakTargetType = mc.level.getBlockState(targetBlock).getBlock();
         } else {
             breakTargetId = BreakCadenceController.NO_TARGET;
             breakTargetType = null;
@@ -250,7 +250,7 @@ public final class BreakDriver {
      * release bookkeeping is needed.
      */
     public void tapOnce(BlockPos pos) {
-        if (pos == null || mc.player == null || mc.world == null) return;
+        if (pos == null || mc.player == null || mc.level == null) return;
         if (tapCooldown > 0) return;
         // vanilla's doAttack early-returns while attackCooldown > 0, so a tap here
         // would be swallowed AND burn the settle window — wait it out instead.
@@ -258,22 +258,22 @@ public final class BreakDriver {
         // A tap registers a click on whatever the crosshair hits — only allow it
         // when that block is one we want (same guard as the hold path).
         if (!crosshairOnWantedBlock()) return;
-        KeyBinding attackKey = mc.options.attackKey;
-        IKeyBindingAccessor accessor = (IKeyBindingAccessor) attackKey;
+        KeyMapping keyAttack = mc.options.keyAttack;
+        IKeyBindingAccessor accessor = (IKeyBindingAccessor) keyAttack;
         accessor.setTimesPressed(accessor.getTimesPressed() + 1);
         tapCooldown = TAP_SETTLE_TICKS;
     }
 
     public void setAttackKeyPressed(boolean pressed) {
-        KeyBinding attackKey = mc.options.attackKey;
+        KeyMapping keyAttack = mc.options.keyAttack;
         if (pressed) {
-            if (!attackKey.isPressed()) {
-                IKeyBindingAccessor accessor = (IKeyBindingAccessor) attackKey;
+            if (!keyAttack.isDown()) {
+                IKeyBindingAccessor accessor = (IKeyBindingAccessor) keyAttack;
                 accessor.setTimesPressed(accessor.getTimesPressed() + 1);
             }
-            attackKey.setPressed(true);
+            keyAttack.setDown(true);
         } else {
-            attackKey.setPressed(false);
+            keyAttack.setDown(false);
         }
     }
 }

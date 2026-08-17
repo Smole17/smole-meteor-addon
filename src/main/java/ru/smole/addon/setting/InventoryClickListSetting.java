@@ -16,7 +16,7 @@ import meteordevelopment.meteorclient.gui.widgets.pressable.WCheckbox;
 import meteordevelopment.meteorclient.gui.widgets.pressable.WMinus;
 import meteordevelopment.meteorclient.settings.IVisible;
 import meteordevelopment.meteorclient.settings.Setting;
-import net.minecraft.nbt.NbtCompound;
+import net.minecraft.nbt.CompoundTag;
 import ru.smole.addon.feature.ClickRow;
 import ru.smole.addon.feature.ClickType;
 
@@ -41,12 +41,12 @@ public class InventoryClickListSetting extends Setting<List<ClickRow>> {
     }
 
     @Override
-    public NbtCompound save(NbtCompound tag) {
+    public CompoundTag save(CompoundTag tag) {
         return InventoryClickListCodec.save(tag, get());
     }
 
     @Override
-    public List<ClickRow> load(NbtCompound tag) {
+    public List<ClickRow> load(CompoundTag tag) {
         List<ClickRow> loaded = InventoryClickListCodec.load(tag);
         get().clear();
         get().addAll(loaded);

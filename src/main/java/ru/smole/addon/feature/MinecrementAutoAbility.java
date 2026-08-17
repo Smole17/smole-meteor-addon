@@ -9,7 +9,7 @@ import meteordevelopment.meteorclient.settings.Setting;
 import meteordevelopment.meteorclient.settings.SettingGroup;
 import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.orbit.EventHandler;
-import net.minecraft.network.packet.c2s.play.UpdateSelectedSlotC2SPacket;
+import net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket;
 import ru.smole.addon.SmoleAddon;
 
 public class MinecrementAutoAbility extends Module {
@@ -61,7 +61,7 @@ public class MinecrementAutoAbility extends Module {
 
     @EventHandler
     private void onTick(TickEvent.Post event) {
-        if (mc.player == null || mc.world == null) return;
+        if (mc.player == null || mc.level == null) return;
 
         long now = System.currentTimeMillis();
 
@@ -71,7 +71,7 @@ public class MinecrementAutoAbility extends Module {
             long cooldownMs = (long) (cooldown[n].get() * 1000.0);
             if (now - lastFiredMs[n] < cooldownMs) continue;
 
-            mc.getNetworkHandler().sendPacket(new UpdateSelectedSlotC2SPacket(n));
+            mc.getConnection().send(new ServerboundSetCarriedItemPacket(n));
             lastFiredMs[n] = now;
             break;
         }

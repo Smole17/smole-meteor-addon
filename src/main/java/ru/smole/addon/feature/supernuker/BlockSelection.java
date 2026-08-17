@@ -1,5 +1,6 @@
 package ru.smole.addon.feature.supernuker;
 
+import ru.smole.addon.compat.ListMode;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -7,10 +8,10 @@ import java.util.UUID;
 import lombok.Builder;
 import lombok.Value;
 import meteordevelopment.meteorclient.systems.modules.world.Nuker;
-import net.minecraft.block.Block;
-import net.minecraft.network.packet.c2s.play.PlayerActionC2SPacket;
-import net.minecraft.util.math.BlockPos;
-import net.minecraft.util.math.Direction;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.network.protocol.game.ServerboundPlayerActionPacket;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 
 @Value
 @Builder(toBuilder = true)
@@ -23,9 +24,9 @@ public class BlockSelection {
     int period;
     int bpd;
     boolean reversed;
-    PlayerActionC2SPacket.Action action;
+    ServerboundPlayerActionPacket.Action action;
     Direction direction;
-    Nuker.ListMode listMode;
+    ListMode listMode;
     List<Block> whitelist;
     List<Block> blacklist;
     boolean includeAir;
@@ -37,15 +38,15 @@ public class BlockSelection {
     public static BlockSelection createDefault() {
         return BlockSelection.builder()
                 .id(UUID.randomUUID())
-                .firstPoint(BlockPos.ORIGIN)
-                .secondPoint(BlockPos.ORIGIN)
+                .firstPoint(BlockPos.ZERO)
+                .secondPoint(BlockPos.ZERO)
                 .subMode(SubMode.LAYER)
                 .period(60)
                 .bpd(60)
                 .reversed(false)
-                .action(PlayerActionC2SPacket.Action.START_DESTROY_BLOCK)
+                .action(ServerboundPlayerActionPacket.Action.START_DESTROY_BLOCK)
                 .direction(Direction.UP)
-                .listMode(Nuker.ListMode.Blacklist)
+                .listMode(ListMode.Blacklist)
                 .whitelist(new ArrayList<>())
                 .blacklist(new ArrayList<>())
                 .includeAir(false)

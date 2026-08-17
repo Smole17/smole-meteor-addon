@@ -20,7 +20,7 @@
     "meteor-client:color": "27,74,227"
   },
   "depends": {
-    "java": ">=17",
+    "java": ">=25",
     "minecraft": "${minecraft_version}",
     "meteor-client": ">=0.4.7"
   }

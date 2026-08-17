@@ -8,10 +8,10 @@ import meteordevelopment.meteorclient.systems.modules.Modules;
 import meteordevelopment.meteorclient.utils.network.MeteorExecutor;
 import meteordevelopment.meteorclient.utils.player.ChatUtils;
 import meteordevelopment.orbit.EventHandler;
-import net.minecraft.client.gui.screen.TitleScreen;
-import net.minecraft.client.gui.screen.multiplayer.ConnectScreen;
-import net.minecraft.client.network.ServerAddress;
-import net.minecraft.client.network.ServerInfo;
+import net.minecraft.client.gui.screens.TitleScreen;
+import net.minecraft.client.gui.screens.ConnectScreen;
+import net.minecraft.client.multiplayer.resolver.ServerAddress;
+import net.minecraft.client.multiplayer.ServerData;
 import ru.smole.addon.SmoleAddon;
 import ru.smole.addon.bot.*;
 import ru.smole.addon.feature.superminer.notify.*;
@@ -126,7 +126,7 @@ public class SmoleBot extends Module {
     private final ConcurrentHashMap<String, Long> unauthorisedAlerts = new ConcurrentHashMap<>();
 
     private ScheduledFuture<?> pendingResume;
-    private volatile ServerInfo lastServer;
+    private volatile ServerData lastServer;
 
     /**
      * Bumped by every activation and every deactivation. Asynchronous work captures the
@@ -255,7 +255,7 @@ public class SmoleBot extends Module {
     private void onTick(TickEvent.Post event) {
         if (screenshotSource != null) screenshotSource.tick(System.currentTimeMillis());
         // Remembered while we still have it, so /reconnect works from the main menu.
-        if (mc.getCurrentServerEntry() != null) lastServer = mc.getCurrentServerEntry();
+        if (mc.getCurrentServer() != null) lastServer = mc.getCurrentServer();
         refreshAuthorizer();
     }
 
@@ -290,7 +290,7 @@ public class SmoleBot extends Module {
      * <p>Client thread only, like every caller.
      */
     private void tell(boolean error, String format, Object... args) {
-        if (mc.world != null) {
+        if (mc.level != null) {
             if (error) ChatUtils.error(format, args);
             else ChatUtils.info(format, args);
             return;
@@ -544,7 +544,7 @@ public class SmoleBot extends Module {
             NotifyEvent event = NotifyEvent.of(NotifyKind.STATUS, "Status on request",
                     String.format(Locale.ROOT, "%.1f HP · %.0f food",
                         mc.player.getHealth(),
-                        (float) mc.player.getHungerManager().getFoodLevel()))
+                        (float) mc.player.getFoodData().getFoodLevel()))
                 .withFields(miner == null ? List.of() : miner.statusFields());
             return postNow(event, false);
         }
@@ -578,17 +578,17 @@ public class SmoleBot extends Module {
         }
 
         @Override
-        public ServerInfo lastServer() {
+        public ServerData lastServer() {
             return lastServer;
         }
 
         @Override
-        public void scheduleConnect(ServerInfo server) {
+        public void scheduleConnect(ServerData server) {
             ScheduledExecutorService scheduler = timers;
             if (scheduler == null || server == null) return;
             try {
-                scheduler.schedule(() -> mc.execute(() -> ConnectScreen.connect(
-                        new TitleScreen(), mc, ServerAddress.parse(server.address), server, false, null)),
+                scheduler.schedule(() -> mc.execute(() -> ConnectScreen.startConnecting(
+                        new TitleScreen(), mc, ServerAddress.parseString(server.ip), server, false, null)),
                     RECONNECT_DELAY_MS, TimeUnit.MILLISECONDS);
             } catch (Exception ignored) {
                 // Shutting down.
@@ -642,8 +642,8 @@ public class SmoleBot extends Module {
 
                 @Override
                 public String footer() {
-                    String server = mc.getCurrentServerEntry() != null
-                        ? mc.getCurrentServerEntry().address : "singleplayer";
+                    String server = mc.getCurrentServer() != null
+                        ? mc.getCurrentServer().ip : "singleplayer";
                     String who = mc.player != null ? mc.player.getGameProfile().name() : "?";
                     return server + " — " + who;
                 }

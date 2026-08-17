@@ -1,9 +1,9 @@
 package ru.smole.addon.feature.superminer.runtime;
 
-import net.minecraft.block.BlockState;
-import net.minecraft.client.MinecraftClient;
-import net.minecraft.util.math.BlockPos;
-import net.minecraft.util.math.Vec3d;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.client.Minecraft;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.phys.Vec3;
 import ru.smole.addon.feature.superminer.*;
 
 import java.util.function.BooleanSupplier;
@@ -44,11 +44,17 @@ public final class DescentGovernor {
 
     // Sweep "layer done -> descend" trigger (see LayerDescentPolicy). Once the
     // reachable at-or-above-feet blocks in range have thinned to at most
-    // DESCEND_UPPER_THIN_MAX while at least DESCEND_FLOOR_SOLID_MIN mineable
+    // `descend-leftover-max` while at least DESCEND_FLOOR_SOLID_MIN mineable
     // blocks sit in the column underfoot, abandon the scattered crumbs of this
-    // layer (the allowed <20% remnant) and dig straight down instead of trekking
-    // across the layer picking them off one by one.
-    private static final int DESCEND_UPPER_THIN_MAX = 3;
+    // layer and dig straight down instead of trekking across the layer picking
+    // them off one by one.
+    //
+    // This was a hardcoded 3 until 2026-08-16 and that constant IS the reported
+    // «копает вниз, хотя блоки в упор рядом»: once it holds, TargetSelector culls
+    // every at-or-above candidate past the near gate AND tickSweepMining's
+    // OWN-COLUMN DIG sits at the top of the aim chain, so three blocks in arm's
+    // reach were not merely deprioritised, they were unreachable by the sweep.
+    // The operator now sizes the write-off; 0 means the reach must be empty.
     // Contiguity in the column underfoot IS the safety guarantee: every block mined drops
     // the player onto the next solid one, so a descent can never breach a thin crust over
     // a cave, a void or lava. Three is the shallowest depth that still keeps two solid
@@ -74,7 +80,7 @@ public final class DescentGovernor {
      */
     private static final int DESCEND_COMMIT_TICKS = 30;
 
-    private final MinecraftClient mc = MinecraftClient.getInstance();
+    private final Minecraft mc = Minecraft.getInstance();
     private final MinerSettings cfg;
     private final BlockScanner scanner;
     /** Whether the miner is actually MINING right now — see {@link #descendNow}. */
@@ -89,6 +95,16 @@ public final class DescentGovernor {
      * behaves exactly as it did before this existed.
      */
     private BooleanSupplier ascending = () -> false;
+    /**
+     * Whether a mass worth walking to is holding the floor shut — see {@code TargetSelector
+     * #walkMassHoldsFloor} and {@link DigDownPolicy#walkMassHolds}.
+     *
+     * <p>Injected for the same reason {@link #ascending} is, and from the same place: the walk
+     * target and its viability live in the selector, which is constructed after this. Defaults
+     * to "nothing holding", so an unbound governor behaves exactly as it did before this
+     * existed — which is also what the tests rely on.
+     */
+    private BooleanSupplier walkHolding = () -> false;
 
     // Free-Sweep descent depth cap: the top of the current mine = the highest
     // feet-Y seen this cycle. A mine reset teleports the player to the top, which
@@ -128,6 +144,31 @@ public final class DescentGovernor {
      */
     public void bindAscent(BooleanSupplier ascending) {
         this.ascending = ascending;
+    }
+
+    /**
+     * Wire the walk hold in. Same call site and same reason as {@link #bindAscent}: the
+     * selector that owns the walk target is constructed after this governor, which it reads.
+     *
+     * <p>No cycle: the supplier resolves to {@code TargetSelector#findWalkTarget}, which is
+     * memoized per tick and whose scan touches neither this class nor the ascent.
+     */
+    public void bindWalkHold(BooleanSupplier walkHolding) {
+        this.walkHolding = walkHolding;
+    }
+
+    /** The {@code walk-before-descend} veto for this tick. Cheap — the walk target behind it
+     *  is memoized per tick by the selector — so it is read rather than memoized again. */
+    public boolean walkHeld() {
+        return walkHolding.getAsBoolean();
+    }
+
+    /** The operator's write-off allowance: how many reachable at-or-above-feet blocks may
+     *  remain and still count as "this layer is done". Read in three places (the trigger, the
+     *  dwell's release and {@link #upperReachable()}'s saturation cap) and they must agree, or
+     *  the brake stops releasing exactly when the trigger wants to fire. */
+    private int leftoverMax() {
+        return cfg.descendLeftoverMax.get();
     }
 
     public void reset(int feetY) {
@@ -189,7 +230,7 @@ public final class DescentGovernor {
         descendNowValid = cappedValid = dwellingValid = upperReachableValid = false;
         if (mc.player == null) return;
 
-        int feetY = mc.player.getBlockPos().getY();
+        int feetY = mc.player.blockPosition().getY();
 
         // Expire the descent commitment: one tick per tick, and immediately once the
         // feet have actually changed layer — a completed step deserves a fresh decision.
@@ -211,7 +252,7 @@ public final class DescentGovernor {
         if (settling) {
             layerAgeTicks = Math.max(layerAgeTicks, servedDwell());
             dwellFeetY = feetY;
-            if (mc.player.isOnGround()) relocationSettling = false;
+            if (mc.player.onGround()) relocationSettling = false;
         } else {
             layerAgeTicks = LayerDwellPolicy.track(feetY, dwellFeetY, layerAgeTicks);
             dwellFeetY = feetY;
@@ -279,14 +320,15 @@ public final class DescentGovernor {
         if (ascending.getAsBoolean()) return false;
         double gate = cfg.nearMassGate();
         double distSq = walkTarget == null ? 0.0
-            : mc.player.getEyePos().squaredDistanceTo(Vec3d.ofCenter(walkTarget));
+            : mc.player.getEyePosition().distanceToSqr(Vec3.atCenterOf(walkTarget));
         boolean topDownAllows = DigDownPolicy.allowed(
-            mc.player.getBlockPos().getY(),
+            mc.player.blockPosition().getY(),
             walkTarget != null,
             walkTarget == null ? 0 : walkTarget.getY(),
             distSq,
             gate * gate);
-        return DescentDepthPolicy.floorAllowed(capped(), dwelling(), descendNow(), topDownAllows);
+        return DescentDepthPolicy.floorAllowed(
+            capped(), dwelling(), walkHeld(), descendNow(), topDownAllows);
     }
 
     // ------------------------------------------------------------- descend now
@@ -308,7 +350,13 @@ public final class DescentGovernor {
         // aim once descendNow() holds, so leaving the decision standing would drive
         // the head straight down at a floor the gate below then refuses — aiming at
         // a block it will not break, which is the 0-BPS pan.
-        if (capped() || dwelling()) {
+        // The walk hold is the same tier of authority for the same reason: it is not enough
+        // for it to shut the floor, because the OWN-COLUMN DIG branch of the aim chain reads
+        // this decision and nothing else — leaving it standing would park the head on a
+        // block the gate below then refuses, which is the 0-BPS pan. Clearing the commitment
+        // matters too: a mass that comes into range mid-fall must not be ignored for the
+        // remaining commitment window.
+        if (capped() || dwelling() || walkHeld()) {
             commitTicks = 0;
             return descendNowTick = false;
         }
@@ -333,7 +381,7 @@ public final class DescentGovernor {
 
     /**
      * How many still-mineable, reachable, in-list blocks sit at or above the feet —
-     * saturating at {@code DESCEND_UPPER_THIN_MAX + 1}, since every caller only compares
+     * saturating at {@link #leftoverMax()}{@code + 1}, since every caller only compares
      * it against that threshold and a full layer would otherwise cost a reach check per
      * block. Memoized for the tick: two brakes and the descend trigger all ask it.
      *
@@ -353,28 +401,29 @@ public final class DescentGovernor {
     }
 
     private int computeUpperReachable() {
-        if (mc.player == null || mc.world == null || scanner.isEmpty()) return 0;
-        Vec3d eyePos = mc.player.getEyePos();
-        BlockPos playerPos = mc.player.getBlockPos();
+        if (mc.player == null || mc.level == null || scanner.isEmpty()) return 0;
+        Vec3 eyePos = mc.player.getEyePosition();
+        BlockPos playerPos = mc.player.blockPosition();
         double rangeSq = cfg.range.get() * cfg.range.get();
 
+        int cap = leftoverMax();
         int n = 0;
         for (BlockPos pos : scanner.blocks) {
             if (pos.getY() < playerPos.getY()) continue;
-            if (eyePos.squaredDistanceTo(Vec3d.ofCenter(pos)) > rangeSq) continue;
+            if (eyePos.distanceToSqr(Vec3.atCenterOf(pos)) > rangeSq) continue;
             BlockEval e = scanner.evalAt(playerPos, pos);
             if (e.state.isAir() || e.hardness < 0 || e.breakDelta <= 0f) continue;
             if (!e.accessible || !scanner.reachableFromEye(pos)) continue;
-            if (++n > DESCEND_UPPER_THIN_MAX) return n;   // saturate; nobody needs the rest
+            if (++n > cap) return n;                      // saturate; nobody needs the rest
         }
         return n;
     }
 
     private boolean computeDescendNow() {
         if (cfg.mineMode.get() != MineMode.Sweep) return false;
-        if (mc.player == null || mc.world == null || scanner.isEmpty()) return false;
+        if (mc.player == null || mc.level == null || scanner.isEmpty()) return false;
 
-        BlockPos playerPos = mc.player.getBlockPos();
+        BlockPos playerPos = mc.player.blockPosition();
 
         // Depth cap (free-Sweep top-band strip-mining): refuse to dig below the
         // allowed band while it still has workable mass above the cap, so the
@@ -384,9 +433,13 @@ public final class DescentGovernor {
         // own. See DescentDepthPolicy.
         if (capped()) return false;
 
+        // The walk hold is NOT re-checked here: descendNow()'s own guard already refuses
+        // (and clears the commitment) before this runs, and one rule spelled out twice is
+        // how the depth cap came to bind in one place and not the other.
+        //
         // Thin upper layer? See upperReachable() — the count is shared with the layer
         // dwell so the brake releases exactly when this trigger wants to fire.
-        if (upperReachable() > DESCEND_UPPER_THIN_MAX) return false;
+        if (upperReachable() > leftoverMax()) return false;
 
         // Solid floor to descend into? Count only the SOLID, MINEABLE, VERTICALLY
         // CONTIGUOUS column directly under the feet — never a cylinder of loose
@@ -399,18 +452,18 @@ public final class DescentGovernor {
         // at the live feet position each tick, so a horizontal creep onto unsafe
         // footing turns descent straight back off.
         int floorMass = 0;
-        BlockPos.Mutable m = new BlockPos.Mutable();
+        BlockPos.MutableBlockPos m = new BlockPos.MutableBlockPos();
         for (int depth = 1; depth <= DESCEND_FLOOR_SOLID_MIN; depth++) {
             m.set(playerPos.getX(), playerPos.getY() - depth, playerPos.getZ());
             if (!scanner.contains(m)) break;
-            BlockState bs = mc.world.getBlockState(m);
+            BlockState bs = mc.level.getBlockState(m);
             if (bs.isAir() || !bs.getFluidState().isEmpty()
-                    || bs.getHardness(mc.world, m) < 0) break;
+                    || bs.getDestroySpeed(mc.level, m) < 0) break;
             floorMass++;
         }
 
         return LayerDescentPolicy.descendNow(
-            upperReachable(), floorMass, DESCEND_UPPER_THIN_MAX, DESCEND_FLOOR_SOLID_MIN);
+            upperReachable(), floorMass, leftoverMax(), DESCEND_FLOOR_SOLID_MIN);
     }
 
     // ------------------------------------------------------------------ brakes
@@ -435,7 +488,7 @@ public final class DescentGovernor {
         if (!capGoverns()) return false;
         int maxDepth = cfg.maxDescentDepth.get();
         if (maxDepth <= 0 || cycleTopY == Integer.MIN_VALUE) return false;
-        int feetY = mc.player.getBlockPos().getY();
+        int feetY = mc.player.blockPosition().getY();
         // The probe Y is NOT simply cycleTopY - maxDepth: the scan set this reads is
         // banded to feet +/- 3, so past a certain depth that Y sits above everything
         // the scanner can hold and the starvation valve hangs open for good. See
@@ -465,7 +518,7 @@ public final class DescentGovernor {
         // LayerDwellPolicy. The same count the descend trigger uses, so the hold lifts
         // precisely when the trigger wants to act.
         return LayerDwellPolicy.held(layerAgeTicks, dwell,
-            upperReachable() > DESCEND_UPPER_THIN_MAX);
+            upperReachable() > leftoverMax());
     }
 
     /**

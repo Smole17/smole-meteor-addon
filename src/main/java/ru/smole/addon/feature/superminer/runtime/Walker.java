@@ -1,9 +1,9 @@
 package ru.smole.addon.feature.superminer.runtime;
 
-import net.minecraft.block.BlockState;
-import net.minecraft.client.MinecraftClient;
-import net.minecraft.util.math.BlockPos;
-import net.minecraft.util.math.Direction;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.client.Minecraft;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import ru.smole.addon.feature.superminer.*;
 import ru.smole.addon.pathfinder.ClimbProbe;
 
@@ -27,7 +27,7 @@ import ru.smole.addon.pathfinder.ClimbProbe;
  */
 public final class Walker {
 
-    private final MinecraftClient mc = MinecraftClient.getInstance();
+    private final Minecraft mc = Minecraft.getInstance();
     private final MinerSettings cfg;
     private final HeadDriver head;
     private final MinerDiagnostics diag;
@@ -38,6 +38,17 @@ public final class Walker {
     // body is airborne. See HopArc / ClimbPolicy.
     private final HopArc stepHop = new HopArc();
     private BlockPos stepHopDest = null;
+
+    /**
+     * Horizontal distance at which {@link #moveToward} considers itself arrived,
+     * releases every travel key and returns without steering the head.
+     *
+     * <p>Named rather than inlined because a caller has to be able to ask "would
+     * moveToward do anything at all this tick?" — an approach whose destination is
+     * inside this radius is not a walk, and one that does not know that stands still
+     * for the full no-progress clock. See {@code ApproachArrivalWatch}.
+     */
+    public static final double ARRIVED_HORIZ_DIST = 0.5;
 
     /** Grounded-tick counter that paces the sprint-jump cadence. */
     private int travelHopIndex = 0;
@@ -62,9 +73,9 @@ public final class Walker {
     }
 
     public void moveToward(BlockPos target) {
-        if (mc.player == null || mc.world == null || mc.options == null) return;
+        if (mc.player == null || mc.level == null || mc.options == null) return;
 
-        BlockPos playerPos = mc.player.getBlockPos();
+        BlockPos playerPos = mc.player.blockPosition();
         double dx = target.getX() + 0.5 - mc.player.getX();
         double dz = target.getZ() + 0.5 - mc.player.getZ();
         double horizontalDist = Math.sqrt(dx * dx + dz * dz);
@@ -77,7 +88,7 @@ public final class Walker {
         }
 
         // Already close enough - use small threshold so we get close enough for mining
-        if (horizontalDist < 0.5) {
+        if (horizontalDist < ARRIVED_HORIZ_DIST) {
             releaseTravelKeys();
             stepHop.cancel();
             return;
@@ -92,7 +103,7 @@ public final class Walker {
         // drive the body in the direction of TRAVEL: a hop that presses plain W carries
         // the body wherever the crosshair happens to point, which after the steer change
         // is no longer the step it is trying to mount.
-        float steerErr = SweepAimController.wrapDegrees(targetYaw - mc.player.getYaw());
+        float steerErr = SweepAimController.wrapDegrees(targetYaw - mc.player.getYRot());
         WalkSteerPolicy.Steer steer = WalkSteerPolicy.steer(steerErr);
 
         // A hop, once taken, owns the walker until the arc ends. The take-off tick
@@ -109,14 +120,14 @@ public final class Walker {
         // (the climb worked); FAILED counts one, so a carry that demonstrably cannot
         // mount stops being re-taken and MAX_HOP_ATTEMPTS leaves the obstacle to the
         // strafe / give-up paths. See HopArc.
-        if (stepHop.advance(mc.player.isOnGround(), playerPos.getY()) == HopArc.Phase.FLYING) {
-            mc.options.sprintKey.setPressed(false);
+        if (stepHop.advance(mc.player.onGround(), playerPos.getY()) == HopArc.Phase.FLYING) {
+            mc.options.keySprint.setDown(false);
             // Sneak scales the movement input by SNEAKING_SPEED (0.3) in the
             // AIR too, which is not enough carry to clear the step.
-            mc.options.sneakKey.setPressed(false);
+            mc.options.keyShift.setDown(false);
             // Carry in the direction of TRAVEL, not of the crosshair.
             pressSteer(steer);
-            mc.options.jumpKey.setPressed(mc.player.isOnGround());
+            mc.options.keyJump.setDown(mc.player.onGround());
             return;
         }
 
@@ -128,15 +139,15 @@ public final class Walker {
         // at is the single most common transition a miner makes — so the head-derived
         // probe both misses the block the body is actually walking into and can latch a
         // 12-tick forward+jump commitment against a wall off to one side.
-        Direction travelDir = Direction.fromHorizontalDegrees(targetYaw);
-        BlockPos inFront = playerPos.offset(travelDir);
-        BlockState frontState = mc.world.getBlockState(inFront);
-        boolean blocked = (!frontState.isAir() && frontState.isSolidBlock(mc.world, inFront))
+        Direction travelDir = Direction.fromYRot(targetYaw);
+        BlockPos inFront = playerPos.relative(travelDir);
+        BlockState frontState = mc.level.getBlockState(inFront);
+        boolean blocked = (!frontState.isAir() && frontState.isRedstoneConductor(mc.level, inFront))
             || mc.player.horizontalCollision;
 
         if (blocked) {
-            mc.options.sprintKey.setPressed(false);
-            mc.options.backKey.setPressed(false);
+            mc.options.keySprint.setDown(false);
+            mc.options.keyDown.setDown(false);
 
             // A single-block step is the ONLY obstacle this walker can clear, and
             // only by carrying the body onto it: forward held THROUGH the jump, no
@@ -155,36 +166,36 @@ public final class Walker {
             // real step as "landing blocked" and refuses a legal hop. ClimbProbe is
             // also what PathExecutor and the travel gait now ask, so all three jump
             // drivers answer to one model instead of one of the three.
-            ClimbProbe.Ahead ahead = ClimbProbe.probe(mc.world, playerPos, travelDir);
+            ClimbProbe.Ahead ahead = ClimbProbe.probe(mc.level, playerPos, travelDir);
             if (cfg.allowJump.get()
                     && ClimbPolicy.climbHop(ahead.rise(), ahead.landingClear(),
-                        ahead.headroomClear(), mc.player.isOnGround(), stepHop.attempts())) {
+                        ahead.headroomClear(), mc.player.onGround(), stepHop.attempts())) {
                 stepHop.takeOff(playerPos.getY());
                 diag.hopTaken();
-                mc.options.sneakKey.setPressed(false);
+                mc.options.keyShift.setDown(false);
                 // Carry the body onto the step along the TRAVEL heading. Plain W would
                 // carry it wherever the crosshair points, which is no longer the same
                 // thing and would take the hop past the step instead of onto it.
                 pressSteer(steer);
-                mc.options.jumpKey.setPressed(true);
+                mc.options.keyJump.setDown(true);
                 return;
             }
-            if (mc.player.isOnGround() && ahead.tooTall()) diag.hopRefused(inFront);
+            if (mc.player.onGround() && ahead.tooTall()) diag.hopRefused(inFront);
 
             // Not mountable — a real wall, a step with a ceiling over it, or a bare
             // corner collision. Go around it; a jump here cannot change the outcome and
             // only reads as a bot bouncing in place.
-            mc.options.jumpKey.setPressed(false);
+            mc.options.keyJump.setDown(false);
 
             // The ways around are the two cells perpendicular to TRAVEL — that is the
             // direction the body is pressed against. Pick one as a world DIRECTION and
             // convert it to keys through the same octant quantiser everything else uses;
             // pressing the strafe key directly would be a head-relative answer to a
             // travel-relative question, and the two no longer agree.
-            Direction leftOfTravel = travelDir.rotateYCounterclockwise();
-            Direction rightOfTravel = travelDir.rotateYClockwise();
-            boolean leftOpen = sideStepOpen(playerPos.offset(leftOfTravel));
-            boolean rightOpen = sideStepOpen(playerPos.offset(rightOfTravel));
+            Direction leftOfTravel = travelDir.getCounterClockWise();
+            Direction rightOfTravel = travelDir.getClockWise();
+            boolean leftOpen = sideStepOpen(playerPos.relative(leftOfTravel));
+            boolean rightOpen = sideStepOpen(playerPos.relative(rightOfTravel));
 
             Direction detour;
             if (leftOpen && !rightOpen) detour = leftOfTravel;
@@ -193,9 +204,9 @@ public final class Walker {
                 ? leftOfTravel : rightOfTravel;
             else detour = travelDir.getOpposite();   // boxed in: back off the way we came
 
-            float detourYaw = WalkSteerPolicy.bearingOf(detour.getOffsetX(), detour.getOffsetZ());
+            float detourYaw = WalkSteerPolicy.bearingOf(detour.getStepX(), detour.getStepZ());
             pressSteer(WalkSteerPolicy.steer(
-                SweepAimController.wrapDegrees(detourYaw - mc.player.getYaw())));
+                SweepAimController.wrapDegrees(detourYaw - mc.player.getYRot())));
             return;
         }
 
@@ -204,13 +215,13 @@ public final class Walker {
         // so the target is the destination.
         TravelGaitPolicy.Gait gait = travelGait(horizontalDist, steerErr);
         pressSteer(steer);
-        mc.options.sprintKey.setPressed(steer.sprintOk() && gait.sprint());
-        mc.options.jumpKey.setPressed(gait.jump());
+        mc.options.keySprint.setDown(steer.sprintOk() && gait.sprint());
+        mc.options.keyJump.setDown(gait.jump());
 
         // Sneak if configured — but never through a hop. Sneaking scales the movement
         // input by 0.3 in the AIR too, so a sneaked jump has no carry.
         if (cfg.useSneak.get()) {
-            mc.options.sneakKey.setPressed(!gait.jump() && mc.player.isOnGround());
+            mc.options.keyShift.setDown(!gait.jump() && mc.player.onGround());
         }
     }
 
@@ -223,7 +234,7 @@ public final class Walker {
      * @param steerErrDeg       signed travel-bearing minus body-yaw error
      */
     public TravelGaitPolicy.Gait travelGait(double distToDestination, float steerErrDeg) {
-        boolean onGround = mc.player.isOnGround();
+        boolean onGround = mc.player.onGround();
         // One probe, both answers: the ceiling over the take-off and the face the hop
         // would be launched AT. horizontalCollision only speaks once the body has
         // already touched something, so with no look-ahead the gait sprint-jumped
@@ -232,8 +243,8 @@ public final class Walker {
         // steering error, which is the direction of TRAVEL by construction in both
         // callers (moveToward measures it against targetYaw, the executor against the
         // waypoint bearing).
-        ClimbProbe.Ahead ahead = ClimbProbe.probe(mc.world, mc.player.getBlockPos(),
-            Direction.fromHorizontalDegrees(mc.player.getYaw() + steerErrDeg));
+        ClimbProbe.Ahead ahead = ClimbProbe.probe(mc.level, mc.player.blockPosition(),
+            Direction.fromYRot(mc.player.getYRot() + steerErrDeg));
         double hopDist = cfg.sprintJumpDistance.get();
         // Advance the cadence on every grounded tick where a hop is even on the table, so
         // the one-in-five suppression costs a single tick of ground contact rather than
@@ -259,17 +270,17 @@ public final class Walker {
      *  head-relative key in answer to a travel-relative question. */
     private void pressSteer(WalkSteerPolicy.Steer s) {
         if (mc.options == null) return;
-        mc.options.forwardKey.setPressed(s.forward());
-        mc.options.backKey.setPressed(s.back());
-        mc.options.leftKey.setPressed(s.strafe() < 0);
-        mc.options.rightKey.setPressed(s.strafe() > 0);
+        mc.options.keyUp.setDown(s.forward());
+        mc.options.keyDown.setDown(s.back());
+        mc.options.keyLeft.setDown(s.strafe() < 0);
+        mc.options.keyRight.setDown(s.strafe() > 0);
     }
 
     /** Whether the 1x2 body slot at {@code pos} is clear enough to sidestep into. */
     private boolean sideStepOpen(BlockPos pos) {
-        return mc.world != null
-            && mc.world.getBlockState(pos).isAir()
-            && mc.world.getBlockState(pos.up()).isAir();
+        return mc.level != null
+            && mc.level.getBlockState(pos).isAir()
+            && mc.level.getBlockState(pos.above()).isAir();
     }
 
     /** Release every travel key. Used by the paths that stop moving mid-approach —
@@ -277,30 +288,30 @@ public final class Walker {
      *  obstacle sidestep pressed, so the body crabbed sideways for the whole turn. */
     public void releaseTravelKeys() {
         if (mc.options == null) return;
-        mc.options.forwardKey.setPressed(false);
-        mc.options.backKey.setPressed(false);
-        mc.options.leftKey.setPressed(false);
-        mc.options.rightKey.setPressed(false);
-        mc.options.jumpKey.setPressed(false);
-        mc.options.sprintKey.setPressed(false);
+        mc.options.keyUp.setDown(false);
+        mc.options.keyDown.setDown(false);
+        mc.options.keyLeft.setDown(false);
+        mc.options.keyRight.setDown(false);
+        mc.options.keyJump.setDown(false);
+        mc.options.keySprint.setDown(false);
     }
 
     /** Let go of everything the server can see. */
     public void releaseAllKeys() {
         if (mc.options == null) return;
-        mc.options.jumpKey.setPressed(false);
-        mc.options.sneakKey.setPressed(false);
-        mc.options.forwardKey.setPressed(false);
-        mc.options.backKey.setPressed(false);
-        mc.options.leftKey.setPressed(false);
-        mc.options.rightKey.setPressed(false);
-        mc.options.sprintKey.setPressed(false);
-        mc.options.attackKey.setPressed(false);
+        mc.options.keyJump.setDown(false);
+        mc.options.keyShift.setDown(false);
+        mc.options.keyUp.setDown(false);
+        mc.options.keyDown.setDown(false);
+        mc.options.keyLeft.setDown(false);
+        mc.options.keyRight.setDown(false);
+        mc.options.keySprint.setDown(false);
+        mc.options.keyAttack.setDown(false);
     }
 
     public boolean isPlayerMoving() {
         if (mc.options == null) return false;
-        return mc.options.forwardKey.isPressed() || mc.options.backKey.isPressed()
-            || mc.options.leftKey.isPressed() || mc.options.rightKey.isPressed();
+        return mc.options.keyUp.isDown() || mc.options.keyDown.isDown()
+            || mc.options.keyLeft.isDown() || mc.options.keyRight.isDown();
     }
 }
