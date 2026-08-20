@@ -273,7 +273,12 @@ public final class PositionBreaker {
                         .asItem().toString()) + "/" + heldShortId(), 1, Integer::sum);
             }
             if (grinding) diag.pbSkipGrindInFlight++;
-            if (vanillaBreaksThisTick) diag.pbSkipVanilla++;
+            // Only when it actually REFUSES. The census heading says `skip`, and this used to
+            // tick on the bare fact that vanilla was breaking something -- which with
+            // multi-break ON is not a refusal at all, merely a coincidence. Reading it as one
+            // is how a session concluded multi-break was off while it was on, and priced a
+            // lever that had already been pulled.
+            if (vanillaBreaksThisTick && !cfg.multiBreak.get()) diag.pbSkipVanilla++;
             if (grindCooling) diag.pbSkipCooling++;
             if (rateSpent) diag.pbSkipRate++;
             // The refusal multi-break may never override, and the one suspected of holding
