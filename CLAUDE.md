@@ -437,6 +437,23 @@ Registered in `src/main/resources/smole-addon.json` (package `ru.smole.addon.mix
   position is already air and the validated aim point no longer exists. Readout:
   `brk <n> named<n> off[<10 / <25 / <45 / 45+] look<pct>`.
 
+- **A wedged body stands still now, and that REVERSES a judgement written into this codebase.**
+  `StrandedEscapePolicy` argues in as many words that "a character motionless for 58 seconds
+  that then resumes at 17 BPS reads far louder than the crumbs it declined". That was reasoning.
+  The seat has now watched both and judged the other way: "безумно ходит на одном месте и
+  прыгает вокруг блока... если упоролся в такой фрагмент — лучше стоять, не подавать вида бота".
+  The operator watching the character is the authority on which reads worse.
+  **Measured shape:** `spd 5.6 b/s` with `depth 16/16` unchanged and `0.0 BPS`, window after
+  window — eleven blocks of path in two seconds, all of it a circuit. `PacingPolicy` judges PATH
+  against NET displacement over 40 ticks, because speed alone cannot tell an approach from a
+  loop (both read 5 b/s) — what separates them is whether the walking arrives. On a verdict it
+  releases the movement keys for 100 ticks; the break gate is left alone, so anything the head
+  glides onto is still taken.
+  **The two rules are not actually in conflict.** The escape's argument is against parking
+  INSTEAD OF TRYING; this fires only after the trying has demonstrably become a circuit, so the
+  escape still gets its attempt and its budget first. Gated on the strand (`ticksSinceBreak >=
+  DRY_TICKS`), so productive mining can never be frozen by it. Readout: `pace<holds>/<ticks>`.
+
 - **Reach was measured to the block's CENTRE, and a block is a cube.** Every reach gate compared
   `eye.distanceToSqr(Vec3.atCenterOf(pos))` against `range`, while vanilla's crosshair raycast
   stops on the block's FACE and the server-side interaction test is a box distance. The module

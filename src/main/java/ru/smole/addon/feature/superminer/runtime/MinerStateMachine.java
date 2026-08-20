@@ -342,6 +342,14 @@ public final class MinerStateMachine {
     private int futilityEscapeTicks = 0;
     /** Which destination the no-progress latch belongs to. See StrandedDestinationPolicy. */
     private long strandDestId = Long.MIN_VALUE;
+    /** Ticks over which pacing is judged: path walked against net displacement. Two seconds
+     *  is several circuits of the two-block loop that was measured. */
+    private static final int PACE_WINDOW_TICKS = 40;
+    private Vec3 paceAnchor = null, paceLast = null;
+    private double pacePath = 0;
+    private int paceWindowTicks = 0;
+    /** Ticks left of a deliberate stand-still. See PacingPolicy. */
+    private int paceStillTicks = 0;
     private int mineStallTicks = 0; // consecutive MINING ticks with no break AND no forward progress (wedged)
     private Vec3 stallAnchor = null; // body position the stall watchdog measures progress against
     private int noBreakMiningTicks = 0; // consecutive MINING ticks with zero breaks (motion-agnostic wedge)
@@ -453,6 +461,40 @@ public final class MinerStateMachine {
      * progress", and a break is the definitive answer, so they clear here rather
      * than each re-deriving it from the world.
      */
+    /**
+     * Path walked against net displacement, over a rolling window, while nothing is breaking.
+     *
+     * <p>Gated on the strand so it can never touch productive mining: a body that is breaking
+     * blocks resets {@code ticksSinceBreak} and is never judged. Speed alone cannot separate an
+     * approach from a circuit -- both read 5 b/s -- so the measure is whether the walking
+     * arrives anywhere. See {@link PacingPolicy}.
+     */
+    private void trackPacing() {
+        if (mc.player == null) { paceAnchor = paceLast = null; return; }
+        Vec3 now = mc.player.position();
+        if (paceAnchor == null) {
+            paceAnchor = paceLast = now;
+            pacePath = 0;
+            paceWindowTicks = 0;
+            return;
+        }
+        double dx = now.x - paceLast.x, dz = now.z - paceLast.z;
+        pacePath += Math.sqrt(dx * dx + dz * dz);
+        paceLast = now;
+        if (++paceWindowTicks < PACE_WINDOW_TICKS) return;
+
+        double nx = now.x - paceAnchor.x, nz = now.z - paceAnchor.z;
+        double net = Math.sqrt(nx * nx + nz * nz);
+        boolean stranded = ticksSinceBreak >= WalkFutilityPolicy.DRY_TICKS;
+        if (stranded && PacingPolicy.pacing(pacePath, net)) {
+            paceStillTicks = PacingPolicy.STILL_TICKS;
+            if (cfg.diagnostics.get()) diag.paceHolds++;
+        }
+        paceAnchor = now;
+        pacePath = 0;
+        paceWindowTicks = 0;
+    }
+
     public void onBlockBroke() {
         mineStallTicks = 0;
         noBreakMiningTicks = 0;
@@ -637,6 +679,19 @@ public final class MinerStateMachine {
         // signature is that it takes an early exit and produces nothing. See
         // WalkFutilityPolicy.
         ticksSinceBreak++;
+        trackPacing();
+        if (PacingPolicy.holding(paceStillTicks)) {
+            // Stand. The escape has already had its attempt and turned it into a circuit, and
+            // the seat's judgement is that a jogged two-block loop reads worse than a person
+            // stopping to look around. Movement keys only -- the break gate is left alone, so
+            // anything the head does glide onto is still taken. See PacingPolicy.
+            paceStillTicks--;
+            if (cfg.diagnostics.get()) diag.paceHoldTicks++;
+            walker.releaseAllKeys();
+            if (mc.options != null) mc.options.keyJump.setDown(false);
+            diag.tick();
+            return;
+        }
         // ...and what vanilla did with the break we were holding, sampled once and for the
         // same reason: an abandoned break is one released tick away at all times and shows up
         // on no other counter. See sampleBreakProgress.

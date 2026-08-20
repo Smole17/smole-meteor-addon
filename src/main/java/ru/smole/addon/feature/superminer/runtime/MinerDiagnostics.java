@@ -528,6 +528,11 @@ public final class MinerDiagnostics {
      *  and the fallback geometry was used. See
      *  {@link ru.smole.addon.feature.superminer.StrandedDestinationPolicy}. */
     public boolean strandDestScan = false;
+    /** Deliberate stand-stills and the ticks spent in them, printed as {@code pace<n>/<ticks>}.
+     *  A body that paces a circuit instead of arriving is stopped rather than left jogging;
+     *  see {@link ru.smole.addon.feature.superminer.PacingPolicy} for the judgement this
+     *  reverses and why. */
+    public int paceHolds = 0, paceHoldTicks = 0;
     /**
      * Why the escape chose what it chose: distance to the destination it would walk to, and
      * whether the walk latch has already given up on it. Printed as {@code a<dist> st<0|1>}
@@ -1174,6 +1179,7 @@ public final class MinerDiagnostics {
                         ? String.format(" a%.1f st%d", strandAnchorDist, strandStalled ? 1 : 0)
                         : "")
                 : "")
+            + (paceHoldTicks > 0 ? " pace" + paceHolds + "/" + paceHoldTicks : "")
             + (ladderArrestTicks > 0 ? " lad" + ladderArrestTicks : "")
             + (routeFires > 0
                 ? String.format(" route%d/%.1f", routeFires, (double) routeLinks / routeFires)
@@ -1419,6 +1425,7 @@ public final class MinerDiagnostics {
         strandClimbTicks = strandWalkTicks = strandDigTicks = strandStuckTicks = 0;
         strandFutileTicks = 0;
         strandDestScan = false;
+        paceHolds = paceHoldTicks = 0;
         strandAnchorDist = -1;
         descUpper = -1;
         descLevel = 0;
