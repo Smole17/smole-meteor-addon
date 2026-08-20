@@ -340,6 +340,8 @@ public final class MinerStateMachine {
      *  on purpose: that one is zeroed by the crumb-stop's else branch on every tick the pool
      *  is not crumbs, which on a full-pool strand is every tick there is. */
     private int futilityEscapeTicks = 0;
+    /** Which destination the no-progress latch belongs to. See StrandedDestinationPolicy. */
+    private long strandDestId = Long.MIN_VALUE;
     private int mineStallTicks = 0; // consecutive MINING ticks with no break AND no forward progress (wedged)
     private Vec3 stallAnchor = null; // body position the stall watchdog measures progress against
     private int noBreakMiningTicks = 0; // consecutive MINING ticks with zero breaks (motion-agnostic wedge)
@@ -2409,11 +2411,29 @@ public final class MinerStateMachine {
 
         AscentGovernor.Carve carve = ascent.carve();
 
-        // Every exit derived from the scan set is empty by construction here — that is what
-        // being stranded MEANS, and the 2026-08-19 20:52 windows measured it: asc arm m1/0/0
-        // with wtgt 12 bur0 wx0 sx0 via0. So when there is nothing to carve, the destination
-        // comes from geometry the operator drew rather than from anything in range.
-        BlockPos anchor = area.center();
+        // The destination used to be the operator-drawn area centre, always, on the reasoning
+        // that a stranded body can see nothing -- true of the 2026-08-19 strand (`wtgt 12 ...
+        // via0`) and false of the one measured 2026-08-20, which held `wtgt 1371 bur279 wx311
+        // sx0 via781` for its whole length. The body was not blind; it was in a cleared pocket
+        // with nothing in REACH. So ask the selector first and keep the drawn geometry as the
+        // fallback it should always have been. See StrandedDestinationPolicy.
+        BlockPos scanTarget = selector.findWalkTarget();
+        BlockPos areaAnchor = area.center();
+        StrandedDestinationPolicy.Destination pick =
+            StrandedDestinationPolicy.choose(scanTarget != null, areaAnchor != null);
+        BlockPos anchor = switch (pick) {
+            case SCAN_TARGET -> scanTarget;
+            case ANCHOR -> areaAnchor;
+            case NONE -> null;
+        };
+        // The latch is a fact about ONE destination. Carrying it onto the next is what turned
+        // a single failed route into 244 ticks of parking across 27 strand windows.
+        long destId = anchor == null ? Long.MIN_VALUE : anchor.asLong();
+        if (StrandedDestinationPolicy.latchClears(strandDestId, destId)) {
+            strandWalkStalled = false;
+            strandDestId = destId;
+        }
+        if (cfg.diagnostics.get()) diag.strandDestScan = pick == StrandedDestinationPolicy.Destination.SCAN_TARGET;
         double anchorDistSq = anchor == null ? 0.0
             : mc.player.distanceToSqr(Vec3.atCenterOf(anchor));
         // The walk was worth having — it resolved a strand in 3.4 seconds on 2026-08-19 —

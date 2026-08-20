@@ -523,6 +523,11 @@ public final class MinerDiagnostics {
      * cannot see. See {@link ru.smole.addon.feature.superminer.WalkFutilityPolicy}.
      */
     public int strandFutileTicks = 0;
+    /** Whether the escape's destination came from the SCAN rather than from the drawn area.
+     *  Printed as {@code dscan} beside {@code strand}; its absence means the scan had nothing
+     *  and the fallback geometry was used. See
+     *  {@link ru.smole.addon.feature.superminer.StrandedDestinationPolicy}. */
+    public boolean strandDestScan = false;
     /**
      * Why the escape chose what it chose: distance to the destination it would walk to, and
      * whether the walk latch has already given up on it. Printed as {@code a<dist> st<0|1>}
@@ -1164,6 +1169,7 @@ public final class MinerDiagnostics {
                     + " [c" + strandClimbTicks + " w" + strandWalkTicks
                     + " d" + strandDigTicks + " s" + strandStuckTicks + "]"
                     + (strandFutileTicks > 0 ? " fut" + strandFutileTicks : "")
+                    + (strandDestScan ? " dscan" : "")
                     + (strandAnchorDist >= 0
                         ? String.format(" a%.1f st%d", strandAnchorDist, strandStalled ? 1 : 0)
                         : "")
@@ -1412,6 +1418,7 @@ public final class MinerDiagnostics {
         strandedEscapeTicks = crumbParkTicks = 0;
         strandClimbTicks = strandWalkTicks = strandDigTicks = strandStuckTicks = 0;
         strandFutileTicks = 0;
+        strandDestScan = false;
         strandAnchorDist = -1;
         descUpper = -1;
         descLevel = 0;
