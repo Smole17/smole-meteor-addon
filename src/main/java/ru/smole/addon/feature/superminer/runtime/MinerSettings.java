@@ -54,6 +54,7 @@ public final class MinerSettings {
    public final Setting<Double> breakAimScreen;
    public final Setting<Double> chainMaxStroke;
    public final Setting<Boolean> crumbStop;
+   public final Setting<Integer> fastBreakStandoff;
    public final Setting<Double> breakAimSettle;
    public final Setting<Boolean> noGrind;
    public final Setting<Double> localMassCone;
@@ -274,6 +275,15 @@ public final class MinerSettings {
             .description("Sweep mode: stop entirely once only scattered leftovers remain in scan range, instead of picking them off. It exists on the reasoning that grinding crumbs is a tell -- a judgement, not a measurement, and standing still is a louder one. Off by default under the throughput-first policy: leftovers are blocks, and the strand escape now detects a wedged body by whether it is PRODUCING rather than by what its pool looks like, so nothing depends on this to notice trouble.")
             .defaultValue(false)
             .visible(() -> mineMode.get() == MineMode.Sweep)
+            .build()
+        );
+
+        fastBreakStandoff = sgGeneral.add(new IntSetting.Builder()
+            .name("fast-break-standoff")
+            .description("Milliseconds the named break withholds after each grind finishes. Grim's FastBreak has a START-keyed half, blockDelayBalance, which is ARMED in a stock install: below 275 ms between breaks the balance grows with no decay term, so it accumulates until it flags. 300 is what vanilla itself spends after a grind. The price is not fixed -- it scales with how often the tool GRINDS. On a mine the tool one-shots it cost 4.4% of mining ticks; on gravel with an iron shovel, where every block is a grind and a custom Haste enchantment one-shots only while it happens to be procced, it was measured at 0.241 refused named breaks per mining tick, refused precisely in the window after a grind where a Haste proc is most likely waiting. 0 switches it off -- worth trying with the server console open, since the client-side FastBreakWatch mirror is known to over-report and cannot settle this on its own.")
+            .defaultValue(300)
+            .min(0).max(600).sliderRange(0, 500)
+            .visible(() -> mineMode.get() == MineMode.Sweep && packetBreak.get())
             .build()
         );
         breakAimSettle = sgGeneral.add(new DoubleSetting.Builder()

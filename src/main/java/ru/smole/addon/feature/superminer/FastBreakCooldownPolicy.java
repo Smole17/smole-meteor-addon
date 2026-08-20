@@ -86,7 +86,26 @@ public final class FastBreakCooldownPolicy {
      * @param lastGrindFinishMs  when the last rising edge was seen, or {@link #NEVER}
      */
     public static boolean cooling(long nowMs, long lastGrindFinishMs) {
+        return cooling(nowMs, lastGrindFinishMs, MIN_GAP_MS);
+    }
+
+    /**
+     * The same question with the gap supplied, so the stand-off can be measured against the
+     * server's own console rather than assumed.
+     *
+     * <p>Its price is not fixed — it scales with how often the tool GRINDS. On a mine the tool
+     * one-shots it cost 4.4% of mining ticks; on gravel with an iron shovel, where every block
+     * is a grind and a custom Haste enchantment one-shots only while it happens to be procced,
+     * it was measured at <b>0.241 refused named breaks per mining tick</b> — and it refuses them
+     * precisely in the window after a grind, which is where a Haste proc is most likely to be
+     * waiting. That is expensive enough to be worth testing rather than assuming, which is what
+     * a gap of 0 is for.
+     *
+     * @param gapMs stand-off in milliseconds; 0 or less switches it off
+     */
+    public static boolean cooling(long nowMs, long lastGrindFinishMs, long gapMs) {
+        if (gapMs <= 0) return false;
         if (lastGrindFinishMs == NEVER) return false;
-        return nowMs - lastGrindFinishMs < MIN_GAP_MS;
+        return nowMs - lastGrindFinishMs < gapMs;
     }
 }

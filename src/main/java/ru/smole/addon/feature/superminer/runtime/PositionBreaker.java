@@ -196,7 +196,8 @@ public final class PositionBreaker {
         }
         prevDestroyDelay = destroyDelay;
         boolean grindCooling =
-            FastBreakCooldownPolicy.cooling(MinerClock.nowMs(), lastGrindFinishMs);
+            FastBreakCooldownPolicy.cooling(MinerClock.nowMs(), lastGrindFinishMs,
+                cfg.fastBreakStandoff.get());
 
         // Folded into "wanted" rather than given its own term: the stuck set is what the
         // crosshair path's unbreakable-block watchdog writes into, and that watchdog arms
