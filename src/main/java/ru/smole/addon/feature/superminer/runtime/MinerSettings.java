@@ -278,8 +278,8 @@ public final class MinerSettings {
         );
         breakAimSettle = sgGeneral.add(new DoubleSetting.Builder()
             .name("break-aim-settle")
-            .description("Ticks of remaining head travel the named break will tolerate. The cone above says WHETHER an off-axis block may be taken; this says whether taking it now would beat the crosshair to it. A block enters a 60-degree cone sixty degrees before the head arrives, and at the 220-310 deg/s the glide actually runs that is two to three ticks — which is why blocks below and above come off while the head is still swinging. The rate is measured from how far the head moved last tick, not configured, because the mining glide is time-based and no setting states its speed. A still head is not this gate's problem and stands it down; that is the cone's question, and asking it twice is just the expensive cone again. 0 = off.")
-            .defaultValue(3.0)
+            .description("Ticks of remaining head travel the named break will tolerate. The cone above says WHETHER an off-axis block may be taken; this says whether taking it now would beat the crosshair to it. A block enters a 60-degree cone sixty degrees before the head arrives, and at the 220-310 deg/s the glide actually runs that is two to three ticks — which is why blocks below and above come off while the head is still swinging. The rate is measured from how far the head moved last tick, not configured, because the mining glide is time-based and no setting states its speed. A still head is not this gate's problem and stands it down; that is the cone's question, and asking it twice is just the expensive cone again. 0 = off, which is the default now: break-aim-screen states the requirement directly, and a block that is ON THE SCREEN is a block the player is looking at whether or not the crosshair has finished travelling to it. Measured 2026-08-20 with the screen gate in place, this gate was still refusing 0.213 named breaks per mining tick on top of it -- a second answer to a question already answered.")
+            .defaultValue(0.0)
             .min(0.0)
             .max(20.0)
             .sliderRange(0.0, 10.0)
