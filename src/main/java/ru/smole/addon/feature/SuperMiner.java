@@ -28,6 +28,7 @@ import net.minecraft.world.phys.Vec3;
 import ru.smole.addon.SmoleAddon;
 import ru.smole.addon.event.inventory.InventoryOpenEvent;
 import ru.smole.addon.event.network.DisconnectEvent;
+import ru.smole.addon.feature.superminer.BlockReachPolicy;
 import ru.smole.addon.feature.superminer.BreakAimConePolicy;
 import ru.smole.addon.feature.superminer.BreakRateLimiter;
 import ru.smole.addon.feature.superminer.CursorGrabPolicy;
@@ -750,6 +751,10 @@ public class SuperMiner extends Module {
                 if (Math.abs(b.getY() - feetY) <= 1) atLevel++;
             }
             diag.descLevel = atLevel;
+            if (++volSampleTicks >= VOL_SAMPLE_PERIOD) {
+                volSampleTicks = 0;
+                diag.volProfile = volumeProfile(feetY);
+            }
         }
 
         stateMachine.tick();
@@ -1050,6 +1055,50 @@ public class SuperMiner extends Module {
         Vec3 view = mc.player.getViewVector(1.0f);
         return BreakAimConePolicy.offAxisDeg(view.x, view.y, view.z,
             pos.getX() + 0.5 - eye.x, pos.getY() + 0.5 - eye.y, pos.getZ() + 0.5 - eye.z);
+    }
+
+    /** Ticks between volume-profile samples. Once a second: it is a full pass over the scan
+     *  set and it exists to describe a room, which does not change tick to tick. */
+    private static final int VOL_SAMPLE_PERIOD = 20;
+    private int volSampleTicks = 0;
+
+    /**
+     * A per-layer census of what is left, relative to the feet, with the reachable subset.
+     *
+     * <p>Answers the question every geometric argument this session lacked: not "how many
+     * blocks" but "arranged how". Five carved layers under a wall of mass reads as five leading
+     * zeroes; a pocket reads as zeroes on both sides of the body.
+     */
+    private String volumeProfile(int feetY) {
+        if (mc.player == null || scanner.blocks.isEmpty()) return null;
+        int lo = Integer.MAX_VALUE, hi = Integer.MIN_VALUE;
+        for (BlockPos b : scanner.blocks) {
+            int dy = b.getY() - feetY;
+            if (dy < lo) lo = dy;
+            if (dy > hi) hi = dy;
+        }
+        if (lo > hi) return null;
+        int span = hi - lo + 1;
+        if (span > 48) return null;                 // absurd; do not print a wall of numbers
+        int[] per = new int[span];
+        Vec3 eye = mc.player.getEyePosition();
+        double rangeSq = cfg.range.get() * cfg.range.get();
+        int inRange = 0;
+        for (BlockPos b : scanner.blocks) {
+            per[b.getY() - feetY - lo]++;
+            if (BlockReachPolicy.nearestDistSq(eye.x, eye.y, eye.z,
+                    b.getX(), b.getY(), b.getZ()) <= rangeSq) inRange++;
+        }
+        StringBuilder sb = new StringBuilder(64);
+        sb.append("vol ").append(scanner.blocks.size())
+          .append(" rch").append(inRange)
+          .append(" y[").append(lo >= 0 ? "+" : "").append(lo)
+          .append("..").append(hi >= 0 ? "+" : "").append(hi).append("] ");
+        for (int i = 0; i < span; i++) {
+            if (i > 0) sb.append(',');
+            sb.append(per[i]);
+        }
+        return sb.toString();
     }
 
     private void onPositionBreak(BlockPos w) {

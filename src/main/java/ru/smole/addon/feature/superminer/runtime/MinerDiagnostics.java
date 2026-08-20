@@ -534,6 +534,20 @@ public final class MinerDiagnostics {
      *  reverses and why. */
     public int paceHolds = 0, paceHoldTicks = 0;
     /**
+     * The shape of what is left, by layer, relative to the feet — printed as
+     * {@code vol <total> rch<inRange> y[<lo>..<hi>] c,c,c,...}.
+     *
+     * <p>Every geometric question this session was argued blind: whether the body had mass
+     * overhead, whether a layer was spent, whether the strand was a pocket or a shaft. The
+     * counters answered "how many blocks" and never "arranged how". Reported from the seat as
+     * "с самого низа он вырыл 5 слоев и не может вскопать блоки выше массой" — a profile shows
+     * exactly that as five leading zeroes under a wall of counts.
+     *
+     * <p>{@code rch} is the subset inside {@code range}, so a layer with mass the body cannot
+     * touch is distinguishable from one it can work. Sampled on a slow cadence, not per tick.
+     */
+    public String volProfile = null;
+    /**
      * Why the escape chose what it chose: distance to the destination it would walk to, and
      * whether the walk latch has already given up on it. Printed as {@code a<dist> st<0|1>}
      * beside {@code strand}.
@@ -1180,6 +1194,7 @@ public final class MinerDiagnostics {
                         : "")
                 : "")
             + (paceHoldTicks > 0 ? " pace" + paceHolds + "/" + paceHoldTicks : "")
+            + (volProfile != null ? " " + volProfile : "")
             + (ladderArrestTicks > 0 ? " lad" + ladderArrestTicks : "")
             + (routeFires > 0
                 ? String.format(" route%d/%.1f", routeFires, (double) routeLinks / routeFires)
