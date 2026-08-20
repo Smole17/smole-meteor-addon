@@ -170,7 +170,7 @@ public final class TargetSelector {
         if (hold <= 0) return false;              // early-out: skip the walk-target scan entirely
         BlockPos target = findWalkTarget();
         double distSq = target == null ? 0.0
-            : mc.player.getEyePosition().distanceToSqr(Vec3.atCenterOf(target));
+            : reachDistSq(mc.player.getEyePosition(), target);
         return DigDownPolicy.walkMassHolds(
             target != null, walkTargetViable,
             mc.player.blockPosition().getY(), target == null ? 0 : target.getY(),
@@ -180,7 +180,7 @@ public final class TargetSelector {
     private boolean isNearMass(BlockPos target) {
         if (mc.player == null) return true;
         double gate = cfg.nearMassGate();
-        return mc.player.getEyePosition().distanceToSqr(Vec3.atCenterOf(target)) <= gate * gate;
+        return reachDistSq(mc.player.getEyePosition(), target) <= gate * gate;
     }
     /**
      * Enough reachable blocks in reach that sweeping right here beats walking
@@ -276,7 +276,7 @@ public final class TargetSelector {
         double rangeSq = cfg.range.get() * cfg.range.get();
         boolean sawExcluded = false;
         for (BlockPos pos : scanner.blocks) {
-            if (eyePos.distanceToSqr(Vec3.atCenterOf(pos)) > rangeSq) continue;
+            if (reachDistSq(eyePos, pos) > rangeSq) continue;
             BlockEval e = scanner.evalAt(playerPos, pos);
             if (e.state.isAir() || e.hardness < 0 || e.breakDelta <= 0f || !e.accessible) continue;
             if (scanner.visibleAimPoint(pos) == null) continue;
@@ -332,7 +332,7 @@ public final class TargetSelector {
             // would terminate on the crescent the arm just reaches. Keep closing
             // until the working gate, where hasLocalMass takes over on its own.
             // See ApproachCommitPolicy.
-            double reachDist = mc.player.getEyePosition().distanceTo(Vec3.atCenterOf(reachable));
+            double reachDist = Math.sqrt(reachDistSq(mc.player.getEyePosition(), reachable));
             if (ApproachCommitPolicy.keepClosing(thereCluster, reachDist, cfg.nearMassGate())) {
                 if (cfg.diagnostics.get()) diag.approachHolds++;
                 return false;
@@ -377,7 +377,7 @@ public final class TargetSelector {
         double rSq = r * r;
         int n = 0;
         for (BlockPos pos : scanner.blocks) {
-            if (eye.distanceToSqr(Vec3.atCenterOf(pos)) <= rSq && ++n >= CRUMB_STOP_MIN) {
+            if (reachDistSq(eye, pos) <= rSq && ++n >= CRUMB_STOP_MIN) {
                 return n;
             }
         }
@@ -498,7 +498,7 @@ public final class TargetSelector {
             if (sparedStep(pos)) { cxStep++; continue; }
 
             Vec3 blockCenter = Vec3.atCenterOf(pos);
-            double distSq = eyePos.distanceToSqr(blockCenter);
+            double distSq = reachDistSq(eyePos, pos);
             if (distSq > rangeSq) { cxRange++; continue; }
             // Descending: abandon the scattered upper crumbs beyond arm's reach
             // (the allowed <20% remnant). A crumb still snug at the feet is mined
@@ -608,7 +608,7 @@ public final class TargetSelector {
             // then drops, which is the MINING<->WALKING flap this method prevents.
             if (!stanceAllows(pos, playerPos, digDownAllowed, dwelling)) continue;
             if (sparedStep(pos)) continue;
-            double distSq = eyePos.distanceToSqr(Vec3.atCenterOf(pos));
+            double distSq = reachDistSq(eyePos, pos);
             if (distSq > rangeSq) continue;
             if (descend && !below && distSq > nearGateSq) continue;
 
@@ -702,7 +702,7 @@ public final class TargetSelector {
             // block the sweep would drop anyway buys nothing and spends budget.
             if (isStuckSkipped(pos)) continue;
             if (!stanceAllows(pos, playerPos, digDownAllowed, dwelling)) continue;
-            double distSq = eyePos.distanceToSqr(Vec3.atCenterOf(pos));
+            double distSq = reachDistSq(eyePos, pos);
             if (distSq > rangeSq) continue;
             if (descend && pos.getY() >= playerPos.getY() && distSq > nearGateSq) continue;
             BlockEval e = scanner.evalAt(playerPos, pos);
@@ -735,7 +735,7 @@ public final class TargetSelector {
         if (exclusions.stuckExcluded(door.asLong())) return false;
         // The user drew a box. A door outside it is someone else's block.
         if (!scanner.insideArea(door)) return false;
-        if (eyePos.distanceToSqr(Vec3.atCenterOf(door)) > rangeSq) return false;
+        if (reachDistSq(eyePos, door) > rangeSq) return false;
         BlockEval e = scanner.evalAt(playerPos, door);
         if (e.state.isAir() || e.hardness < 0 || e.breakDelta <= 0f || !e.accessible) return false;
         // Descent brakes: a door under the feet is still the ground under the feet.
@@ -788,7 +788,7 @@ public final class TargetSelector {
         if (below && !StepDownPolicy.mayMineFooting(inWalkPath(pos, playerPos), descent.dwelling()))
             return "path";
 
-        double distSq = mc.player.getEyePosition().distanceToSqr(Vec3.atCenterOf(pos));
+        double distSq = reachDistSq(mc.player.getEyePosition(), pos);
         if (distSq > cfg.range.get() * cfg.range.get()) return "range";
 
         double nearGateSq = cfg.nearMassGate() * cfg.nearMassGate();
@@ -1187,6 +1187,18 @@ public final class TargetSelector {
             }
         }
         return false;
+    }
+
+    /**
+     * Squared distance from the eye to the NEAREST point of the block, the way vanilla
+     * measures interaction range. Every reach gate here used the block CENTRE, which is up to
+     * half a block further straight on and 0.866 further corner-on — so the module reached
+     * less than the same player does by hand and refused blocks the client breaks. See
+     * {@link BlockReachPolicy}.
+     */
+    private double reachDistSq(Vec3 eye, BlockPos pos) {
+        return BlockReachPolicy.nearestDistSq(eye.x, eye.y, eye.z,
+            pos.getX(), pos.getY(), pos.getZ());
     }
 
     private boolean hasAirNeighbor(BlockPos pos) {

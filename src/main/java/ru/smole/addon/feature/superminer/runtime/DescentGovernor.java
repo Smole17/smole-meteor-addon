@@ -4,6 +4,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.phys.Vec3;
+import ru.smole.addon.feature.superminer.BlockReachPolicy;
 import ru.smole.addon.feature.superminer.*;
 
 import java.util.function.BooleanSupplier;
@@ -424,7 +425,12 @@ public final class DescentGovernor {
         int n = 0;
         for (BlockPos pos : scanner.blocks) {
             if (pos.getY() < playerPos.getY()) continue;
-            if (eyePos.distanceToSqr(Vec3.atCenterOf(pos)) > rangeSq) continue;
+            // Nearest point of the block, not its centre -- the same correction the selector's
+            // gates got. This count is what descendNow tests against descend-leftover-max, so a
+            // short reach here reads as "the layer is spent" and sinks the body. See
+            // BlockReachPolicy.
+            if (BlockReachPolicy.nearestDistSq(eyePos.x, eyePos.y, eyePos.z,
+                    pos.getX(), pos.getY(), pos.getZ()) > rangeSq) continue;
             BlockEval e = scanner.evalAt(playerPos, pos);
             if (e.state.isAir() || e.hardness < 0 || e.breakDelta <= 0f) continue;
             if (!e.accessible || !scanner.reachableFromEye(pos)) continue;
