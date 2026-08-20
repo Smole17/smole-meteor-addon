@@ -51,6 +51,9 @@ public final class MinerSettings {
    public final Setting<Boolean> packetBreak;
    public final Setting<Boolean> multiBreak;
    public final Setting<Double> breakAimCone;
+   public final Setting<Double> breakAimScreen;
+   public final Setting<Double> chainMaxStroke;
+   public final Setting<Boolean> crumbStop;
    public final Setting<Double> breakAimSettle;
    public final Setting<Boolean> noGrind;
    public final Setting<Double> localMassCone;
@@ -240,11 +243,37 @@ public final class MinerSettings {
         breakAimCone = sgGeneral.add(new DoubleSetting.Builder()
             .name("break-aim-cone")
             .description("How far off the crosshair packet-break may reach, in degrees. Without it the named break takes the block the PASS chose wherever it is in range, which is what makes blocks come off to the side of where the head is pointing — the aperture is the strongest throughput term there is, and that is also its cost. The head is deliberately NOT turned onto the block instead: rotating for the packet desynchronises the movement Grim simulates (that spoof was tried and removed), and snapping twenty times a second is what an aim check looks for, not what a human looks like. So the break waits for the glide. 60 is measured, not chosen: the off-axis histogram over 3264 offers reads 52.5% under 35 degrees, 31.0% from 35 to 60, 10.3% from 60 to 90 and 6.1% behind — and the screen at default FOV is about 53 degrees half-width, so a cone tighter than 60 refuses blocks that are plainly visible. 35 did exactly that and cost 29% of the breaks per mining tick; 60 cuts 16.4% of offers for an estimated 10%. 0 = off, reach anywhere in range.")
-            .defaultValue(60.0)
+            .defaultValue(0.0)
             .min(0.0)
             .max(180.0)
             .sliderRange(0.0, 90.0)
             .visible(() -> mineMode.get() == MineMode.Sweep && packetBreak.get())
+            .build()
+        );
+
+        breakAimScreen = sgGeneral.add(new DoubleSetting.Builder()
+            .name("break-aim-screen")
+            .description("How much of the SCREEN the named break may reach across, as a fraction. 1.0 is exactly the rendered viewport; 1.2 allows a fifth beyond its edge; 0 switches the gate off. This is the direct statement of the requirement that blocks must not come off where the head was not looking, and it is the right shape for it -- fov is the VERTICAL field of view, so at the default 70 and 16:9 the screen is about 35 degrees of vertical half-width against 51 horizontal, and no single cone radius describes that. break-aim-cone at 60 was letting 16% of named breaks land more than 45 degrees off-axis, well off the top of the screen; at 35 it was refusing blocks plainly visible to the side and cost 29% of the breaks per mining tick. Reads the live fov option and the real window aspect, so zooming and an ultrawide are both handled.")
+            .defaultValue(1.0)
+            .min(0.0).max(3.0).sliderRange(0.0, 2.0)
+            .visible(() -> mineMode.get() == MineMode.Sweep && packetBreak.get())
+            .build()
+        );
+
+        chainMaxStroke = sgRotation.add(new DoubleSetting.Builder()
+            .name("chain-max-stroke")
+            .description("Sweep mode: how far, in degrees off the current heading, the far end of a chain may sit. This was a hardcoded 50 and it is the DOMINANT chain refusal -- 1166 of 2858 measured, 41%: the chain finds a run of blocks and then discards it because the last link is past the ceiling. It was sized as an anti-spin limit for a PASS, which is a free flight across nothing, and it gates the CHAIN too, whose turn is productive work. Raising it costs nothing visually: the glide speed is governed by sweep-speed and max-turn-speed, so a longer stroke is a longer sweep and never a snap. Lower it if the head starts describing arcs that read as machine-planned rather than as working a face.")
+            .defaultValue(90.0)
+            .min(10.0).max(180.0).sliderRange(20.0, 180.0)
+            .visible(() -> mineMode.get() == MineMode.Sweep)
+            .build()
+        );
+
+        crumbStop = sgGeneral.add(new BoolSetting.Builder()
+            .name("crumb-stop")
+            .description("Sweep mode: stop entirely once only scattered leftovers remain in scan range, instead of picking them off. It exists on the reasoning that grinding crumbs is a tell -- a judgement, not a measurement, and standing still is a louder one. Off by default under the throughput-first policy: leftovers are blocks, and the strand escape now detects a wedged body by whether it is PRODUCING rather than by what its pool looks like, so nothing depends on this to notice trouble.")
+            .defaultValue(false)
+            .visible(() -> mineMode.get() == MineMode.Sweep)
             .build()
         );
         breakAimSettle = sgGeneral.add(new DoubleSetting.Builder()

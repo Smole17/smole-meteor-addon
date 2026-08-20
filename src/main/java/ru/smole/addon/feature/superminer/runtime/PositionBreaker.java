@@ -7,6 +7,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
+import ru.smole.addon.feature.superminer.ScreenAimPolicy;
 import ru.smole.addon.feature.superminer.BreakAimConePolicy;
 import ru.smole.addon.feature.superminer.BreakFacePolicy;
 import ru.smole.addon.feature.superminer.BreakSettlePolicy;
@@ -225,7 +226,13 @@ public final class PositionBreaker {
         // how each one's price gets measured. See BreakAimConePolicy and BreakSettlePolicy.
         double offAxis = offAxisDeg(target);
         double headDegPerTick = headTravel();
-        boolean inCone = target == null || BreakAimConePolicy.withinCone(offAxis, cfg.breakAimCone.get());
+        // Two ways to ask "was the head there", and the screen is the one that matches the
+        // requirement. A cone is a circle and the screen is a rectangle about 51 degrees wide
+        // by 35 tall at the default FOV, so no single radius describes it. The cone remains as
+        // an absolute cap for anyone who wants one; 0 is its default now. See ScreenAimPolicy.
+        boolean inCone = target == null
+            || (BreakAimConePolicy.withinCone(offAxis, cfg.breakAimCone.get())
+                && onScreen(target));
         boolean outruns = target != null && BreakSettlePolicy.outrunsHead(
             offAxis, headDegPerTick, cfg.breakAimSettle.get());
         boolean withinCone = inCone && !outruns;
@@ -340,6 +347,26 @@ public final class PositionBreaker {
      * threshold can be read off one session instead of measured by trying each in turn.
      * Independent of the configured cone — it counts what was OFFERED, not what passed.
      */
+    /**
+     * Whether the block is inside the rendered viewport. FOV is read live because the option is
+     * live — a player who zooms changes what "the head was there" means. Aspect comes from the
+     * window rather than being assumed, so an ultrawide is not judged as if it were 16:9.
+     */
+    private boolean onScreen(BlockPos pos) {
+        if (mc.player == null || mc.options == null) return true;
+        double margin = cfg.breakAimScreen.get();
+        if (margin <= 0) return true;
+        Vec3 eye = mc.player.getEyePosition();
+        double aspect = 16.0 / 9.0;
+        if (mc.getWindow() != null && mc.getWindow().getHeight() > 0) {
+            aspect = mc.getWindow().getWidth() / (double) mc.getWindow().getHeight();
+        }
+        return ScreenAimPolicy.onScreen(
+            mc.player.getYRot(), mc.player.getXRot(),
+            pos.getX() + 0.5 - eye.x, pos.getY() + 0.5 - eye.y, pos.getZ() + 0.5 - eye.z,
+            mc.options.fov().get(), aspect, margin);
+    }
+
     private void bucketOffAxis(double off) {
         int i = off < 35 ? 0 : off < 60 ? 1 : off < 90 ? 2 : 3;
         diag.coneBuckets[i]++;

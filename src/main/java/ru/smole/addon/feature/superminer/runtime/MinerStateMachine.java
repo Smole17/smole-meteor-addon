@@ -793,7 +793,8 @@ public final class MinerStateMachine {
             strandWalkStalled = false;
         }
 
-        if (cfg.mineMode.get() == MineMode.Sweep && selector.sweepOnlyCrumbsLeft()) {
+        if (cfg.crumbStop.get() && cfg.mineMode.get() == MineMode.Sweep
+                && selector.sweepOnlyCrumbsLeft()) {
             if (++crumbStopTicks >= STRAGGLER_ABANDON_TICKS) {
                 // An empty neighbourhood means "the mass is gone" only when the body is
                 // standing where it belongs. Below its own working band it means "I fell into
@@ -3574,7 +3575,7 @@ public final class MinerStateMachine {
         for (int i = chain.length - 1; i >= 1; i--) {
             SweepAimController.Candidate c = pool.get(chain[i]);
             if (AimConditioningPolicy.screenAngle(head.serverYaw, head.serverPitch,
-                    c.yaw(), c.pitch()) <= SWEEP_MAX_STROKE_DEG) {
+                    c.yaw(), c.pitch()) <= cfg.chainMaxStroke.get()) {
                 end = i;
                 break;
             }
