@@ -437,6 +437,28 @@ Registered in `src/main/resources/smole-addon.json` (package `ru.smole.addon.mix
   position is already air and the validated aim point no longer exists. Readout:
   `brk <n> named<n> off[<10 / <25 / <45 / 45+] look<pct>`.
 
+- **Reach was measured to the block's CENTRE, and a block is a cube.** Every reach gate compared
+  `eye.distanceToSqr(Vec3.atCenterOf(pos))` against `range`, while vanilla's crosshair raycast
+  stops on the block's FACE and the server-side interaction test is a box distance. The module
+  therefore reached up to half a block less straight on and 0.866 less corner-on than its own
+  setting said — less than the same player reaches by hand. Proved from the seat with
+  coordinates: feet (-1387, 97, 497), block (-1387, 103, 497), eye at y 98.62, underside at
+  103.0 = **4.38 against a range of 4.5**, centre at 103.5 = 4.88. `BlockReachPolicy` measures
+  to the nearest point, which can only ADMIT blocks — the nearest point of a box is never
+  further than its centre — and reaches exactly what an ordinary client reaches, so it is not an
+  anticheat question.
+  **The biggest effect was not on aiming, it was on the DESCENT.** `DescentGovernor#upperReachable`
+  used the same centre measure, and that count is what `descendNow` tests against
+  `descend-leftover-max` (already 0, its strictest). A short reach reads as "this layer is spent"
+  and sinks the body a level. Measured over 295 windows against the 293 before it: **depth 12.9 ->
+  10.1, cap engaged 42% -> 22%, walk ticks 29% -> 19% of the session, mining ticks 64% -> 72%,
+  BPS 11.59 -> 12.11.** That is the "он очень часто под собой копает и быстро спускается вниз
+  шахты" report, and it was a measurement bug rather than a pace one.
+  **`min-pitch` -60 was the other half of the same block's refusal.** A block 4.4 blocks straight
+  up needs about -84 and `findVisibleAimPoint` rejects every aim point outside the band before
+  reach is ever consulted, so both had to change; -90 is now in use and the head reaches it.
+  Nothing about looking at a ceiling is unusual, and -60 had no stated reason.
+
 - **`FastBreakWatch` over-reports, and the server console is the ground truth.** On 2026-08-20
   the mirror finished a 418-window run reading `fb d0 b987 0/17 w209` — seventeen flags of the
   `blockBreakBalance` half — and the server console carried **no Grim alert at all** for that
