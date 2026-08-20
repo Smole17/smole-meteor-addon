@@ -1086,11 +1086,17 @@ public class SuperMiner extends Module {
         int inRange = 0;
         for (BlockPos b : scanner.blocks) {
             per[b.getY() - feetY - lo]++;
-            if (BlockReachPolicy.nearestDistSq(eye.x, eye.y, eye.z,
+            if (BlockReachPolicy.aimDistSq(eye.x, eye.y, eye.z,
                     b.getX(), b.getY(), b.getZ()) <= rangeSq) inRange++;
         }
         StringBuilder sb = new StringBuilder(64);
+        // Absolute feet position. Nothing else in the census carries one -- every block is
+        // printed as an offset -- and that is what made the 2026-08-20 reach report expensive
+        // to chase: the seat named two world coordinates and the log could not be lined up
+        // against them. A location snapshot without a location is half a snapshot.
+        BlockPos at = mc.player.blockPosition();
         sb.append("vol ").append(scanner.blocks.size())
+          .append(" @").append(at.getX()).append(',').append(at.getY()).append(',').append(at.getZ())
           .append(" rch").append(inRange)
           .append(" y[").append(lo >= 0 ? "+" : "").append(lo)
           .append("..").append(hi >= 0 ? "+" : "").append(hi).append("] ");

@@ -1190,14 +1190,20 @@ public final class TargetSelector {
     }
 
     /**
-     * Squared distance from the eye to the NEAREST point of the block, the way vanilla
-     * measures interaction range. Every reach gate here used the block CENTRE, which is up to
-     * half a block further straight on and 0.866 further corner-on — so the module reached
-     * less than the same player does by hand and refused blocks the client breaks. See
-     * {@link BlockReachPolicy}.
+     * Squared distance from the eye to the nearest AIM POINT on the block — the closest place
+     * the crosshair can actually come to rest, which is what every gate in front of a break
+     * has to ask.
+     *
+     * <p>Two corrections, in this order. These gates first used the block CENTRE, up to half a
+     * block further straight on and 0.866 corner-on, so the module reached less than the same
+     * player does by hand. They were then moved to the box's nearest point, which reaches
+     * FURTHER than the crosshair can — the nearest point of a box is a corner and no aim point
+     * is ever offered at a corner — and that opened a band where a block was targeted, held,
+     * and could not be broken at all. See {@link BlockReachPolicy}, which keeps both measures
+     * side by side so the two questions cannot be confused again.
      */
     private double reachDistSq(Vec3 eye, BlockPos pos) {
-        return BlockReachPolicy.nearestDistSq(eye.x, eye.y, eye.z,
+        return BlockReachPolicy.aimDistSq(eye.x, eye.y, eye.z,
             pos.getX(), pos.getY(), pos.getZ());
     }
 

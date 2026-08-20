@@ -470,10 +470,31 @@ Registered in `src/main/resources/smole-addon.json` (package `ru.smole.addon.mix
   therefore reached up to half a block less straight on and 0.866 less corner-on than its own
   setting said — less than the same player reaches by hand. Proved from the seat with
   coordinates: feet (-1387, 97, 497), block (-1387, 103, 497), eye at y 98.62, underside at
-  103.0 = **4.38 against a range of 4.5**, centre at 103.5 = 4.88. `BlockReachPolicy` measures
-  to the nearest point, which can only ADMIT blocks — the nearest point of a box is never
-  further than its centre — and reaches exactly what an ordinary client reaches, so it is not an
-  anticheat question.
+  103.0 = **4.38 against a range of 4.5**, centre at 103.5 = 4.88.
+  **"Reaches exactly what an ordinary client reaches" was wrong, and the nearest-point measure
+  cost about ten seconds a time.** A client reaches what its crosshair RAY reaches: `range` long,
+  landing on an aim POINT. The nearest point of a box is a CORNER and `aimCandidatePoints` never
+  offers a corner — it offers face centres inset 0.45, up to 0.87 further out — so a band opened
+  where a block passed the gate with no aim point inside the ray at all. Reported from the seat
+  2026-08-20: feet (-345, 85, 917), the module locked onto (-348, 85, 921) for ten seconds and
+  never broke it. Nearest corner **4.35**, inside 4.5; nearest face point **4.78**, past the end
+  of the ray. Everything downstream follows from that one number: the selector keeps the block;
+  `findVisibleAimPoint` hands back a point 4.78 out, because it clips eye→point while
+  `getCrosshairBlock()` clips eye + look × range; the crosshair misses; `BreakDriver#hold`
+  refuses on "crosshair not on a wanted block" so the attack key never goes down; the named
+  break refuses anything not one-shot; and the unbreakable-block watchdog in `SuperMiner` is
+  keyed on `attacking && crosshairBlock != null`, so it counts **zero** ticks — `stuck 0/0` in
+  all 1622 windows of that session — and never excludes it. `DeadAimPolicy` then frees the
+  head-turn, the sweep re-picks, and picks the same still-admitted block. That loop is the
+  "тряска" seen from the seat: a head wobbling around a block it cannot hit.
+  `BlockReachPolicy.aimDistSq` is the gate now — `|d|² − 2·0.45·max(|dx|,|dy|,|dz|) + 0.45²`,
+  the closed form for the nearest visible face point — and `findVisibleAimPoint` applies the
+  exact test on the points it really offers. **The old centre measure did not have this hole,
+  and not by design**: a face point on the face turned toward the eye is never further than the
+  centre, so passing the centre gate implied an aim point in range. `aimDistSq` sits between the
+  two (`nearest ≤ aim ≤ centre`), so the descent win below is kept and the proved ceiling block
+  still passes at 4.43. **The watchdog blindness is a second, unfixed defect**: any block that is
+  in aim-reach and still unbreakable is invisible to it for the same reason.
   **The biggest effect was not on aiming, it was on the DESCENT.** `DescentGovernor#upperReachable`
   used the same centre measure, and that count is what `descendNow` tests against
   `descend-leftover-max` (already 0, its strictest). A short reach reads as "this layer is spent"

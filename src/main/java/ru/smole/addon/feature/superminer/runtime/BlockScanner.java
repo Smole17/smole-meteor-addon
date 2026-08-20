@@ -529,7 +529,20 @@ public final class BlockScanner {
         List<Vec3> points = aimCandidatePoints(eyePos, pos);
         if (points == null) return null;
 
+        // The crosshair ray is `range` long and it has to REACH the point, so a candidate
+        // further out than that is one the head can be steered at and the crosshair can never
+        // rest on. The clip below does NOT catch it: it casts eye->point, whose length is
+        // whatever the point is, while getCrosshairBlock() casts eye + look * range. That
+        // disagreement is the whole of the 2026-08-20 report -- ten seconds parked on a block
+        // 4.78 out with a range of 4.5, breaking nothing, because the attack key is gated on
+        // the crosshair landing on a wanted block and it never did. See BlockReachPolicy.
+        //
+        // It also reorders the list usefully: blockCenter is a candidate and is the FURTHEST
+        // point on the block, so a block near the edge of reach used to be aimed at through
+        // its centre when a face point was in range all along.
+        double rangeSq = cfg.range.get() * cfg.range.get();
         for (Vec3 point : points) {
+            if (eyePos.distanceToSqr(point) > rangeSq) continue;
             if (!pitchWithinLimits(eyePos, point)) continue;
             // The COLLIDER raycast plus the hit==pos acceptance test (shared with
             // the off-thread stand-spot search via rayReachesTarget) already
@@ -707,16 +720,16 @@ public final class BlockScanner {
         }
 
         if (dy > 0 && horizontalDist < 1.5) {
-            points.add(blockCenter.add(0, -0.45, 0));
+            points.add(blockCenter.add(0, -BlockReachPolicy.AIM_FACE_INSET, 0));
         } else if (dy < -1 && horizontalDist < 1.5) {
-            points.add(blockCenter.add(0, 0.45, 0));
+            points.add(blockCenter.add(0, BlockReachPolicy.AIM_FACE_INSET, 0));
         }
         points.add(blockCenter);
         for (Direction d : Direction.values()) {
             Vec3 normal = new Vec3(d.getStepX(), d.getStepY(), d.getStepZ());
             if (eyePos.subtract(blockCenter).dot(normal) <= 0) continue;
             if (!mc.level.getBlockState(pos.relative(d)).isAir()) continue;
-            Vec3 point = blockCenter.add(normal.scale(0.45));
+            Vec3 point = blockCenter.add(normal.scale(BlockReachPolicy.AIM_FACE_INSET));
             if (!points.contains(point)) points.add(point);
         }
 
