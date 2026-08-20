@@ -1012,6 +1012,9 @@ public final class TargetSelector {
         BlockPos fallback = null;
         double fallbackScore = -Double.MAX_VALUE;
         BlockPos.MutableBlockPos probe = new BlockPos.MutableBlockPos();
+        BlockPos[] topPos = new BlockPos[TOP_N];
+        double[] topScore = new double[TOP_N];
+        java.util.Arrays.fill(topScore, -Double.MAX_VALUE);
 
         // Census of the four ways a block drops out, published for the diagnostics line.
         // The fallback below accepts ANY non-excluded block with an air neighbour, so a
@@ -1059,6 +1062,19 @@ public final class TargetSelector {
             }
             if (WalkTargetPolicy.viable(cluster)) {
                 viable++;
+                // Keep the strongest few for the stand-spot probe below. The probe is world
+                // access and the loop runs over the whole scan set (up to several thousand
+                // blocks), so it is paid on a bounded shortlist instead of on everything.
+                if (score > topScore[TOP_N - 1]) {
+                    int at = TOP_N - 1;
+                    while (at > 0 && score > topScore[at - 1]) {
+                        topScore[at] = topScore[at - 1];
+                        topPos[at] = topPos[at - 1];
+                        at--;
+                    }
+                    topScore[at] = score;
+                    topPos[at] = pos.immutable();
+                }
                 if (score > bestScore) {
                     bestScore = score;
                     best = pos;
@@ -1076,6 +1092,34 @@ public final class TargetSelector {
             diag.wtWalkExcluded = walkExcl;
             diag.wtStuckExcluded = stuckExcl;
             diag.wtViable = viable;
+        }
+
+        // Re-rank the shortlist by whether the body would have anywhere to stand when it got
+        // there. Learning that by walking is what produced the wandering: the target was
+        // scored on density and distance alone, the arrival failed with `nr[range access]`,
+        // the position went into the walk exclusions, and the exclusions expire. See
+        // WalkReachPolicy -- the penalty is soft, so this re-orders and never refuses.
+        int reachProbed = 0, reachFailed = 0;
+        double bestAdjusted = -Double.MAX_VALUE;
+        BlockPos bestByReach = null;
+        for (int i = 0; i < TOP_N; i++) {
+            if (topPos[i] == null) continue;
+            reachProbed++;
+            boolean stands = standSpotBeside(topPos[i]);
+            if (!stands) reachFailed++;
+            double adjusted = WalkReachPolicy.adjust(topScore[i], stands);
+            if (adjusted > bestAdjusted) {
+                bestAdjusted = adjusted;
+                bestByReach = topPos[i];
+            }
+        }
+        if (bestByReach != null) {
+            best = bestByReach;
+            bestScore = bestAdjusted;
+        }
+        if (cfg.diagnostics.get()) {
+            diag.wtReachProbed = reachProbed;
+            diag.wtReachFailed = reachFailed;
         }
 
         // No real mass anywhere — take the best straggler so it still gets mined
@@ -1110,6 +1154,41 @@ public final class TargetSelector {
         }
         return n;
     }
+    /**
+     * How many of the strongest walk targets get a stand-spot probe.
+     *
+     * <p>Six. The probe is world access and {@link #scanWalkTarget()} runs over the entire scan
+     * set, which reaches several thousand blocks once {@code search-range} and {@code
+     * scan-height} are opened up; probing all of them would cost more than the walk it saves.
+     * Six is enough that a shortlist of near-equal masses is decided on footing rather than on
+     * a fraction of a block of distance.
+     */
+    private static final int TOP_N = 6;
+
+    /**
+     * Whether there is anywhere beside this block for the body to stand.
+     *
+     * <p>The four horizontal neighbours, at the block's own level and one above it — a face is
+     * worked either from the floor beside it or from the top of the course below. Vanilla's
+     * three conditions and nothing more ({@link WalkReachPolicy#standable}); this is not a path
+     * test and is not meant to be, because it runs before the pathfinder is asked and only has
+     * to tell a face with a floor in front of it from a wall with no approach.
+     */
+    private boolean standSpotBeside(BlockPos pos) {
+        if (mc.level == null) return true;
+        BlockPos.MutableBlockPos feet = new BlockPos.MutableBlockPos();
+        for (Direction d : Direction.Plane.HORIZONTAL) {
+            for (int dy = 0; dy <= 1; dy++) {
+                feet.set(pos.getX() + d.getStepX(), pos.getY() + dy, pos.getZ() + d.getStepZ());
+                boolean feetFree = mc.level.getBlockState(feet).isAir();
+                boolean headFree = mc.level.getBlockState(feet.above()).isAir();
+                boolean floor = !mc.level.getBlockState(feet.below()).isAir();
+                if (WalkReachPolicy.standable(feetFree, headFree, floor)) return true;
+            }
+        }
+        return false;
+    }
+
     private boolean hasAirNeighbor(BlockPos pos) {
         if (mc.level == null) return true;
         for (Direction d : Direction.values()) {

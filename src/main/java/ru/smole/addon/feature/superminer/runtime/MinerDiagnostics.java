@@ -102,6 +102,17 @@ public final class MinerDiagnostics {
      */
     public int wtScanned = -1, wtBuried = 0, wtWalkExcluded = 0, wtStuckExcluded = 0, wtViable = 0;
     /**
+     * Of the shortlisted walk targets, how many were probed for a stand spot and how many had
+     * none. Printed as {@code rch<failed>/<probed>} on the walk-target census.
+     *
+     * <p>The number to watch is the ratio. {@code rch0/6} means the shortlist is fine and the
+     * wandering is somewhere else; {@code rch6/6} means every strong mass in sight has no
+     * footing, which is a body in a place the walk cannot fix and belongs to the strand
+     * escape rather than to the walk. See
+     * {@link ru.smole.addon.feature.superminer.WalkReachPolicy}.
+     */
+    public int wtReachProbed = 0, wtReachFailed = 0;
+    /**
      * The vector: how often a chain of blocks along the committed step supplied the pass
      * endpoint, how long those chains were, and how often the tuned pass metric took the
      * endpoint instead. Shipped 2026-08-19 with no instrumentation at all, so the first
@@ -1229,7 +1240,8 @@ public final class MinerDiagnostics {
         // ...and the walk-target census only while there is an IDLE run to explain.
         String wtStr = (idleTicks == 0 || wtScanned < 0) ? ""
             : String.format(" wtgt %d bur%d wx%d sx%d via%d",
-                wtScanned, wtBuried, wtWalkExcluded, wtStuckExcluded, wtViable);
+                wtScanned, wtBuried, wtWalkExcluded, wtStuckExcluded, wtViable)
+                + (wtReachProbed > 0 ? String.format(" rch%d/%d", wtReachFailed, wtReachProbed) : "");
         String chainStr = (chainFires == 0 && chainPassFallback == 0 && faceDrifts == 0
                 && chainCalls == 0) ? ""
             : String.format(" | chain %d/%d len%.1f pass%d no p%d r%d s%d drift%d/%.0f",
@@ -1354,6 +1366,7 @@ public final class MinerDiagnostics {
         idleNoReach = idleNoWalk = idleGated = 0;
         wtScanned = -1;
         wtBuried = wtWalkExcluded = wtStuckExcluded = wtViable = 0;
+        wtReachProbed = wtReachFailed = 0;
         chainFires = chainLinks = chainPassFallback = faceDrifts = 0;
         chainCalls = chainNoPool = chainNoRun = chainNoStroke = 0;
         faceDriftDeg = 0f;
