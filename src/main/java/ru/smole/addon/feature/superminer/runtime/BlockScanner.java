@@ -14,6 +14,7 @@ import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.VoxelShape;
 import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.ClipContext;
+import ru.smole.addon.feature.superminer.ScanBandPolicy;
 import ru.smole.addon.feature.superminer.*;
 
 import java.util.*;
@@ -38,7 +39,7 @@ import java.util.*;
 public final class BlockScanner {
 
     private static final int SCAN_INTERVAL = 10;
-    /** When the area is exhausted, rescan the range*3 cube at most this often
+    /** When the area is exhausted, rescan the search-range cube at most this often
      *  instead of every tick. */
     private static final int EMPTY_SCAN_INTERVAL = 5;
     /**
@@ -78,7 +79,7 @@ public final class BlockScanner {
      * did: the creep probed the body's 1x2 slot alone and stopped firing altogether once the
      * work moved above it.
      */
-    private static final int BAND_ABOVE = CreepProbePolicy.PROBE_ABOVE;
+    private static final int BAND_ABOVE_MIN = CreepProbePolicy.PROBE_ABOVE;
 
     /**
      * Layers BELOW the feet the free-Sweep band keeps.
@@ -268,7 +269,7 @@ public final class BlockScanner {
         BlockPos playerPos = mc.player.blockPosition();
         lastScanPos = eyePos;
 
-        double extendedRange = cfg.range.get() * 3;
+        double extendedRange = cfg.searchRange.get();
         double extendedRangeSq = extendedRange * extendedRange;
 
         int minX, minY, minZ, maxX, maxY, maxZ;
@@ -286,7 +287,7 @@ public final class BlockScanner {
             maxZ = playerPos.getZ() + radius;
         }
 
-        // Vertical bounds. Without them Sweep scanned the whole range*3 sphere, some 27
+        // Vertical bounds. Without them Sweep scanned the whole search-range sphere, some 41
         // layers tall, so the selectors could nominate a walk target ten blocks overhead
         // and the permission gates had to argue it back down one brake at a time. The
         // band clamps the candidate set instead: mass far above or far below is not
@@ -300,7 +301,16 @@ public final class BlockScanner {
         boolean banded = false;
         if (freeBandGoverns()) {
             layerMinY = Math.max(minY, playerPos.getY() - BAND_BELOW);
-            layerMaxY = Math.min(maxY, playerPos.getY() + BAND_ABOVE);
+            // Never below the creep's own probe. The two used to be one constant precisely so
+            // they could not drift — the creep must be able to close on mass the sweep can aim
+            // at — and the floor is what keeps that true now that the scan may reach higher.
+            // Above the floor they are deliberately different questions: the creep probes what
+            // the BODY can step into, the scan bounds what the module can SEE, and nothing the
+            // sweep can actually mine sits outside `range` (4.5) whatever this is set to. What
+            // the extra height buys is a walk target on a wall the body has to travel to.
+            int bandAbove = ScanBandPolicy.above(
+                cfg.scanHeight.get(), BAND_ABOVE_MIN, cfg.maxDescentDepth.get());
+            layerMaxY = Math.min(maxY, playerPos.getY() + bandAbove);
             banded = true;
         }
 
@@ -622,6 +632,28 @@ public final class BlockScanner {
      *
      * @return null when the block is refused outright (see the own-column note below)
      */
+    /**
+     * Which of a block's six faces have air on the other side, indexed by
+     * {@code Direction.ordinal()}.
+     *
+     * <p>The same exposure test {@link #aimCandidatePoints} runs and discards — it keeps the
+     * {@code Vec3} and drops the {@code Direction} — hoisted so a break that has no ray can
+     * still name a face a ray could have hit. See
+     * {@link ru.smole.addon.feature.superminer.BreakFacePolicy}, which is where the choice
+     * between the surviving faces is made.
+     *
+     * <p>Returns an all-false array when there is no world, which reads as "buried" and
+     * sends the policy to its geometric fallback rather than to an exception.
+     */
+    public boolean[] exposedFaces(BlockPos pos) {
+        boolean[] exposed = new boolean[BreakFacePolicy.FACES];
+        if (mc.level == null || pos == null) return exposed;
+        for (Direction d : Direction.values()) {
+            exposed[d.ordinal()] = mc.level.getBlockState(pos.relative(d)).isAir();
+        }
+        return exposed;
+    }
+
     private List<Vec3> aimCandidatePoints(Vec3 eyePos, BlockPos pos) {
         if (mc.level == null || mc.player == null) return null;
 

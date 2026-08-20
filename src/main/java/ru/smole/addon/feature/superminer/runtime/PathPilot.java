@@ -468,11 +468,11 @@ public final class PathPilot {
     }
     /**
      * Chunk radius to snapshot around the player before pathfinding: covers the
-     * {@code range * 3} search reach used elsewhere plus slack for the
+     * {@code search-range} reach used elsewhere plus slack for the
      * stand-spot scan box, converted from blocks to chunks.
      */
     private int pathfindChunkRadius() {
-        return Math.max(2, (int) Math.ceil((cfg.range.get() * 3 + 16) / 16.0));
+        return Math.max(2, (int) Math.ceil((cfg.searchRange.get() + 16) / 16.0));
     }
     private void applyPathfindingMovement(PathExecutor.MovementInput input) {
         if (mc.options == null || mc.player == null) return;

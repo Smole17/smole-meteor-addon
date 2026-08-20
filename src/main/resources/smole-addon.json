@@ -5,7 +5,9 @@
   "compatibilityLevel": "JAVA_21",
   "mixins": [
     "IMinecraftClientAccessor",
+    "IClientLevelAccessor",
     "IKeyBindingAccessor",
+    "ILivingEntityAccessor",
     "IMultiPlayerGameModeAccessor",
     "hud.BossBarHudAccessor",
     "input.MouseMixin",

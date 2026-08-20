@@ -8,7 +8,7 @@ package ru.smole.addon.feature.superminer;
  * and that brake has a starvation escape valve: when no mineable mass remains
  * above the cap it yields, so a too-small cap degrades gracefully instead of
  * locking up. The valve is a plain boolean with no rate limit behind it, and its
- * input is the scan sphere — {@code range * 3} blocks, some fourteen — not the
+ * input is the scan sphere — {@code search-range} blocks, twenty by default — not the
  * mine. So "the band is worked out" really means "the band is worked out
  * <em>within fourteen blocks of me</em>", and the answer to that is to walk along
  * the band, not to dig through it.
@@ -27,7 +27,7 @@ package ru.smole.addon.feature.superminer;
  *
  * <p><b>The release must be reach-scoped, and originally it was not.</b> The first
  * version asked "is there any in-list block at or above the feet anywhere in the
- * scan sphere?", and the sphere is {@code range * 3} — some fourteen blocks. In a
+ * scan sphere?", and the sphere is {@code search-range} — twenty blocks by default. In a
  * mine that question is answered YES by the wall beside you, the ceiling over you
  * and the mass you are standing next to, essentially always. So the escape valve
  * never opened and the floor was, in practice, shut unconditionally for the whole

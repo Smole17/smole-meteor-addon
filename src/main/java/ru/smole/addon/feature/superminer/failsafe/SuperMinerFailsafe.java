@@ -2,6 +2,7 @@ package ru.smole.addon.feature.superminer.failsafe;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Queue;
 import java.util.Random;
 import java.util.Set;
@@ -12,6 +13,7 @@ import meteordevelopment.meteorclient.systems.friends.Friends;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.AbstractClientPlayer;
 import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.PositionMoveRotation;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
@@ -22,8 +24,8 @@ import net.minecraft.world.entity.Relative;
  * The Minecraft-facing half of the failsafe layer: it translates packets and world
  * state into the pure detectors' vocabulary and applies whatever they decide. Every
  * judgement lives in {@link FailsafeArbiter}, {@link RotationProbe},
- * {@link TeleportProbe} and {@link ProximityProbe}, which are unit-tested; this class
- * is deliberately only plumbing.
+ * {@link TeleportProbe}, {@link ProximityProbe} and {@link MiningFatigueProbe}, which
+ * are unit-tested; this class is deliberately only plumbing.
  *
  * <h2>Why packets are queued instead of handled where they arrive</h2>
  * Meteor fires {@code PacketEvent.Receive} on the netty thread. Reading the world or
@@ -51,7 +53,14 @@ public final class SuperMinerFailsafe {
     /** Everything the layer needs from the module's settings, resolved per tick. */
     public record Config(
         boolean enabled,
+        /** The group-wide reaction. Only detectors left on
+         *  {@link ReactionOverride#Default} actually get it — ask
+         *  {@link #reactionFor} rather than reading this directly. */
         FailsafeReaction reaction,
+        /** The reaction pinned to each detector, already resolved through
+         *  {@link ReactionOverride}. A type missing from the map falls back to
+         *  {@link #reaction}, which is what an unconfigured detector does. */
+        Map<FailsafeType, FailsafeReaction> perTypeReactions,
         boolean rotationCheck,
         boolean teleportCheck,
         boolean proximityCheck,
@@ -61,6 +70,8 @@ public final class SuperMinerFailsafe {
         boolean worldChangeCheck,
         boolean serverScreenCheck,
         boolean chatCheck,
+        /** Trip while Mining Fatigue is on the player. */
+        boolean miningFatigueCheck,
         /** Independent of {@link #enabled}: never fight a server-imposed look. */
         boolean respectServerRotation,
         float rotationThresholdDeg,
@@ -91,7 +102,15 @@ public final class SuperMinerFailsafe {
          *  see {@link ChatNoisePolicy}. One full commit window, so a burst of lines
          *  typed in the same few seconds is one occurrence. */
         long chatNoiseSpacingMs
-    ) {}
+    ) {
+        /** The reaction in force for one detector: its own pin, or the group-wide
+         *  reaction when it has none. Every consumer of a reaction must come through
+         *  here — reading {@link #reaction} directly would silently ignore the pin. */
+        public FailsafeReaction reactionFor(FailsafeType type) {
+            FailsafeReaction pinned = perTypeReactions == null ? null : perTypeReactions.get(type);
+            return pinned == null ? reaction : pinned;
+        }
+    }
 
     /** A server-imposed move or look, flattened out of the two packet types that
      *  carry one. Relative components are resolved against our own last-known state
@@ -149,6 +168,7 @@ public final class SuperMinerFailsafe {
     private final TeleportProbe teleportProbe = new TeleportProbe();
     private final ProximityProbe proximityProbe = new ProximityProbe();
     private final WorldChangeProbe worldProbe = new WorldChangeProbe();
+    private final MiningFatigueProbe fatigueProbe = new MiningFatigueProbe();
     private final AreaTest areaTest;
     private final Consumer<String> chat;
     private final Queue<ServerMove> inbox = new ConcurrentLinkedQueue<>();
@@ -156,10 +176,15 @@ public final class SuperMinerFailsafe {
     private FailsafeType committed;
     private long resumeAtMs = NEVER;
     private long cameraFreeUntilMs = NEVER;
-    /** The reaction in force as of the last tick, so {@link #holdsControl} — which
+    /** The group-wide reaction as of the last tick, so {@link #holdsControl} — which
      *  the caller asks without passing the config — knows whether standing still is
      *  even wanted. */
     private FailsafeReaction lastReaction = FailsafeReaction.Pause;
+    /** The per-detector pins as of the last tick, alongside {@link #lastReaction} and
+     *  for the same reason: the freeze applies while a suspicion is merely PENDING,
+     *  and which reaction that suspicion carries now depends on which detector
+     *  raised it. Empty means every detector is on the group-wide reaction. */
+    private Map<FailsafeType, FailsafeReaction> lastReactions = Map.of();
 
     private final FailsafeHistory commits = new FailsafeHistory();
     /** The reaction {@link #commit} actually applied, which is not the configured
@@ -330,6 +355,7 @@ public final class SuperMinerFailsafe {
      */
     public FailsafeType tick(Config cfg, long nowMs) {
         lastReaction = cfg.reaction();
+        lastReactions = cfg.perTypeReactions() == null ? Map.of() : cfg.perTypeReactions();
         lastEscalateWindowMs = cfg.escalateWindowMs();
         lastEscalateTrips = cfg.escalateTrips();
 
@@ -341,6 +367,7 @@ public final class SuperMinerFailsafe {
             inbox.clear();
             rotationHistory.reset();
             worldProbe.reset();
+            fatigueProbe.reset();
             primed = false;
             pendingScreenAtMs = NEVER;
             return null;
@@ -392,6 +419,7 @@ public final class SuperMinerFailsafe {
         drainInbox(cfg, nowMs);
         resolveVerdicts(cfg, nowMs, curYaw, curPitch, curX, curY, curZ);
         checkProximity(cfg, nowMs, player);
+        checkMiningFatigue(cfg, nowMs, player);
 
         FailsafeType commit = cfg.enabled() ? arbiter.poll(nowMs) : null;
         if (commit != null) commit(cfg, nowMs, commit, curX, curY, curZ);
@@ -511,6 +539,32 @@ public final class SuperMinerFailsafe {
         }
     }
 
+    /**
+     * Mining Fatigue on the player — see {@link MiningFatigueProbe} for why that is
+     * worth stopping for.
+     *
+     * <p>Runs every tick, including while a reaction is still being served — the
+     * probe, not this method, decides when an answered episode is worth raising
+     * again, and it needs to keep seeing the effect to notice it go away. An effect
+     * that expires inside the confirmation window has explained itself, and the
+     * withdrawal below is what makes that cost nothing.
+     *
+     * <p>What the episode then looks like is the graduated response the rest of the
+     * layer already uses: trip, pause, resume, and if the debuff is still there when
+     * mining restarts, trip again, until {@link EscalationPolicy} decides on its own
+     * terms that somebody is working on this client.
+     */
+    private void checkMiningFatigue(Config cfg, long nowMs, LocalPlayer self) {
+        if (!cfg.enabled() || !cfg.miningFatigueCheck()) return;
+
+        switch (fatigueProbe.observe(self.hasEffect(MobEffects.MINING_FATIGUE), nowMs)) {
+            case PRESENT -> arbiter.suspect(FailsafeType.MINING_FATIGUE, nowMs,
+                cfg.reactDelayMs(), cfg.reactDelayRandomMs());
+            case CLEARED -> arbiter.withdraw(FailsafeType.MINING_FATIGUE);
+            default -> { }
+        }
+    }
+
     private void commit(Config cfg, long nowMs, FailsafeType type,
                         double x, double y, double z) {
         committed = type;
@@ -519,16 +573,31 @@ public final class SuperMinerFailsafe {
         // exemption is hollow if its commits still fill the ledger the promotion
         // rule reads: fifteen minutes of tuning thresholds in AlertOnly at or above
         // the trip count would auto-promote the very next Pause commit straight to
-        // Disable. Only reactions that can themselves be escalated get counted.
-        if (cfg.reaction() != FailsafeReaction.AlertOnly) commits.record(nowMs);
+        // Disable. Only reactions that can themselves be escalated get counted, and
+        // that is asked of the DETECTOR that committed, not of the group: pinning
+        // one noisy check to AlertOnly must not quietly arm the escalation of every
+        // other one.
+        FailsafeReaction configured = cfg.reactionFor(type);
+        if (configured != FailsafeReaction.AlertOnly) commits.record(nowMs);
 
         int commitsInWindow = commits.countWithin(cfg.escalateWindowMs(), nowMs);
-        FailsafeReaction configured = cfg.reaction();
         FailsafeReaction reaction = EscalationPolicy.decide(configured, commitsInWindow, cfg.escalateTrips());
         boolean escalated = reaction != configured;
         effectiveReaction = reaction;
 
         if (reaction == FailsafeReaction.Pause) resumeAtMs = nowMs + cfg.pauseMs();
+
+        // Tell the probe its episode has been answered, so the still-present effect
+        // does not re-suspect on the very next tick. A Pause re-arms when it expires
+        // — a debuff still on us when mining restarts must trip again rather than be
+        // mined through. Anything else serves no pause and so has no moment to
+        // re-arm at: only the effect going away ends that episode, which is what
+        // keeps an AlertOnly pin from repeating one alert for the effect's whole
+        // duration.
+        if (type == FailsafeType.MINING_FATIGUE) {
+            fatigueProbe.handled(reaction == FailsafeReaction.Pause
+                ? resumeAtMs : MiningFatigueProbe.UNTIL_CLEARED);
+        }
 
         String where = String.format(java.util.Locale.ROOT, "%.0f %.0f %.0f", x, y, z);
         chat.accept("SuperMiner failsafe: " + type.label()
@@ -566,9 +635,28 @@ public final class SuperMinerFailsafe {
         // respect-server-rotation, not to the failsafe, and not fighting a forced
         // look is worth doing even when nothing is going to react to it.
         if (nowMs < cameraFreeUntilMs) return true;
-        // AlertOnly means exactly that — report and carry on mining.
-        if (lastReaction == FailsafeReaction.AlertOnly) return false;
-        return nowMs < resumeAtMs || arbiter.pending(nowMs);
+        // A Pause being served. Tested BEFORE any reaction check and with none of
+        // its own: resumeAtMs is only ever set by a commit whose resolved reaction
+        // was already Pause, so the reaction question has been answered. It also
+        // must not be re-asked — once detectors carry their own pins the group-wide
+        // reaction can be AlertOnly while the detector that committed was pinned to
+        // Pause, and asking again would drop the pause on the floor.
+        if (nowMs < resumeAtMs) return true;
+        // The freeze while a suspicion is being weighed. AlertOnly means exactly
+        // what it says — report and carry on mining — and with per-detector pins
+        // that judgement belongs to whichever detector is actually waiting, not to
+        // the group.
+        return arbiter.pending(nowMs) && reactionOfPending() != FailsafeReaction.AlertOnly;
+    }
+
+    /** The reaction carried by the suspicion currently queued, or the group-wide one
+     *  when nothing is. Resolved from the last tick's settings because
+     *  {@link #holdsControl} is asked between ticks and has no config to read. */
+    private FailsafeReaction reactionOfPending() {
+        FailsafeType waiting = arbiter.peek();
+        if (waiting == null) return lastReaction;
+        FailsafeReaction pinned = lastReactions.get(waiting);
+        return pinned == null ? lastReaction : pinned;
     }
 
     /** The last committed failsafe, for diagnostics. */
@@ -614,6 +702,7 @@ public final class SuperMinerFailsafe {
         teleportProbe.reset();
         proximityProbe.reset();
         worldProbe.reset();
+        fatigueProbe.reset();
         committed = null;
         resumeAtMs = NEVER;
         cameraFreeUntilMs = NEVER;

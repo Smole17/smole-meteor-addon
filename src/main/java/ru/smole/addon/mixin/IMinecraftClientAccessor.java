@@ -19,6 +19,14 @@ public interface IMinecraftClientAccessor {
     // 26.2 (official): yarn attackCooldown -> missTime
     @Accessor("missTime")
     int getAttackCooldown();
+
+    /**
+     * The same field, written. {@code startAttack} stamps it at 10 whenever a swing
+     * hits nothing, which is the whole of the vanilla attack delay: two clicks a
+     * second at air. See {@code ru.smole.addon.feature.NoAttackDelay}.
+     */
+    @Accessor("missTime")
+    void setAttackCooldown(int ticks);
     /**
      * Invokes the doAttack method (handles left click / attack action)
      * Yarn mapping: doAttack

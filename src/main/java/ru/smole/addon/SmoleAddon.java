@@ -12,6 +12,7 @@ import ru.smole.addon.feature.*;
 import ru.smole.addon.feature.boss.BossTimer;
 import ru.smole.addon.feature.boss.BossTimerHud;
 import ru.smole.addon.pathfinder.PathfinderWarmup;
+import ru.smole.addon.protocol.DigPacketFilter;
 
 public class SmoleAddon extends MeteorAddon {
 
@@ -41,10 +42,17 @@ public class SmoleAddon extends MeteorAddon {
         Modules.get().add(new PetRNGFishing());
         Modules.get().add(new MinecrementAutoAbility());
         Modules.get().add(new OffhandRefill());
+        Modules.get().add(new NoAttackDelay());
+        Modules.get().add(new NoJumpDelay());
         Modules.get().add(new SmoleBot());
         Modules.get().add(new BossTimer());
 
         Hud.get().register(BossTimerHud.INFO);
+
+        // Sits on the send path, not in a module: SuperMiner, BetterMine,
+        // SmoleInstaMine and SuperNuker all write digging packets and none of
+        // them can see what the others already told the server about a position.
+        DigPacketFilter.install();
 
         // Pre-JIT the SuperMiner A* stack off-thread so its first activation is
         // not paying cold class-load + interpreter cost (the toggle-to-fix cost).

@@ -24,9 +24,12 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.phys.Vec3;
 import ru.smole.addon.SmoleAddon;
 import ru.smole.addon.event.inventory.InventoryOpenEvent;
 import ru.smole.addon.event.network.DisconnectEvent;
+import ru.smole.addon.feature.superminer.BreakAimConePolicy;
+import ru.smole.addon.feature.superminer.BreakRateLimiter;
 import ru.smole.addon.feature.superminer.CursorGrabPolicy;
 import ru.smole.addon.feature.superminer.ListMode;
 import ru.smole.addon.feature.superminer.MinerState;
@@ -34,13 +37,16 @@ import ru.smole.addon.feature.superminer.RelocationWatch;
 import ru.smole.addon.feature.superminer.failsafe.FailsafeCommandRunner;
 import ru.smole.addon.feature.superminer.failsafe.FailsafeReaction;
 import ru.smole.addon.feature.superminer.failsafe.FailsafeType;
+import ru.smole.addon.feature.superminer.failsafe.ReactionOverride;
 import ru.smole.addon.feature.superminer.failsafe.SuperMinerFailsafe;
 import ru.smole.addon.feature.superminer.notify.ChatWatch;
 import ru.smole.addon.feature.superminer.notify.NotifyEvent;
 import ru.smole.addon.feature.superminer.runtime.*;
 
+import java.util.EnumMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Random;
 
 public class SuperMiner extends Module {
@@ -134,7 +140,23 @@ public class SuperMiner extends Module {
     /** The per-second throughput/stall readout and its counters. @see MinerDiagnostics */
     final MinerDiagnostics diag = new MinerDiagnostics(cfg, descent, exclusions,
         () -> this.stateMachine.state());
+
+    /** Auto-tool. Declared after diag because it takes it: the swap census is the only
+     *  evidence that a mid-break swap was withheld rather than never wanted. */
+    private final ToolSwapper tools = new ToolSwapper(cfg, diag);
     private long bpsWatchId = Long.MIN_VALUE; // block under the crosshair we're breaking (accurate BPS count)
+    /**
+     * How far the crosshair was from {@link #bpsWatchId} on the tick it was ARMED, for the
+     * `brk` census.
+     *
+     * <p>Stashed rather than measured at detection, and the first version got this wrong. The
+     * crosshair watch notices a break one tick AFTER vanilla makes it, by seeing the position
+     * read air; at the 300 deg/s this head runs, one tick is 15 degrees, so measuring then
+     * reported an angle the crosshair never had. It made a first window read `look13%` when
+     * half those breaks were on the crosshair by definition. The angle vanilla actually broke
+     * at is the one from the tick the block WAS the crosshair block — which is this.
+     */
+    private double bpsWatchOffAxis = 0;
     /** Whether the watched block is a breakthrough door rather than wanted mass. Read on
      *  the tick the break is DETECTED, written on the tick the watch is ARMED — the two
      *  are a tick apart, which is why this is a field and not a local. */
@@ -148,7 +170,12 @@ public class SuperMiner extends Module {
         // Same shape as descent's own supplier, and the same reason: a simple-name
         // forward reference to the state machine in a field initialiser is illegal
         // even inside a lambda.
-        () -> this.stateMachine.state() == MinerState.MINING);
+        //
+        // Not "is the state MINING" but "is anything DRIVING the carve": the stranded escape
+        // runs the same executor from IDLE, and gating on the state alone is what deadlocked
+        // the climb against the very condition it exists to end. See StrandedEscapePolicy.
+        () -> this.stateMachine.state() == MinerState.MINING
+            || this.stateMachine.strandedEscaping());
 
     // --- Manual-mining observation (debug-observe-manual) ---
     private final ManualObserver manualObserver = new ManualObserver();
@@ -181,9 +208,8 @@ public class SuperMiner extends Module {
         now -> failsafeLayer != null && failsafeLayer.holdsControl(now),
         sessionLimiter::elapsedMs);
 
-    /** The attack key and its cadence. @see BreakDriver */
-    final BreakDriver breaker = new BreakDriver(cfg, scanner,
-        () -> this.stateMachine.targetBlock(), () -> this.stateMachine.crosshairOnTarget());
+    /** The attack key. @see BreakDriver */
+    final BreakDriver breaker = new BreakDriver(cfg, scanner);
 
     /** The routeless walker: octant steering, one-block climbs, key writes. @see Walker */
     final Walker walker = new Walker(cfg, head, diag);
@@ -211,9 +237,22 @@ public class SuperMiner extends Module {
      *  the cursor is by definition already closed by the time the recovery notices. */
     private String lastScreenName = null;
 
+    /** The second aperture: breaking the block the pass CHOSE, by naming it, instead of
+     *  waiting for the crosshair to glide onto it. @see PositionBreaker */
+    /**
+     * Every block this module breaks, by either aperture, against the server's own limit.
+     * {@code AntiNuker} counts {@code BlockBreakEvent} and does not care which packet caused
+     * it, so both paths report here. See {@link BreakRateLimiter}.
+     */
+    final BreakRateLimiter breakRate = new BreakRateLimiter();
+
+    final PositionBreaker positionBreaker =
+        new PositionBreaker(cfg, scanner, exclusions, diag, breakRate, this::onPositionBreak);
+
     /** The IDLE/MINING/WALKING/RETURNING machine; see {@link MinerStateMachine}. */
     private final MinerStateMachine stateMachine = new MinerStateMachine(
-        cfg, area, scanner, descent, ascent, selector, head, walker, breaker, path, diag);
+        cfg, area, scanner, descent, ascent, selector, head, walker, breaker, path, diag,
+        positionBreaker, breakRate);
 
     // =========================================================================
     // Constructor
@@ -318,6 +357,8 @@ public class SuperMiner extends Module {
         manualObserver.reset();
 
         breaker.reset();
+        positionBreaker.reset();
+        breakRate.reset();
 
         path.reset();
 
@@ -370,6 +411,7 @@ public class SuperMiner extends Module {
         notifications.endSession(nowMs());
 
         stateMachine.shutdown();
+        positionBreaker.shutdown();
         scanner.blocks.clear();
         scanner.blockSet.clear();
         head.restoreOnDeactivate();
@@ -553,7 +595,11 @@ public class SuperMiner extends Module {
         }
 
         if (mc.player.getAbilities().instabuild) return;
-        if (cfg.onlyPickaxe.get() && !isHoldingPickaxe()) return;
+        // only-pickaxe is a GATE — it refuses to mine without one — and auto-tool is a
+        // CHOICE. Asking both leaves the miner idle whenever the fastest tool for the block
+        // is not something named "pickaxe", so auto-tool supersedes it; the setting hides
+        // itself to match.
+        if (!cfg.autoTool.get() && cfg.onlyPickaxe.get() && !isHoldingPickaxe()) return;
 
         // Answered here and not where it is detected: everything it touches is
         // mining state, and there is no point re-deciding it on a tick that is
@@ -567,6 +613,13 @@ public class SuperMiner extends Module {
         // The scanner drops whatever the world has invalidated since last tick and
         // reports the block that finished breaking, if one did.
         BlockPos justBroke = scanner.invalidateStale();
+
+        // Auto-tool, decided here: after the scan is fresh, before anything presses the
+        // attack key, and — inside ToolSwapPolicy — only ever between breaks. Asked of the
+        // crosshair block, which is what vanilla is actually breaking; the sweep endpoint
+        // is only a fallback for a crosshair resting on nothing.
+        BlockPos underCrosshair = scanner.getCrosshairBlock();
+        tools.tick(underCrosshair != null ? underCrosshair : stateMachine.targetBlock());
         // A break may have opened terrain along the active walk route.
         if (justBroke != null) path.onBlockBrokeNear(justBroke);
 
@@ -584,6 +637,8 @@ public class SuperMiner extends Module {
             if (mc.level.getBlockState(w).isAir()) {
                 brokeThisTick = true;
                 notifications.recordBreak(nowMs());
+                breakRate.record(BreakRateLimiter.tickOf(nowMs()));
+                if (cfg.diagnostics.get()) diag.recordBreakAim(bpsWatchOffAxis, false);
                 stateMachine.onBlockBroke();
                 // Mining is demonstrably working: whatever gated the sweep before
                 // now is history, and carrying it into the next stall's alert would
@@ -657,6 +712,9 @@ public class SuperMiner extends Module {
         } else {
             stuckWatchTicks = 0;
         }
+        if (newWatchId != bpsWatchId && newWatchId != Long.MIN_VALUE && cfg.diagnostics.get()) {
+            bpsWatchOffAxis = breakOffAxisDeg(BlockPos.of(newWatchId));
+        }
         bpsWatchId = newWatchId;
         bpsWatchDoor = newWatchDoor;
         bpsWatchDoorId = newWatchDoorId;
@@ -666,6 +724,10 @@ public class SuperMiner extends Module {
         descent.tick();
 
         scanner.tickScan();
+        // Sampled HERE, before the state machine: cand~ divides by mining ticks, so on a
+        // window that never mined it reads 0.0 whether the scan set was empty or full.
+        // See MinerDiagnostics#scanSizeMax.
+        if (cfg.diagnostics.get()) diag.sampleScan(scanner.blocks.size());
 
         // After the scan, not before it. tick() primes the carve (it calls carve() itself so
         // every consumer on the tick reads one stable word), and the carve classifies its
@@ -675,6 +737,20 @@ public class SuperMiner extends Module {
         ascent.tick();
 
         exclusions.tick();
+
+        // Sample the descent trigger's own inputs before the state machine acts on them.
+        // `u` is what descendNow tests; `lvl` is the wide question it deliberately does not
+        // ask. Kept as an OBSERVATION on purpose -- see DescentGovernor#upperReachableCount.
+        if (cfg.diagnostics.get() && mc.player != null) {
+            diag.descUpper = descent.upperReachableCount();
+            if (descent.descendNow()) diag.descNowTicks++;
+            int feetY = mc.player.blockPosition().getY();
+            int atLevel = 0;
+            for (BlockPos b : scanner.blocks) {
+                if (Math.abs(b.getY() - feetY) <= 1) atLevel++;
+            }
+            diag.descLevel = atLevel;
+        }
 
         stateMachine.tick();
     }
@@ -749,6 +825,7 @@ public class SuperMiner extends Module {
         return new SuperMinerFailsafe.Config(
             cfg.failsafe.get(),
             cfg.failsafeReaction.get(),
+            failsafeReactions(),
             cfg.failsafeRotationCheck.get(),
             cfg.failsafeTeleportCheck.get(),
             cfg.failsafeProximityCheck.get(),
@@ -756,6 +833,7 @@ public class SuperMiner extends Module {
             cfg.failsafeWorldChangeCheck.get(),
             cfg.failsafeServerScreenCheck.get(),
             cfg.failsafeChatCheck.get(),
+            cfg.failsafeMiningFatigueCheck.get(),
             cfg.respectServerRotation.get(),
             FS_ROTATION_DEG,
             FS_ROTATION_ECHO_MS,
@@ -773,6 +851,31 @@ public class SuperMiner extends Module {
             FS_CHAT_NOISE_WINDOW_MS,
             FS_CHAT_NOISE_SPACING_MS
         );
+    }
+
+    /** Resolve each detector's pinned reaction, once per tick.
+     *
+     *  <p>Resolution happens HERE, at the settings, and not inside the failsafe
+     *  layer: {@link ReactionOverride#Default} is a question about configuration and
+     *  the layer must only ever be handed reactions it can act on. Everything
+     *  downstream — the commit, the escalation ledger, the command runner — keeps
+     *  speaking the three-valued {@link FailsafeReaction} it always did.
+     *
+     *  <p>An {@link EnumMap} per tick rather than a cached one: these are settings
+     *  the operator can change mid-session from Meteor's GUI, and a map built once
+     *  would go stale the moment they did. Seven entries at 20 Hz costs nothing next
+     *  to the {@code Config} record already being rebuilt around it. */
+    private Map<FailsafeType, FailsafeReaction> failsafeReactions() {
+        FailsafeReaction fallback = cfg.failsafeReaction.get();
+        EnumMap<FailsafeType, FailsafeReaction> m = new EnumMap<>(FailsafeType.class);
+        m.put(FailsafeType.FORCED_ROTATION, cfg.failsafeRotationReaction.get().resolve(fallback));
+        m.put(FailsafeType.TELEPORT, cfg.failsafeTeleportReaction.get().resolve(fallback));
+        m.put(FailsafeType.PLAYER_NEARBY, cfg.failsafeProximityReaction.get().resolve(fallback));
+        m.put(FailsafeType.WORLD_CHANGE, cfg.failsafeWorldChangeReaction.get().resolve(fallback));
+        m.put(FailsafeType.SERVER_SCREEN, cfg.failsafeServerScreenReaction.get().resolve(fallback));
+        m.put(FailsafeType.CHAT_MENTION, cfg.failsafeChatReaction.get().resolve(fallback));
+        m.put(FailsafeType.MINING_FATIGUE, cfg.failsafeMiningFatigueReaction.get().resolve(fallback));
+        return m;
     }
 
     /** The status rows. Public because the bot builds the same embed for a
@@ -912,6 +1015,60 @@ public class SuperMiner extends Module {
 
 
     private final MinerRenderer renderer = new MinerRenderer(cfg, scanner, path);
+
+    /**
+     * A block the POSITION path broke, reported the instant it came off.
+     *
+     * <p>Not the crosshair watch, and not shareable with it. That watch is a NEXT-TICK
+     * observation — it remembers the block the crosshair rested on and checks whether it has
+     * gone — because vanilla breaks somewhere inside its own tick and there is no other way
+     * to notice. The named break has no such problem: {@code startDestroyBlock} destroys the
+     * block inside its prediction, so the position is already air when the call returns and
+     * the report is exact.
+     *
+     * <p>It carries the same four consequences the crosshair watch carries, minus the door
+     * half — the position path never names a door, see {@code driveBreakGate}.
+     *
+     * <p>The disarm at the end is the one piece of coupling between the two. The crosshair
+     * watch is armed at the head of this tick, before the named break runs, so a crosshair
+     * resting on the block we go on to name would see air next tick and count the same block
+     * a second time. That cannot happen while vanilla is able to break it — the policy stands
+     * down on those ticks — but it can inside the post-break window, where the key stays down
+     * and vanilla breaks nothing.
+     */
+    /**
+     * How far the crosshair was from a block at the instant it came off, in degrees.
+     *
+     * <p>To the block CENTRE, not to the aim point the reach check validated: by the time this
+     * runs the position is already air and that point no longer exists. The crosshair aperture
+     * reports here too — its breaks land near zero by construction, which is what makes the
+     * tail readable as the named aperture's own contribution.
+     */
+    private double breakOffAxisDeg(BlockPos pos) {
+        if (mc.player == null) return 180.0;
+        Vec3 eye = mc.player.getEyePosition();
+        Vec3 view = mc.player.getViewVector(1.0f);
+        return BreakAimConePolicy.offAxisDeg(view.x, view.y, view.z,
+            pos.getX() + 0.5 - eye.x, pos.getY() + 0.5 - eye.y, pos.getZ() + 0.5 - eye.z);
+    }
+
+    private void onPositionBreak(BlockPos w) {
+        if (mc.player == null || mc.level == null) return;
+        notifications.recordBreak(nowMs());
+        breakRate.record(BreakRateLimiter.tickOf(nowMs()));
+        if (cfg.diagnostics.get()) diag.recordBreakAim(breakOffAxisDeg(w), true);
+        stateMachine.onBlockBroke();
+        BlockPos feet = mc.player.blockPosition();
+        diag.onBlockBroke(w.getX() - feet.getX(), w.getY() - feet.getY(), w.getZ() - feet.getZ());
+        selector.onGenuineBreak();
+
+        if (bpsWatchId == w.asLong()) {
+            bpsWatchId = Long.MIN_VALUE;
+            bpsWatchDoor = false;
+            bpsWatchDoorId = null;
+            stuckWatchTicks = 0;
+        }
+    }
 
     @EventHandler
     private void onRender(Render3DEvent event) {

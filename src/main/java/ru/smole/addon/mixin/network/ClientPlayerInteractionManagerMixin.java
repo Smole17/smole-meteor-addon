@@ -129,6 +129,7 @@ public abstract class ClientPlayerInteractionManagerMixin {
 
                 blockState = this.minecraft.level.getBlockState(pos);
                 this.minecraft.getTutorial().onDestroyBlock(this.minecraft.level, pos, blockState, 0.0F);
+                Set<BlockPos> extraBreaks = new HashSet<>();
                 this.startPrediction(this.minecraft.level, (sequence) -> {
                     boolean bl = !blockState.isAir();
                     if (bl && this.destroyProgress == 0.0F) {
@@ -147,11 +148,7 @@ public abstract class ClientPlayerInteractionManagerMixin {
                             }).limit(betterMine.blocks.get()).forEach(next -> {
                                 BlockState nextBlock = this.minecraft.level.getBlockState(next);
                                 float breakingDelta = nextBlock.getDestroyProgress(this.minecraft.player, this.minecraft.level, next);
-                                if (breakingDelta >= 1.0F) {
-                                    if (betterMine.starting.get()) this.minecraft.getConnection().send(new ServerboundPlayerActionPacket(ServerboundPlayerActionPacket.Action.START_DESTROY_BLOCK, next, Direction.UP));
-                                    this.minecraft.getConnection().send(new ServerboundPlayerActionPacket(ServerboundPlayerActionPacket.Action.STOP_DESTROY_BLOCK, next, Direction.UP));
-                                    this.minecraft.level.destroyBlockProgress(this.minecraft.player.getId(), next, 9);
-                                }
+                                if (breakingDelta >= 1.0F) extraBreaks.add(next);
                             });
                         }
                         this.destroyBlock(pos);
@@ -166,9 +163,44 @@ public abstract class ClientPlayerInteractionManagerMixin {
 
                     return new ServerboundPlayerActionPacket(ServerboundPlayerActionPacket.Action.START_DESTROY_BLOCK, pos, direction, sequence);
                 });
+                sendExtraBreaks(extraBreaks);
             }
 
             cir.setReturnValue(true);
+        }
+    }
+
+    /**
+     * Breaks the blocks BetterMine picked up alongside the one under the crosshair —
+     * with a start packet each and nothing else.
+     *
+     * <p>This used to send {@code START_DESTROY_BLOCK} (behind a setting) and then
+     * {@code STOP_DESTROY_BLOCK} for every neighbour. The pair is what GrimAC reports
+     * as {@code AirLiquidBreak ... block=air, type=FINISHED_DIGGING}: its
+     * {@code CheckManagerListener.handleDigging} empties the position in its own world
+     * copy the moment a start arrives for a block the tool one-shots
+     * ({@code getBlockDamage(...) >= 1}), so the finish that followed was always aimed
+     * at air by the time it landed. The neighbours here are filtered on
+     * {@code breakingDelta >= 1.0F}, i.e. they are <em>exactly</em> the one-shot case,
+     * so the pair flagged on every single extra block.
+     *
+     * <p>The start alone is enough: the server's own {@code ServerPlayerGameMode}
+     * destroys a block on {@code START_DESTROY_BLOCK} when its computed progress
+     * reaches 1, which is the same path the block under the crosshair takes. The
+     * finish only ever told the server something it had already done.
+     *
+     * <p>Sent after {@code startPrediction} returns rather than from inside the
+     * predictive action, so the packet order stays abort → start(crosshair) →
+     * start(neighbour): Grim's {@code PositionBreakB} flags a cancel whose face is
+     * not cleared by the very next start, and slipping the neighbour packets in
+     * between did exactly that.
+     */
+    @Unique
+    private void sendExtraBreaks(Set<BlockPos> extraBreaks) {
+        for (BlockPos next : extraBreaks) {
+            this.minecraft.getConnection().send(new ServerboundPlayerActionPacket(
+                ServerboundPlayerActionPacket.Action.START_DESTROY_BLOCK, next, Direction.UP));
+            this.minecraft.level.destroyBlockProgress(this.minecraft.player.getId(), next, 9);
         }
     }
 

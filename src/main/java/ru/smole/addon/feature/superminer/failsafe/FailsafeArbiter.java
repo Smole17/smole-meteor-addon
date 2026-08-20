@@ -70,14 +70,30 @@ public final class FailsafeArbiter {
         return commitAtMs != NOT_ARMED && nowMs < commitAtMs;
     }
 
-    /** The committed type, exactly once, or null. Committing clears the queue: a
-     *  fresh suspicion after this starts a fresh window. */
-    public FailsafeType poll(long nowMs) {
-        if (commitAtMs == NOT_ARMED || nowMs < commitAtMs) return null;
+    /**
+     * The type {@link #poll} would commit, without committing it and without waiting
+     * for the window — or null when nothing is queued.
+     *
+     * <p>This exists for the freeze. The caller stops moving the moment anything is
+     * suspected, and once each detector carries its own {@link ReactionOverride} it
+     * cannot decide whether that freeze applies without knowing WHICH detector is
+     * waiting: a check pinned to {@code AlertOnly} must keep mining right through
+     * its own pending window. {@link #poll} answers that question only after the
+     * window has elapsed, which is one full commit too late to be any use here.
+     */
+    public FailsafeType peek() {
         FailsafeType best = null;
         for (FailsafeType t : suspected) {
             if (best == null || t.priority() < best.priority()) best = t;
         }
+        return best;
+    }
+
+    /** The committed type, exactly once, or null. Committing clears the queue: a
+     *  fresh suspicion after this starts a fresh window. */
+    public FailsafeType poll(long nowMs) {
+        if (commitAtMs == NOT_ARMED || nowMs < commitAtMs) return null;
+        FailsafeType best = peek();
         suspected.clear();
         commitAtMs = NOT_ARMED;
         return best;

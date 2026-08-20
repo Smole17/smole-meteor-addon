@@ -20,22 +20,29 @@ public enum FailsafeType {
      *  the client's own screens send no such packet, so somebody did this. */
     SERVER_SCREEN(3, "server screen"),
 
+    /** Mining Fatigue is on us. Ranked here for the same reason as the screen above
+     *  — in a mine of one-hit blocks nothing applies it by accident — and above the
+     *  rotation because it is aimed at the mining itself rather than at the player:
+     *  it invalidates every break time the module has computed, so continuing is not
+     *  merely suspicious, it is provably wrong to the server. */
+    MINING_FATIGUE(4, "mining fatigue"),
+
     /** The server pointed our head somewhere we did not. The classic staff probe:
      *  a bot snaps straight back, a human takes 200-400 ms and lands elsewhere. */
-    FORCED_ROTATION(4, "forced rotation"),
+    FORCED_ROTATION(5, "forced rotation"),
 
     /** The server moved us. Ranked below rotation because a forced rotation is the
      *  more specific signal when both fire together. */
-    TELEPORT(5, "teleport"),
+    TELEPORT(6, "teleport"),
 
     /** Another player has been standing on top of us. */
-    PLAYER_NEARBY(6, "player nearby"),
+    PLAYER_NEARBY(7, "player nearby"),
 
     /** Somebody said our name, or matched a keyword we armed. Ranked last on
      *  purpose: it is the loosest signal in the layer, and a staff member who both
      *  wrote to us and turned our head has told us something more specific than the
      *  message did. */
-    CHAT_MENTION(7, "chat mention");
+    CHAT_MENTION(8, "chat mention");
 
     private final int priority;
     private final String label;

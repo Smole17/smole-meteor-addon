@@ -122,6 +122,23 @@ public final class HeadDriver {
     /** May the frame handler move the head at all this tick? */
     public boolean driveRotation = false;
     public float rotTargetYaw, rotTargetPitch;
+
+    /**
+     * The chain of aim points the current sweep pass is walking, in glide order, already
+     * pitch-clamped — or length 0 for the single-target glide every other branch uses.
+     *
+     * <p>This is the whole of the duty-cycle fix. The single-target glide lands on its
+     * target and then returns that identical point for every remaining frame of the tick,
+     * because the target is rewritten once per TICK and the glide runs once per FRAME.
+     * Measured: 245 deg/s of head against a 500 deg/s setting, i.e. the command is parked
+     * for half of every tick. Handing it the chain — which the state machine already builds,
+     * already in glide order — lets it keep moving instead. See SweepPathGlide.
+     */
+    private float[] sweepPathYaw, sweepPathPitch;
+    private int sweepPathLen = 0;
+    /** The waypoint the head is travelling toward; walked forward across the tick's frames
+     *  and reset whenever a new path is handed over. */
+    private int sweepPathIndex = 0;
     /** Per-target endpoint pitch clamp (dig-down exempt). */
     public float clampMaxPitch = 90f;
     /** Per-target endpoint pitch clamp upward — the mirror of {@link #clampMaxPitch},
@@ -185,6 +202,18 @@ public final class HeadDriver {
     }
 
     /**
+     * The rotation lattice for the current sensitivity, or 0 — which
+     * {@link GcdQuantizer#quantise} reads as "leave it alone" — when vanilla's own stream
+     * is not on that lattice either. Smooth camera is the case: it runs the mouse deltas
+     * through {@code SmoothDouble}, so the integer-count argument does not hold and
+     * quantising would move the head away from what vanilla would have produced.
+     */
+    private float mouseQuantum() {
+        return mc.options == null || mc.options.smoothCamera ? 0f
+            : GcdQuantizer.quantum(mc.options.sensitivity().get());
+    }
+
+    /**
      * Put the head back where we last had it, on deactivate.
      *
      * <p>Only while the head is still where WE last put it. Once it is not — we
@@ -198,8 +227,11 @@ public final class HeadDriver {
         if (cfg.rotate.get() && mc.player != null && cameraOwned
                 && AimSafety.restorable(mc.player.getYRot(), mc.player.getXRot(),
                                         lastMiningYaw, lastMiningPitch, AimSafety.RESTORE_MAX_DEG)) {
-            mc.player.setYRot(SweepAimController.continuousYaw(mc.player.getYRot(), lastMiningYaw));
-            mc.player.setXRot(AimSafety.sanitizePitch(lastMiningPitch, mc.player.getXRot()));
+            float gcd = mouseQuantum();
+            mc.player.setYRot(GcdQuantizer.quantise(mc.player.getYRot(),
+                SweepAimController.continuousYaw(mc.player.getYRot(), lastMiningYaw), gcd));
+            mc.player.setXRot(GcdQuantizer.quantise(mc.player.getXRot(),
+                AimSafety.sanitizePitch(lastMiningPitch, mc.player.getXRot()), gcd));
             // Same reason as the frame writer: leaving lastYaw on the pre-restore angle
             // would make the camera lerp the restore across the rest of the tick.
             mc.player.setOldRot();
@@ -210,6 +242,40 @@ public final class HeadDriver {
     // ------------------------------------------------------------ frame drive
 
     /** Sample the rotation driver by wall-clock time and apply it to the player. */
+    /**
+     * Hand the sweep the chain to walk this tick, or clear it.
+     *
+     * <p>Called once a tick and ONLY when the aim actually came from the chain: every other
+     * aim source (the metric pass pick, a forced re-aim, the body pin, the front drill, a
+     * held commit) is a single deliberate target and keeps the single-target glide it has
+     * always had. Passing fewer than two points clears the path for the same reason.
+     *
+     * <p>Pitches are clamped here rather than at the call site because the clamp band is
+     * this class's own state and moves with the dig-down exemption.
+     */
+    public void setSweepPath(float[] yaws, float[] pitches) {
+        int n = (yaws == null || pitches == null) ? 0 : Math.min(yaws.length, pitches.length);
+        if (n < 2) {
+            sweepPathLen = 0;
+            sweepPathIndex = 0;
+            return;
+        }
+        if (sweepPathYaw == null || sweepPathYaw.length != n) {
+            sweepPathYaw = new float[n];
+            sweepPathPitch = new float[n];
+        }
+        for (int i = 0; i < n; i++) {
+            sweepPathYaw[i] = yaws[i];
+            sweepPathPitch[i] = Mth.clamp(pitches[i], clampMinPitch, clampMaxPitch);
+        }
+        sweepPathLen = n;
+        sweepPathIndex = 0;
+        if (cfg.diagnostics.get()) {
+            diag.glidePathSum += n;
+            diag.glidePathN++;
+        }
+    }
+
     public void applyFrame() {
         if (mc.player == null || !driveRotation) {
             releaseCamera();
@@ -241,10 +307,35 @@ public final class HeadDriver {
             float paceDegPerSec = pace.sweepStepSpeed() > 0f
                 ? pace.sweepStepSpeed() : cfg.sweepSpeed.get().floatValue();
             float step = paceDegPerSec * dtSec;
-            SweepAimController.Aim g =
-                SweepAimController.glide(serverYaw, serverPitch, rotTargetYaw, tPitch, step);
-            yaw = g.yaw();
-            pitch = g.pitch();
+            if (sweepPathLen >= 2) {
+                int fromIdx = sweepPathIndex;
+                SweepPathGlide.Landing l = SweepPathGlide.advance(
+                    serverYaw, serverPitch, sweepPathYaw, sweepPathPitch, sweepPathIndex, step);
+                yaw = l.yaw();
+                pitch = l.pitch();
+                sweepPathIndex = l.index();
+                if (cfg.diagnostics.get()) {
+                    diag.glideLinks += sweepPathIndex - fromIdx;
+                    // Budget left on the table because the chain ran out, not because the
+                    // head arrived. This is the term the chain walk CANNOT fix — it says the
+                    // pass is too short, which is a question for the picker. See
+                    // SweepPassPolicy.
+                    if (sweepPathIndex >= sweepPathLen && step > 0f) diag.glideDry++;
+                }
+            } else {
+                SweepAimController.Aim g =
+                    SweepAimController.glide(serverYaw, serverPitch, rotTargetYaw, tPitch, step);
+                yaw = g.yaw();
+                pitch = g.pitch();
+            }
+            if (cfg.diagnostics.get()) {
+                // The duty cycle itself, measured where it happens: what the frame was
+                // allowed to spend against what it actually spent. 49% is the number this
+                // whole change exists to move.
+                diag.glideBudgetDeg += step;
+                diag.glideSpentDeg +=
+                    SweepAimController.angularDistance(serverYaw, serverPitch, yaw, pitch);
+            }
         } else if (state == MinerState.MINING) {
             // Mining uses the eased block-to-block transition. While a transition
             // is in flight, sample it; once it arrives (or before the first one
@@ -325,6 +416,17 @@ public final class HeadDriver {
         appliedYaw = out.yaw();
         appliedPitch = AimSafety.sanitizePitch(out.pitch(), serverPitch);
 
+        // ...and onto the lattice a mouse can reach. Vanilla derives every rotation delta
+        // from an integer count of mouse counts, so the spacing between the angles a
+        // player can emit is fixed by the sensitivity; a float degree assigned here lands
+        // between the rungs, and that spacing is exactly what an anticheat's aim processor
+        // measures. Applied to the DELTA off the live head, so a yaw the head does not own
+        // (a rotation teleport, the player's own mouse) is carried rather than snapped.
+        // See GcdQuantizer.
+        float gcd = mouseQuantum();
+        appliedYaw = GcdQuantizer.quantise(mc.player.getYRot(), appliedYaw, gcd);
+        appliedPitch = GcdQuantizer.quantise(mc.player.getXRot(), appliedPitch, gcd);
+
         // The last guard before the wire. A non-finite angle survives a clamp —
         // Mth.clamp is min(max(v,lo),hi) and both propagate NaN — and would go
         // straight out in the movement packet, where Grim's BadPacketsD is waiting;
@@ -377,6 +479,10 @@ public final class HeadDriver {
      * kick, both of which then had to be absorbed as transients.
      */
     private void releaseCamera() {
+        // The path belongs to a pass that is no longer running; keeping it would resume a
+        // half-walked chain against a head that has since been driven by something else.
+        sweepPathLen = 0;
+        sweepPathIndex = 0;
         slew.reset();
         lastRotFrameMs = Long.MIN_VALUE;
         lastSweepFrameMs = Long.MIN_VALUE;

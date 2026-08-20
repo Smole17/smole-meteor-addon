@@ -15,6 +15,7 @@ import meteordevelopment.meteorclient.utils.player.Rotations;
 import meteordevelopment.meteorclient.utils.render.color.SettingColor;
 import meteordevelopment.orbit.EventHandler;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.network.protocol.game.ServerboundPlayerActionPacket;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.core.BlockPos;
@@ -112,6 +113,15 @@ public class SmoleInstaMine extends Module {
         if (ticks >= tickDelay.get()) {
             ticks = 0;
 
+            // Park the target the moment its block is gone. Without this the module
+            // kept re-sending STOP_DESTROY_BLOCK at the same position — at the default
+            // delay of 0, twenty times a second, forever — and every one of those
+            // after the first is what GrimAC reports as
+            // "AirLiquidBreak ... block=air, type=FINISHED_DIGGING": its world copy
+            // empties the position on the first finish, so each repeat is a break
+            // aimed at air. The server had nothing left to do with them either.
+            if (!targetStillBreakable()) blockPos.set(0, -128, 0);
+
             if (shouldMine()) {
                 if (rotate.get()) {
                     Rotations.rotate(Rotations.getYaw(blockPos), Rotations.getPitch(blockPos), () -> mc.getConnection().send(new ServerboundPlayerActionPacket(ServerboundPlayerActionPacket.Action.STOP_DESTROY_BLOCK, blockPos, direction)));
@@ -130,6 +140,14 @@ public class SmoleInstaMine extends Module {
     private boolean shouldMine() {
         if (blockPos.getY() == -128) return false;
         return !pick.get() || (mc.player.getMainHandItem().getItem() == Items.DIAMOND_PICKAXE || mc.player.getMainHandItem().getItem() == Items.NETHERITE_PICKAXE);
+    }
+
+    /** Whether the client still sees something at the target that a finish packet
+     *  could plausibly break — not air, not a fluid, not bedrock. */
+    private boolean targetStillBreakable() {
+        if (mc.level == null || blockPos.getY() == -128) return false;
+        BlockState state = mc.level.getBlockState(blockPos);
+        return !state.isAir() && !state.liquid() && state.getDestroySpeed(mc.level, blockPos) != -1.0F;
     }
 
     @EventHandler

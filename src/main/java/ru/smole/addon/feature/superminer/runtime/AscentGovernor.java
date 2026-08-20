@@ -3,7 +3,9 @@ package ru.smole.addon.feature.superminer.runtime;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.tags.BlockTags;
 import ru.smole.addon.feature.superminer.AscentRoutePolicy;
+import ru.smole.addon.feature.superminer.LadderRoutePolicy;
 import ru.smole.addon.feature.superminer.AscentStepPolicy;
 import ru.smole.addon.feature.superminer.VerticalChoicePolicy;
 import ru.smole.addon.pathfinder.MovementHelper;
@@ -103,6 +105,10 @@ public final class AscentGovernor {
      */
     private static final int BAND_LAYERS = 2;
 
+    /** How far up a climbable column is followed before the probe gives up. A shaft taller than
+     *  this is still climbed — the commitment simply re-probes from the new feet each layer. */
+    private static final int LADDER_MAX_RISE = 8;
+
     private final Minecraft mc = Minecraft.getInstance();
     private final MinerSettings cfg;
     private final BlockScanner scanner;
@@ -171,11 +177,23 @@ public final class AscentGovernor {
      * @param remaining   how many of the three are still solid
      */
     public record Carve(BlockPos step, BlockPos landingLow, BlockPos landingHigh,
-                        BlockPos headroom, int remaining) {
+                        BlockPos headroom, int remaining, boolean ladder) {
 
-        /** Whether this position is one of the three cells the carve is clearing. */
+        /** Whether this position is one of the three cells the carve is clearing. Always false
+         *  for a ladder route: it opens nothing, and its cells are rungs to preserve rather than
+         *  blocks to aim at. Without this the aim branch would point the head straight at the
+         *  ladder it is about to climb. */
         public boolean isCarveCell(BlockPos p) {
+            if (ladder) return false;
             return p.equals(landingLow) || p.equals(landingHigh) || p.equals(headroom);
+        }
+
+        /** Whether breaking this position would destroy the route. For a carve that is the step
+         *  alone; for a ladder it is every rung of the committed run. */
+        public boolean protects(BlockPos p) {
+            if (!ladder) return p.equals(step);
+            return LadderRoutePolicy.onRungs(step.getX(), step.getY(), step.getZ(),
+                landingHigh.getY(), p.getX(), p.getY(), p.getZ());
         }
     }
 
@@ -330,6 +348,30 @@ public final class AscentGovernor {
         // this extraction fixed: a single-slot cooldownColumn could never make `anyCooled &&
         // !anyRejected` reachable, so `cool` could never print.
         Direction[] order = routeOrder();
+
+        // A ladder first: it is strictly cheaper than any carve — nothing breaks — and it is
+        // the answer to the `arm` this governor spent 123 of 777 windows printing at a mean
+        // depth of 7 against a limit of 5. Probed in the same facing-first order, and a hit
+        // ends the search for the same reason a zero-break carve does. See LadderRoutePolicy.
+        boolean[] ladders = new boolean[order.length];
+        for (int i = 0; i < order.length; i++) {
+            BlockPos cand = feet.relative(order[i]);
+            if (cooldowns.containsKey(cand.asLong())) continue;
+            ladders[i] = ladderViable(cand);
+        }
+        int ladderIdx = LadderRoutePolicy.best(ladders);
+        if (ladderIdx >= 0) {
+            BlockPos lad = feet.relative(order[ladderIdx]);
+            step = lad;
+            commitTicks = CARVE_COMMIT_TICKS;
+            // landingHigh carries the TOP RUNG for a ladder route, not a cell to clear: the
+            // whole run has to be protected, not just the cell the body stands against, because
+            // a ladder is ordinary mass to the scanner and the rungs are what the sweep aims at
+            // while it rides them. See LadderRoutePolicy#onRungs. remaining 0 — nothing opens.
+            int top = ladderRise(lad) - 1;
+            return new Carve(lad, lad, lad.above(Math.max(top, 0)), feet.above(2), 0, true);
+        }
+
         AscentRoutePolicy.RouteOutcome[] outcomes = new AscentRoutePolicy.RouteOutcome[order.length];
         int[] remaining = new int[order.length];
         BlockPos[] cands = new BlockPos[order.length];
@@ -407,7 +449,32 @@ public final class AscentGovernor {
         AscentStepPolicy.Cell head = classify(feet.above(2));
         if (!AscentStepPolicy.carvable(stepSolid, low, high, head)) return null;
         return new Carve(stepCell, stepCell.above(1), stepCell.above(2), feet.above(2),
-            AscentStepPolicy.remaining(low, high, head));
+            AscentStepPolicy.remaining(low, high, head), false);
+    }
+
+    /**
+     * Whether the column at {@code cell} is a climbable the body can ride a layer up and step
+     * off at the top. The world half of {@link LadderRoutePolicy#viable}.
+     */
+    private boolean ladderViable(BlockPos cell) {
+        if (mc.level == null) return false;
+        // Refused here rather than at the drive so no candidate is ever probed, and so a carve
+        // cannot stay committed to a route the operator has since switched off.
+        if (!cfg.allowLadders.get()) return false;
+        if (!mc.level.getBlockState(cell).is(BlockTags.CLIMBABLE)) return false;
+        return LadderRoutePolicy.viable(true, ladderRise(cell),
+            MovementHelper.isSafeToStandAt(mc.level, cell.above(ladderRise(cell))));
+    }
+
+    /** How many climbable cells stand in this column, counting from {@code cell} upward. */
+    private int ladderRise(BlockPos cell) {
+        int rise = 0;
+        BlockPos p = cell;
+        while (rise < LADDER_MAX_RISE && mc.level.getBlockState(p).is(BlockTags.CLIMBABLE)) {
+            rise++;
+            p = p.above();
+        }
+        return rise;
     }
 
     /**

@@ -393,6 +393,20 @@ public final class DescentGovernor {
      * and behind-a-wall blocks are not this layer's work, and counting them is what turns
      * a brake into a lock.
      */
+    /**
+     * Read-only view of the trigger's own input, for the diagnostics line.
+     *
+     * <p>Exposed because the descent decision was argued about from the outside for a whole
+     * session without it. The count is what {@code descendNow} actually tests against
+     * {@code descend-leftover-max}; the wider "is there mass at this level at all" question is
+     * a DIFFERENT number and is sampled separately, deliberately — a wide, ungated count was
+     * tried as a decision input on 2026-07-09 and had to be reverted, because in a solid area
+     * box it is always over any threshold and descent could then never fire.
+     */
+    public int upperReachableCount() {
+        return upperReachable();
+    }
+
     private int upperReachable() {
         if (upperReachableValid) return upperReachableTick;
         upperReachableValid = true;
@@ -525,7 +539,7 @@ public final class DescentGovernor {
      * Any in-list block strictly above {@code y} — the depth cap's starvation input,
      * asked about {@link DescentDepthPolicy#starvationProbeY} and nothing else.
      *
-     * <p>The scan set is, in free mode, a sphere of {@code range * 3} — so this answers
+     * <p>The scan set is, in free mode, a sphere of {@code search-range} — so this answers
      * "within about fourteen blocks", never "in the mine". The cap wants that WIDE
      * question: it is deciding whether the whole band still has anything worth walking
      * to, and a cap released on reach-local emptiness would yield every time the miner

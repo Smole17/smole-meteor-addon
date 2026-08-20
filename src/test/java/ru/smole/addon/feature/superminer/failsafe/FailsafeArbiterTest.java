@@ -176,4 +176,60 @@ class FailsafeArbiterTest {
         a.suspect(FailsafeType.CHAT_MENTION, 0L, BASE, JITTER);
         assertEquals(FailsafeType.CHAT_MENTION, a.poll(BASE + JITTER));
     }
+
+    // =========================================================================
+    // peek — what the freeze needs to know before the window is up
+    // =========================================================================
+
+    @Test
+    void nothing_suspected_peeks_as_nothing() {
+        assertNull(arbiter().peek());
+    }
+
+    @Test
+    void peek_names_the_pending_type_before_the_window_elapses() {
+        // The whole point: while a suspicion is merely pending the caller freezes
+        // movement, and with per-detector reactions it cannot decide whether to
+        // freeze without knowing WHICH detector is waiting. poll() answers that
+        // only after the window is up, which is too late to be of any use here.
+        FailsafeArbiter a = arbiter();
+        a.suspect(FailsafeType.TELEPORT, 0L, BASE, JITTER);
+        assertEquals(FailsafeType.TELEPORT, a.peek());
+    }
+
+    @Test
+    void peek_names_the_same_type_poll_would_commit() {
+        FailsafeArbiter a = arbiter();
+        a.suspect(FailsafeType.CHAT_MENTION, 0L, BASE, JITTER);
+        a.suspect(FailsafeType.WORLD_CHANGE, 0L, BASE, JITTER);
+        assertEquals(FailsafeType.WORLD_CHANGE, a.peek());
+        assertEquals(a.peek(), a.poll(BASE + JITTER));
+    }
+
+    @Test
+    void peeking_does_not_consume_the_suspicion() {
+        FailsafeArbiter a = arbiter();
+        a.suspect(FailsafeType.TELEPORT, 0L, BASE, JITTER);
+        a.peek();
+        a.peek();
+        assertTrue(a.pending(BASE - 1), "peek must not disarm the window");
+        assertEquals(FailsafeType.TELEPORT, a.poll(BASE + JITTER),
+            "peek must not swallow the commit");
+    }
+
+    @Test
+    void a_withdrawn_suspicion_stops_being_peekable() {
+        FailsafeArbiter a = arbiter();
+        a.suspect(FailsafeType.TELEPORT, 0L, BASE, JITTER);
+        a.withdraw(FailsafeType.TELEPORT);
+        assertNull(a.peek());
+    }
+
+    @Test
+    void a_committed_suspicion_stops_being_peekable() {
+        FailsafeArbiter a = arbiter();
+        a.suspect(FailsafeType.TELEPORT, 0L, BASE, JITTER);
+        a.poll(BASE + JITTER);
+        assertNull(a.peek(), "the commit already cleared the queue");
+    }
 }

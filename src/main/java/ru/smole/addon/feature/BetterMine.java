@@ -1,6 +1,5 @@
 package ru.smole.addon.feature;
 
-import meteordevelopment.meteorclient.settings.BoolSetting;
 import meteordevelopment.meteorclient.settings.DoubleSetting;
 import meteordevelopment.meteorclient.settings.IntSetting;
 import meteordevelopment.meteorclient.settings.Setting;
@@ -8,6 +7,18 @@ import meteordevelopment.meteorclient.settings.SettingGroup;
 import meteordevelopment.meteorclient.systems.modules.Module;
 import ru.smole.addon.SmoleAddon;
 
+/**
+ * Breaks the blocks that come free alongside an instant-mine hit — the ones the
+ * reach ray passes through that the held tool also one-shots.
+ *
+ * <p>The packets are written by {@code mixin.network.ClientPlayerInteractionManagerMixin},
+ * which sends one {@code START_DESTROY_BLOCK} per extra block and nothing else.
+ * There used to be a {@code starting} setting here, gating a start packet in front of
+ * a finish packet; the pair is precisely what GrimAC's {@code AirLiquidBreak} reports
+ * as {@code block=air, type=FINISHED_DIGGING}, and there is no configuration of it
+ * that does not flag, so the knob and the finish packet are both gone. See
+ * {@code sendExtraBreaks} in that mixin for the full reasoning.
+ */
 public class BetterMine extends Module {
 
     public BetterMine() {
@@ -33,9 +44,4 @@ public class BetterMine extends Module {
             .defaultValue(0.5)
             .build()
     );
-
-    public final Setting<Boolean> starting = sgGeneral.add(new BoolSetting.Builder()
-            .name("starting")
-            .defaultValue(true)
-            .build());
 }

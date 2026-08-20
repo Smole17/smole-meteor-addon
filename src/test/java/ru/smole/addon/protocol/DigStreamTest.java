@@ -1,0 +1,507 @@
+package ru.smole.addon.protocol;
+
+import org.junit.jupiter.api.Test;
+import ru.smole.addon.protocol.grim.GrimBreakingChecks;
+import ru.smole.addon.protocol.grim.GrimDig;
+import ru.smole.addon.protocol.grim.GrimStateType;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.ToDoubleFunction;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * The packet streams this addon actually writes, run through the
+ * {@linkplain GrimBreakingChecks ported GrimAC checks}.
+ *
+ * <p>Each stream is a transcription of one emitter, in wire order, with the
+ * client-side facts each packet carried when it reached
+ * {@code Connection.send} — which is exactly what {@link BreakPacketGuard} gets
+ * to see. So a test here answers two questions at once: does the server flag
+ * this, and does the guard stop it before it can.
+ *
+ * <p>The tool is a one-shot: on the mine this addon runs on, the pickaxe takes
+ * ordinary stone off in a single tick, which is the condition
+ * {@code CheckManagerListener} empties Grim's world copy on
+ * {@code START_DIGGING} for. Nothing here flags without that, and everything
+ * flagged in the wild had it.
+ */
+class DigStreamTest {
+
+    /** The block under the crosshair. */
+    private static final long CROSSHAIR = 10L;
+
+    /** One of the extra blocks BetterMine picks off the reach ray. */
+    private static final long NEIGHBOUR = 11L;
+
+    /** A block the same tool needs several ticks on. */
+    private static final long SLOW = 12L;
+
+    /** Grindable blocks and one-shot blocks for the named-break streams. */
+    private static final long GRIND_RUN = 200L, NAMED_RUN = 300L;
+
+    /** Two runs of one-shot blocks, for the two apertures sharing a tick. */
+    private static final long MULTI_NAMED = 400L, MULTI_CROSS = 500L;
+
+    /** Ticks the tool spends grinding one of them. */
+    private static final int GRIND_TICKS = 10;
+
+    /** Empty space — a nuker sweeping a region hits plenty of it. */
+    private static final long EMPTY_A = 20L, EMPTY_B = 21L;
+
+    /**
+     * {@code BlockBreakSpeed.getBlockDamage} for the pickaxe this addon mines
+     * with: stone comes off in one tick, deepslate does not.
+     */
+    private static final ToDoubleFunction<GrimStateType> TOOL =
+        type -> type == GrimStateType.STONE ? 1.5 : 0.2;
+
+    /** One packet on the wire, plus what the client knew when it wrote it. */
+    private record Sent(GrimDig dig, DigBlock client, boolean predicted) {}
+
+    // --- the emitters -------------------------------------------------------
+
+    /**
+     * Vanilla breaking a block that takes a few ticks: start, then a finish once
+     * {@code destroyProgress} crosses 1. The finish reports air because
+     * {@code continueDestroyBlock} runs {@code destroyBlock} inside the same
+     * prediction that produces the packet.
+     */
+    private static List<Sent> vanillaSlowBreak() {
+        return List.of(
+            new Sent(GrimDig.start(0, SLOW), DigBlock.SOLID, true),
+            new Sent(GrimDig.finish(6, SLOW), DigBlock.AIR, true));
+    }
+
+    /** Vanilla breaking a one-shot block: a start, and nothing else, ever. */
+    private static List<Sent> vanillaInstantBreak() {
+        return List.of(new Sent(GrimDig.start(0, CROSSHAIR), DigBlock.AIR, true));
+    }
+
+    /**
+     * BetterMine's neighbour burst as {@code ClientPlayerInteractionManagerMixin}
+     * used to write it: inside the predictive action, so ahead of the crosshair's
+     * own start, and as a start/finish pair per neighbour. The client's world is
+     * untouched at the neighbour — the mixin set the breaking animation there and
+     * nothing else — so it still reads solid on both packets.
+     */
+    private static List<Sent> betterMineBefore() {
+        return List.of(
+            new Sent(GrimDig.start(40, NEIGHBOUR), DigBlock.SOLID, true),
+            new Sent(GrimDig.finish(40, NEIGHBOUR), DigBlock.SOLID, true),
+            new Sent(GrimDig.start(40, CROSSHAIR), DigBlock.AIR, true));
+    }
+
+    /**
+     * The same burst as the mixin writes it now: the crosshair's start first, then
+     * one start per neighbour and no finish at all. The server breaks a one-shot
+     * block on the start by itself, which is what made the finish redundant as
+     * well as fatal.
+     */
+    private static List<Sent> betterMineAfter() {
+        return List.of(
+            new Sent(GrimDig.start(40, CROSSHAIR), DigBlock.AIR, true),
+            new Sent(GrimDig.start(40, NEIGHBOUR), DigBlock.SOLID, false));
+    }
+
+    /**
+     * SmoleInstaMine before its target was parked: a finish every tick at the last
+     * {@code StartBreakingBlockEvent} position, at the default delay of 0, whether
+     * or not anything is still there. The client's world catches up two ticks
+     * later when the server's block change lands.
+     */
+    private static List<Sent> instaMineBefore() {
+        List<Sent> stream = new ArrayList<>();
+        stream.add(new Sent(GrimDig.start(0, SLOW), DigBlock.SOLID, true));
+        for (int tick = 1; tick <= 5; tick++) {
+            stream.add(new Sent(GrimDig.finish(tick, SLOW),
+                tick < 3 ? DigBlock.SOLID : DigBlock.AIR, false));
+        }
+        return stream;
+    }
+
+    /** ...and after: the target is parked the moment the client sees air. */
+    private static List<Sent> instaMineAfter() {
+        return List.of(
+            new Sent(GrimDig.start(0, SLOW), DigBlock.SOLID, true),
+            new Sent(GrimDig.finish(1, SLOW), DigBlock.SOLID, false),
+            new Sent(GrimDig.finish(2, SLOW), DigBlock.SOLID, false));
+    }
+
+    /**
+     * SuperMiner holding the attack key while the humanised head glides across a
+     * face. It writes no packets of its own — vanilla does, and
+     * {@code continueDestroyBlock} restarts the dig every time the crosshair
+     * leaves the block, which is an abort for the old position and a start for the
+     * new one, both carrying the <em>new</em> block's face.
+     */
+    private static List<Sent> superMinerSweep() {
+        return List.of(
+            new Sent(GrimDig.start(0, SLOW), DigBlock.SOLID, true),
+            // the head grazes a neighbour...
+            new Sent(GrimDig.cancel(3, SLOW), DigBlock.SOLID, false),
+            new Sent(GrimDig.start(3, NEIGHBOUR), DigBlock.SOLID, true),
+            // ...and comes back
+            new Sent(GrimDig.cancel(5, NEIGHBOUR), DigBlock.SOLID, false),
+            new Sent(GrimDig.start(5, SLOW), DigBlock.SOLID, true),
+            new Sent(GrimDig.finish(11, SLOW), DigBlock.AIR, true));
+    }
+
+    /**
+     * SuperMiner on the blocks its tool one-shots — the case the sweep prefers.
+     * Vanilla destroys inside {@code startDestroyBlock} and sends the start alone,
+     * so a whole run of breaks carries no finish at all.
+     */
+    private static List<Sent> superMinerInstantRun() {
+        List<Sent> stream = new ArrayList<>();
+        for (int i = 0; i < 8; i++) {
+            stream.add(new Sent(GrimDig.start(i * 5L, 100 + i), DigBlock.AIR, true));
+        }
+        return stream;
+    }
+
+    /**
+     * SuperMiner's NAMED break chasing a grind, with no stand-off — what
+     * {@code PositionBreaker} wrote before {@code FastBreakCooldownPolicy}.
+     *
+     * <p>{@code startDestroyBlock} never reads {@code destroyDelay}, which is the fact the
+     * whole named-break design rests on and also the hole: vanilla grinds a block out and
+     * this driver names the next one a single tick later, where a vanilla client waits six.
+     * The one-shot STARTs themselves are invisible to {@code FastBreak} — it stamps
+     * {@code lastFinishBreak} only on a FINISHED_DIGGING — but each one is MEASURED against
+     * the grind that preceded it, and below 275 ms the balance has no decay term.
+     *
+     * <p>{@code period} is what separates the two questions this can answer. A grind START is
+     * itself measured against the previous FINISH, so on a face where grinds are far apart
+     * that START arrives late, decays the balance by a tenth, and can hold a too-short gap
+     * down all by itself. Back to back it cannot, and the gap has to stand on its own.
+     *
+     * @param gapTicks ticks between the grind's finish and the named start
+     * @param period   ticks from one grind starting to the next
+     */
+    private static List<Sent> namedBreakAfterGrind(int gapTicks, int period) {
+        List<Sent> stream = new ArrayList<>();
+        for (int i = 0; i < 12; i++) {
+            long t0 = (long) i * period;
+            stream.add(new Sent(GrimDig.start(t0, GRIND_RUN + i), DigBlock.SOLID, true));
+            stream.add(new Sent(GrimDig.finish(t0 + GRIND_TICKS, GRIND_RUN + i),
+                DigBlock.AIR, true));
+            stream.add(new Sent(GrimDig.start(t0 + GRIND_TICKS + gapTicks, NAMED_RUN + i),
+                DigBlock.AIR, true));
+        }
+        return stream;
+    }
+
+    /** Grinds arriving as fast as this face allows — no idle gap to decay the balance. */
+    private static int backToBack(int gapTicks) {
+        return GRIND_TICKS + gapTicks + 1;
+    }
+
+    /**
+     * SuperMiner with {@code multi-break}: the named break sharing a tick with vanilla's.
+     *
+     * <p>Both are one-shot blocks and both therefore carry a START and nothing else. The
+     * named one goes first — it leaves from {@code TickEvent.Pre}, ahead of
+     * {@code handleKeybinds} — and vanilla's crosshair break follows in the same movement
+     * tick. Distinct positions always: {@code PositionBreakPolicy} refuses the block vanilla
+     * is taking, and naming it would be a START at a position Grim has already emptied.
+     */
+    private static List<Sent> superMinerMultiBreak() {
+        List<Sent> stream = new ArrayList<>();
+        for (int i = 0; i < 8; i++) {
+            long tick = i * 2L;
+            stream.add(new Sent(GrimDig.start(tick, MULTI_NAMED + i), DigBlock.AIR, true));
+            stream.add(new Sent(GrimDig.start(tick, MULTI_CROSS + i)
+                .withFace(GrimDig.NORTH), DigBlock.AIR, true));
+        }
+        return stream;
+    }
+
+    /** SuperNuker with {@code include-air}: raw packets over a region. */
+    private static List<Sent> superNukerOverAir() {
+        return List.of(
+            new Sent(GrimDig.start(0, EMPTY_A), DigBlock.AIR, false),
+            new Sent(GrimDig.finish(0, EMPTY_B), DigBlock.AIR, false));
+    }
+
+    // --- the reported flag --------------------------------------------------
+
+    /**
+     * The line that started this:
+     * {@code Grim » NeSmole failed AirLiquidBreak (x49) block=air, type=FINISHED_DIGGING}.
+     */
+    @Test
+    void the_old_better_mine_burst_reproduces_the_reported_alert() {
+        assertEquals(
+            List.of("AirLiquidBreak block=air, type=FINISHED_DIGGING"),
+            defaultFlags(raw(betterMineBefore())),
+            "the start already emptied the neighbour in Grim's world copy");
+    }
+
+    @Test
+    void the_new_better_mine_burst_raises_nothing_a_stock_grim_would_print() {
+        assertEquals(List.of(), defaultFlags(raw(betterMineAfter())));
+    }
+
+    @Test
+    void and_the_guard_would_have_stopped_the_old_one_anyway() {
+        assertEquals(List.of(), defaultFlags(throughGuard(betterMineBefore())));
+    }
+
+    /**
+     * Two blocks in one movement tick is what BetterMine <em>is</em>; no packet
+     * arrangement hides it. It costs nothing on a stock server because MultiBreak
+     * is {@code experimental}, and this test exists so that stays a deliberate
+     * trade rather than a surprise.
+     */
+    @Test
+    void what_better_mine_still_trips_is_the_experimental_multi_break() {
+        GrimBreakingChecks grim = seeded().withExperimentalChecks();
+        grim.acceptAll(throughGuard(betterMineAfter()));
+
+        assertEquals(1, grim.flagsOf("MultiBreak").size());
+        assertTrue(grim.flagsOf("AirLiquidBreak").isEmpty());
+    }
+
+    // --- the repeat-finish emitter -----------------------------------------
+
+    @Test
+    void the_old_insta_mine_timer_flags_once_per_repeat() {
+        List<GrimBreakingChecks.Flag> flags = flags(raw(instaMineBefore()));
+
+        assertEquals(4, flags.stream().filter(f -> f.check().equals("AirLiquidBreak")).count(),
+            "the first finish is legal; every one after it is aimed at air");
+    }
+
+    /**
+     * Parking the target on air is not enough on its own: the client's world only
+     * catches up when the server's block change lands, so the module keeps firing
+     * for as long as the round trip takes. The guard is what closes that window —
+     * its memory is what the client <em>told</em> the server, not what the client
+     * can see.
+     */
+    @Test
+    void parking_the_target_shortens_the_repeat_but_the_guard_is_what_ends_it() {
+        assertEquals(List.of("AirLiquidBreak block=air, type=FINISHED_DIGGING"),
+            defaultFlags(raw(instaMineAfter())));
+
+        assertEquals(List.of(), defaultFlags(throughGuard(instaMineAfter())));
+    }
+
+    @Test
+    void and_the_guard_stops_the_repeats_by_itself() {
+        List<GrimDig> survivors = throughGuard(instaMineBefore());
+
+        assertEquals(2, survivors.size(), "one start, one finish");
+        assertEquals(List.of(), defaultFlags(survivors));
+    }
+
+    // --- SuperMiner ---------------------------------------------------------
+
+    /**
+     * The module named in the report writes nothing a stock Grim objects to. What
+     * flagged came from the helpers riding along with it — which is why the fix
+     * is on the send path rather than in the miner.
+     */
+    @Test
+    void the_super_miner_sweep_flags_nothing_and_loses_nothing_to_the_guard() {
+        assertEquals(List.of(), defaultFlags(raw(superMinerSweep())));
+        assertEquals(raw(superMinerSweep()), throughGuard(superMinerSweep()));
+    }
+
+    @Test
+    void a_run_of_one_shot_breaks_carries_no_finish_to_flag() {
+        GrimBreakingChecks grim = seededRun().withExperimentalChecks();
+        grim.acceptAll(raw(superMinerInstantRun()));
+
+        assertEquals(List.of(), grim.flags().stream().map(Object::toString).toList());
+        assertEquals(raw(superMinerInstantRun()), throughGuard(superMinerInstantRun()));
+    }
+
+    // --- the rest -----------------------------------------------------------
+
+    @Test
+    void ordinary_vanilla_breaking_passes_the_guard_and_flags_nothing() {
+        assertEquals(raw(vanillaSlowBreak()), throughGuard(vanillaSlowBreak()));
+        assertEquals(List.of(), defaultFlags(throughGuard(vanillaSlowBreak())));
+
+        assertEquals(raw(vanillaInstantBreak()), throughGuard(vanillaInstantBreak()));
+        assertEquals(List.of(), defaultFlags(throughGuard(vanillaInstantBreak())));
+    }
+
+    @Test
+    void a_nuker_pointed_at_empty_space_gets_nothing_past_the_guard() {
+        assertFalse(defaultFlags(raw(superNukerOverAir())).isEmpty());
+
+        assertEquals(List.of(), throughGuard(superNukerOverAir()));
+    }
+
+    /**
+     * A mine that refills under the crosshair is the normal case on this server,
+     * and the guard has to let the second break through — its whole memory is
+     * "the server has nothing there", and a block update says otherwise.
+     */
+    @Test
+    void a_refilled_block_can_be_broken_again() {
+        BreakPacketGuard guard = new BreakPacketGuard();
+
+        assertFalse(guard.inspect(0, DigAction.START, CROSSHAIR, DigBlock.SOLID, true).dropped());
+        assertFalse(guard.inspect(6, DigAction.FINISH, CROSSHAIR, DigBlock.AIR, true).dropped());
+
+        guard.observeBlockUpdate(CROSSHAIR, false); // the mine reset
+
+        assertFalse(guard.inspect(40, DigAction.START, CROSSHAIR, DigBlock.SOLID, true).dropped());
+        assertFalse(guard.inspect(46, DigAction.FINISH, CROSSHAIR, DigBlock.AIR, true).dropped());
+    }
+
+    // --- harness ------------------------------------------------------------
+
+    private static GrimBreakingChecks seeded() {
+        return new GrimBreakingChecks(TOOL)
+            .with(CROSSHAIR, GrimStateType.STONE)
+            .with(NEIGHBOUR, GrimStateType.STONE)
+            .with(SLOW, GrimStateType.DEEPSLATE);
+    }
+
+    /** The world for {@link #superMinerInstantRun()}: eight stone blocks in a row. */
+    private static GrimBreakingChecks seededRun() {
+        GrimBreakingChecks grim = seeded();
+        for (int i = 0; i < 8; i++) grim.with(100 + i, GrimStateType.STONE);
+        return grim;
+    }
+
+    /** The world for {@link #namedBreakAfterGrind(int)}: grindable blocks and one-shots. */
+    private static GrimBreakingChecks seededNamed() {
+        GrimBreakingChecks grim = seeded();
+        for (int i = 0; i < 12; i++) {
+            grim.with(GRIND_RUN + i, GrimStateType.DEEPSLATE);
+            grim.with(NAMED_RUN + i, GrimStateType.STONE);
+            grim.with(MULTI_NAMED + i, GrimStateType.STONE);
+            grim.with(MULTI_CROSS + i, GrimStateType.STONE);
+        }
+        return grim;
+    }
+
+    private static List<String> namedFlags(int gapTicks, int period) {
+        GrimBreakingChecks grim = seededNamed();
+        grim.acceptAll(raw(namedBreakAfterGrind(gapTicks, period)));
+        return grim.defaultFlags().stream().map(Object::toString).toList();
+    }
+
+    private static List<GrimDig> raw(List<Sent> stream) {
+        return stream.stream().map(Sent::dig).toList();
+    }
+
+    private static List<GrimDig> throughGuard(List<Sent> stream) {
+        BreakPacketGuard guard = new BreakPacketGuard();
+        List<GrimDig> survivors = new ArrayList<>();
+        for (Sent sent : stream) {
+            BreakPacketGuard.Verdict verdict = guard.inspect(
+                sent.dig().tick(), sent.dig().action(), sent.dig().pos(), sent.client(), sent.predicted());
+            if (!verdict.dropped()) survivors.add(sent.dig());
+        }
+        return survivors;
+    }
+
+    private static List<GrimBreakingChecks.Flag> flags(List<GrimDig> stream) {
+        GrimBreakingChecks grim = seeded();
+        grim.acceptAll(stream);
+        return grim.flags();
+    }
+
+    private static List<String> defaultFlags(List<GrimDig> stream) {
+        GrimBreakingChecks grim = seeded();
+        grim.acceptAll(stream);
+        return grim.defaultFlags().stream().map(Object::toString).toList();
+    }
+
+    // --- the named break and Grim's inter-break cadence ---------------------
+
+    /**
+     * The hole {@link ru.smole.addon.feature.superminer.FastBreakCooldownPolicy} closes.
+     * {@code FastBreak} is armed in a stock install — it carries no
+     * {@code experimental = true}, unlike {@code MultiBreak} — so this is a flag the operator
+     * would actually have seen.
+     */
+    @Test
+    void a_named_break_one_tick_behind_a_grind_flags_a_stock_grim() {
+        List<String> flags = namedFlags(1, 20);
+        assertFalse(flags.isEmpty(),
+            "below 275 ms FastBreak's delay balance has no decay term at all");
+        assertTrue(flags.stream().allMatch(f -> f.startsWith("FastBreak")),
+            "and nothing else about the stream is wrong: " + flags);
+    }
+
+    /**
+     * Four ticks survives a leisurely face and fails a dense one, which is the whole reason
+     * the stand-off is not tuned down to it. At {@code period} 20 the next grind's own START
+     * lands 500 ms after the last finish and decays the balance by a tenth every cycle, and
+     * that decay — not the gap — is what holds 250 ms down. Take it away and the gap has to
+     * carry itself, and it cannot.
+     */
+    @Test
+    void a_four_tick_stand_off_survives_only_while_something_else_pays_for_it() {
+        assertEquals(List.of(), namedFlags(4, 20),
+            "the intervening grind START is what decays this, not the gap");
+        assertFalse(namedFlags(4, backToBack(4)).isEmpty(),
+            "with grinds back to back, 250 ms accumulates without bound");
+    }
+
+    /**
+     * Six ticks is 300 ms, which is exactly what vanilla's own {@code destroyDelay = 5} plus
+     * the finish tick spends. It is the shortest stand-off whose balance decays instead of
+     * growing, so it needs nothing else to pay for it — which is why
+     * {@code FastBreakCooldownPolicy.MIN_GAP_MS} is that and not 275.
+     */
+    @Test
+    void vanillas_own_six_ticks_never_flag_at_any_grind_density() {
+        assertEquals(List.of(), namedFlags(6, 20));
+        assertEquals(List.of(), namedFlags(6, backToBack(6)));
+    }
+
+    // --- multi-break --------------------------------------------------------
+
+    /**
+     * What {@code multi-break} costs on a stock server: nothing that prints. Every check
+     * armed by default is satisfied — the positions are distinct and solid
+     * ({@code AirLiquidBreak}), only STARTs are sent so {@code WrongBreak} and
+     * {@code PositionBreakB} never reach their branches, no FINISH is emitted so
+     * {@code FastBreak} has nothing to measure against, and the faces are valid.
+     */
+    @Test
+    void two_one_shot_breaks_in_one_tick_raise_nothing_a_stock_grim_would_print() {
+        GrimBreakingChecks grim = seededNamed();
+        grim.acceptAll(raw(superMinerMultiBreak()));
+        assertEquals(List.of(), grim.defaultFlags().stream().map(Object::toString).toList());
+    }
+
+    /**
+     * ...and what it DOES cost, so the trade stays deliberate rather than a surprise: one
+     * {@code MultiBreak} per shared tick. The check carries {@code experimental = true}, so
+     * {@code Check.flag()} returns false on a stock install and it neither alerts nor cancels
+     * — but a server can switch experimental checks on, and this is the whole of what such a
+     * server would see.
+     */
+    @Test
+    void what_multi_break_trips_is_the_experimental_check_and_only_that() {
+        GrimBreakingChecks grim = seededNamed().withExperimentalChecks();
+        grim.acceptAll(raw(superMinerMultiBreak()));
+
+        assertEquals(8, grim.flagsOf("MultiBreak").size(), "one per shared tick");
+        assertEquals(8, grim.flags().size(), "and nothing else at all");
+    }
+
+    /** One break a tick, the same blocks, flags nothing even with experimental checks on. */
+    @Test
+    void spreading_the_same_breaks_one_per_tick_trips_nothing_at_all() {
+        GrimBreakingChecks grim = seededNamed().withExperimentalChecks();
+        List<GrimDig> spread = new ArrayList<>();
+        for (int i = 0; i < 8; i++) {
+            spread.add(GrimDig.start(i * 2L, MULTI_NAMED + i));
+            spread.add(GrimDig.start(i * 2L + 1, MULTI_CROSS + i).withFace(GrimDig.NORTH));
+        }
+        grim.acceptAll(spread);
+        assertEquals(List.of(), grim.flags().stream().map(Object::toString).toList());
+    }
+}

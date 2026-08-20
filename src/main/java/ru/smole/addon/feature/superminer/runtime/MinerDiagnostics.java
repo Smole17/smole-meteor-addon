@@ -1,11 +1,12 @@
 package ru.smole.addon.feature.superminer.runtime;
 
-import meteordevelopment.meteorclient.utils.player.ChatUtils;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.BlockPos;
 import net.minecraft.util.Mth;
 import ru.smole.addon.SmoleAddon;
+import ru.smole.addon.protocol.DigPacketFilter;
+import ru.smole.addon.protocol.FastBreakWatch;
 import ru.smole.addon.feature.superminer.*;
 
 import java.util.*;
@@ -67,6 +68,183 @@ public final class MinerDiagnostics {
     public int transitions = 0;                // scheduleTransition (eased head-turn) calls
     public int snaps = 0;                      // of those, small-turn snap-throughs
     public int candSum = 0;                    // sum of in-range candidate counts over mining ticks
+    /**
+     * The raw wanted-block count the scanner is holding, sampled on EVERY tick.
+     *
+     * <p>{@code cand~} divides by {@link #miningTicks}, so a window with no mining at all
+     * prints {@code cand~0.0} — and "never sampled" renders identically to "nothing in
+     * reach". That ambiguity is what cost the 2026-08-19 freeze its attribution: the line
+     * read {@code cand~0.0} for twenty-four seconds while the scan set was demonstrably
+     * non-empty, and the only reason we knew it was non-empty is that the ascent's own
+     * mass gauge happens to read the same list. This is that list, counted where no state
+     * can suppress it.
+     */
+    public int scanSizeMin = Integer.MAX_VALUE, scanSizeMax = 0;
+    /**
+     * Why IDLE did not leave, per IDLE tick. {@code tickIdle} has exactly three exits —
+     * mine, walk, or stand still — and until now the line said only that it stood still.
+     * {@code r} no reachable block, {@code w} no walk target, {@code g} a reachable block
+     * that {@code mayEnterMining} refused. An IDLE run with {@code r} and {@code w} both
+     * at the tick count is the terminal-IDLE livelock; {@code g} climbing instead names a
+     * gate.
+     */
+    public int idleNoReach = 0, idleNoWalk = 0, idleGated = 0;
+    /**
+     * The walk-target scan's own census, written by {@code TargetSelector#scanWalkTarget}
+     * on every scan it performs — which, while the target is null, is every tick, since
+     * only a non-null winner is cached. Free: the loop already applies each of these
+     * predicates.
+     *
+     * <p>This answers the question the 2026-08-19 freeze could not: the fallback accepts
+     * ANY non-excluded block with an air neighbour, so a null walk target over a NON-EMPTY
+     * scan set means every block failed one of these four tests, and there was no way to
+     * tell which.
+     */
+    public int wtScanned = -1, wtBuried = 0, wtWalkExcluded = 0, wtStuckExcluded = 0, wtViable = 0;
+    /**
+     * The vector: how often a chain of blocks along the committed step supplied the pass
+     * endpoint, how long those chains were, and how often the tuned pass metric took the
+     * endpoint instead. Shipped 2026-08-19 with no instrumentation at all, so the first
+     * dataset could not say whether the code had ever run.
+     */
+    public int chainFires = 0, chainLinks = 0, chainPassFallback = 0;
+    /**
+     * Why the chain did not supply the aim, per call, and how often it was asked at all.
+     *
+     * <p>Measured after the chain walk shipped: the chain supplies the aim on <b>11% of
+     * mining ticks</b> (91 fires against 208 metric-pick fallbacks over 814 ticks), and it is
+     * the strongest positive term on the line — {@code corr(BPS, chain) = +0.29} against
+     * {@code corr(BPS, passFallback) = -0.31}. So "why is it silent" is the question, and
+     * {@code chainFires} alone could not tell a chain that was REFUSED from one that was
+     * never asked.
+     *
+     * <p>{@code p} pool under two candidates, {@code r} no forward run within
+     * {@code chain-distance}, {@code s} a run exists but no link falls inside
+     * {@code SWEEP_MAX_STROKE_DEG}. The three want opposite fixes: {@code p} is a scan
+     * problem, {@code r} is the chain-distance setting, {@code s} is the stroke ceiling.
+     */
+    public int chainCalls = 0, chainNoPool = 0, chainNoRun = 0, chainNoStroke = 0;
+    /** Sweep-sector drifts at the end of a pass, and the total degrees moved. A drift count
+     *  near the reversal count is the sector following the work; zero drifts beside a live
+     *  reversal count means the cap or the centroid is refusing. */
+    public int faceDrifts = 0;
+    public float faceDriftDeg = 0f;
+    /** Auto-tool: swaps made, and times a better slot was available but the swap was
+     *  withheld because vanilla was holding break progress. A large {@code held} beside a
+     *  small {@code swaps} is the policy working on a mine that does not one-shot. */
+    public int toolSwaps = 0, toolHeld = 0;
+    /**
+     * The position-driven break: packets sent, blocks that actually came off, and a per-TERM
+     * census of why the rest of the ticks named nothing.
+     *
+     * <p>{@code pb F/L} is the pair that matters and they should be equal. {@code F} counts
+     * ticks {@link ru.smole.addon.feature.superminer.PositionBreakPolicy} said yes on,
+     * {@code L} the ones where the position read air the instant {@code startDestroyBlock}
+     * returned — which, since the break happens inside the prediction, is every one of them
+     * unless {@code oneShot()} and vanilla disagree. That disagreement is {@code mis}, and it
+     * is the only counter here that must stay at zero: a climbing one is a stream of starts
+     * the server answers with nothing.
+     *
+     * <p>The skip census does NOT sum to the skipped ticks — several terms hold at once on a
+     * normal tick, and which is dominant is the question. {@code gb} (the target is a block
+     * the tool grinds) and {@code v} (vanilla is taking this tick's block itself) are healthy;
+     * {@code gf} (a grind already in flight) large beside a small {@code gb} means the
+     * crosshair path is holding a break somewhere the sweep is not looking.
+     */
+    /**
+     * The glide's duty cycle, and the two things that spend it.
+     *
+     * <p>{@code duty} is degrees actually travelled over degrees the frame was ALLOWED to
+     * travel. It is the one number that says whether the head is slow or merely parked, and
+     * nothing in the line could tell those apart: the head read 245 deg/s against a 500 deg/s
+     * setting across 1327 windows, and every cap in the rotation stack sits far above 500.
+     * The command was arriving in ~24 ms and returning the same point for the other ~26 ms,
+     * because the target was rewritten once a TICK and the glide runs once a FRAME.
+     *
+     * <p>{@code deg/blk} is the discriminator the same 1327 windows turned up: the top decile
+     * breaks 14.7 blocks a second at 272 deg/s and 18.5 degrees per block, the bottom decile
+     * 2.1 at 235 deg/s and 111 degrees per block. Head SPEED barely separates them.
+     *
+     * <p>{@code dry} is budget left on the table because the CHAIN ran out rather than because
+     * the head arrived — the one part of the duty loss walking the chain cannot fix. A duty
+     * near 100% with a climbing {@code dry} says the glide is healthy and the picker is
+     * handing it passes that are too short. See SweepPassPolicy.
+     */
+    public double glideBudgetDeg = 0, glideSpentDeg = 0;
+    public int glideLinks = 0, glideDry = 0, glidePathSum = 0, glidePathN = 0;
+    public int pbFired = 0, pbLanded = 0, pbMisjudged = 0;
+    public int rateHeldTicks = 0;
+    /**
+     * Ticks the attack key was released because the body was off the ground on a block it
+     * cannot one-shot there — {@link ru.smole.addon.feature.superminer.AirborneGrindPolicy}.
+     * Read against {@code air%}: these are the airborne mining ticks that used to become
+     * grinds, and they are the whole feeder of FastBreak's {@code diff=...ms} half.
+     */
+    public int airGrindHeldTicks = 0;
+    /** Ticks the attack key was released because the crosshair block is not one-shot — the
+     *  no-grind guarantee. Read against `agr`: that one is a single landing tick, this one is
+     *  every tick a multi-tick break would otherwise have been accumulating. */
+    public int noGrindHeldTicks = 0;
+    public int pbSkipCone = 0;
+    /** Named breaks withheld because they would have beaten the head to the block. */
+    public int pbSkipSettle = 0;
+    /**
+     * Every block that actually came off, bucketed by how far the crosshair was from it at the
+     * moment it broke: under 10 degrees, under 25, under 45, and beyond. Both apertures report
+     * here — the crosshair's own breaks land in the first bucket by construction, which is
+     * exactly what makes the tail meaningful: it is the named aperture's contribution, and it
+     * is the answer to "how much of what this thing digs was it actually looking at".
+     *
+     * <p>Distinct from {@link #coneBuckets}, which counts what was OFFERED. An offer that the
+     * cone or the settle gate refuses never becomes a break, so the two answer different
+     * questions and the difference between them is what those gates bought.
+     */
+    public final int[] brokeAim = new int[4];
+    /** The same buckets for the NAMED aperture alone — the only half whose angle is meaningful.
+     *  A crosshair break is on the crosshair by construction, so its distribution says nothing
+     *  and averaging the two together hides the number that was actually asked for. */
+    public final int[] brokeAimNamed = new int[4];
+
+    /** Of those, how many came from the named aperture rather than the crosshair. */
+    public int brokeNamed = 0;
+
+    /**
+     * A block came off. {@code offAxisDeg} is the angle between the view vector and the block
+     * at the instant it broke, measured to the block CENTRE — the aim point the reach check
+     * used is gone by then, the position is already air.
+     */
+    public void recordBreakAim(double offAxisDeg, boolean named) {
+        int i = offAxisDeg < 10 ? 0 : offAxisDeg < 25 ? 1 : offAxisDeg < 45 ? 2 : 3;
+        brokeAim[i]++;
+        if (named) {
+            brokeNamed++;
+            brokeAimNamed[i]++;
+        }
+    }
+    /** Ticks spent riding a ladder the ascent committed to — LadderRoutePolicy. Read against
+     *  `arm`: those were the windows where the trigger fired and no carve was viable. */
+    public int ascLadderTicks = 0;
+    /**
+     * Every offered target bucketed by how far off the crosshair it sat: under 35 degrees,
+     * under 60, under 90, and beyond. The cone's price at ANY threshold is then arithmetic
+     * rather than another session — which matters, because the first threshold was picked
+     * by eye and cost 32% of the breaks per mining tick.
+     */
+    public final int[] coneBuckets = new int[4];
+    public int dismountTicks = 0;
+    public int pbSkipWanted = 0, pbSkipReach = 0, pbSkipGrindBlock = 0,
+        pbSkipGrindInFlight = 0, pbSkipVanilla = 0, pbSkipCooling = 0, pbSkipRate = 0,
+        pbSkipSame = 0, pbNoTarget = 0;
+    /**
+     * Which selection branch owned the steepest DOWNWARD aim in the window, and how steep.
+     *
+     * <p>The line has always printed the pitch range and never what asked for it. "Смотрит
+     * чуть ли не упором вниз" was answerable on 2026-08-19 only by correlating the pitch
+     * against every other token in the window, which gives an association and never a
+     * cause. This names the branch outright.
+     */
+    public String steepestAimSrc = null;
+    public float steepestAimPitch = -999f;
     public int cappedTicks = 0;                // ticks the depth cap actively refused the floor
     public int dwellTicks = 0;                 // ticks the layer dwell held the floor
     public int walkHoldTicks = 0;              // ticks walk-before-descend held the floor
@@ -296,6 +474,108 @@ public final class MinerDiagnostics {
      *  window could read `M21 / wl 9` and produce five breaks with seven ticks
      *  unaccounted for. See MinerStateMachine#parkHeadKeepMining. */
     public int turnParkTicks = 0;
+    /**
+     * Ticks the crumb-stop spent CLIMBING out of a strand, and ticks it spent parked.
+     *
+     * <p>The pair is the whole readout, because the two are the same branch taking opposite
+     * decisions. Measured 2026-08-19 before the escape existed: 170 seconds of a 541-second
+     * session — 31.4% of wall clock — at 0.0 BPS in four runs of 58s, 55s, 43s and 14s, every
+     * one of them entered on a fall that put the body ten blocks below a five-block band and
+     * left only by the server's mine reset. That whole 170s would have printed here as
+     * {@code park3400} and nothing else; the token existing at all is what makes the next
+     * session's answer readable rather than inferred.
+     *
+     * <p>Read it against {@code asc}: {@code strand} climbing with {@code up} climbing is the
+     * escape working. {@code strand} climbing with {@code asc arm} is a strand with nowhere to
+     * carve — the budget will end it and {@code park} will start moving instead. See
+     * {@link ru.smole.addon.feature.superminer.StrandedEscapePolicy}.
+     */
+    public int strandedEscapeTicks = 0, crumbParkTicks = 0;
+    /**
+     * How the strand drive spent each escape tick: carving a way up, travelling to the
+     * geometric anchor, or finding neither.
+     *
+     * <p>The split exists because the first shipped escape could not be told apart from a
+     * useless one without it. On 2026-08-19 the escape fired correctly on 30 windows of
+     * {@code depth 10/5 c100%} and burned its whole 200-tick budget reading {@code asc arm} —
+     * the climb was starved, not broken, and only the ascent's own word said so. {@code stuck}
+     * climbing here is that same state named directly: nothing to carve AND no anchor to walk
+     * to. See {@link ru.smole.addon.feature.superminer.StrandedExitPolicy}.
+     */
+    public int strandClimbTicks = 0, strandWalkTicks = 0, strandDigTicks = 0, strandStuckTicks = 0;
+    /**
+     * Of the escape ticks, the ones the FUTILITY trigger claimed rather than the depth one —
+     * printed as {@code fut<n>} beside {@code strand}. The split is the whole point of the
+     * readout: the depth trigger fires on an empty pool and the futility trigger fires on a
+     * full one, so {@code strand} climbing with {@code fut} at zero means the old deadlock,
+     * and {@code fut} carrying the whole count means the body is somewhere the pool test
+     * cannot see. See {@link ru.smole.addon.feature.superminer.WalkFutilityPolicy}.
+     */
+    public int strandFutileTicks = 0;
+    /**
+     * Why the escape chose what it chose: distance to the destination it would walk to, and
+     * whether the walk latch has already given up on it. Printed as {@code a<dist> st<0|1>}
+     * beside {@code strand}.
+     *
+     * <p>Added because the census could say the escape PARKED 667 ticks and not say whether
+     * that was correct. {@code StrandedExitPolicy} refuses WALK on two conditions the line did
+     * not carry — the destination being closer than {@code MIN_WALK_DISTSQ}, which makes
+     * parking right because the body is already where it was going, and {@code walkStalled},
+     * which makes it a giving-up. Without the split the two read identically.
+     */
+    /**
+     * The descent trigger's own inputs, printed as {@code dsc u<reach>/<max> now<ticks>
+     * lvl<atLevel>}. Added 2026-08-20 after a session spent arguing about the descent from
+     * outside it: the seat reported "он очень часто под собой копает и быстро спускается вниз
+     * шахты", the census could say the body sank with a median of 46 blocks of mass at its own
+     * level, and NOTHING on the line said whether any of those blocks were reachable — which is
+     * the only thing {@code descendNow} looks at. {@code u} is that count, {@code max} is
+     * {@code descend-leftover-max} (already 0, its strictest, so the knob is not the answer),
+     * and {@code lvl} is the wide, ungated count of wanted blocks within one block of the feet
+     * out to {@code search-range}. {@code u0 lvl40} is the case the report describes: nothing
+     * in arm's reach at this level, forty blocks of it a walk away, and the module drilling.
+     */
+    public int descUpper = -1, descLevel = 0, descNowTicks = 0;
+    public double strandAnchorDist = -1;
+    public boolean strandStalled = false;
+    /**
+     * Why {@code collectAimCandidates} came back EMPTY — a snapshot of the last such tick.
+     *
+     * <p>{@code tickMining} returns on an empty pool before the {@code blk} and {@code why}
+     * censuses ever run, so a dead MINING tick printed {@code blk - why -} and named nothing.
+     * That gap is what made 2026-08-19's DIG exit unreadable: it ran 370 ticks over a scan set
+     * of 2 and broke nothing, and there was no way to tell "genuinely nothing there" from "a
+     * filter is rejecting it". Ten filters, ten counters.
+     *
+     * <p>A snapshot of the last empty tick, not a sum: the question is what refused everything
+     * on ONE tick, and adding two different causes across a window would blur them together.
+     */
+    public int aimxSeen = 0, aimxStuck = 0, aimxStance = 0, aimxStep = 0, aimxRange = 0,
+               aimxGate = 0, aimxAir = 0, aimxHard = 0, aimxTool = 0, aimxAcc = 0,
+               aimxVis = 0, aimxTicks = 0;
+    /**
+     * Ticks the creep spent pressing forward to stop a ladder slide.
+     *
+     * <p>Printed as {@code lad<n>} on the ascent token. Before the arrest existed this whole
+     * state was invisible: the only trace of the 2026-08-19 slide was {@code dY -2.9} six
+     * windows running with {@code fwd 0%}, and reading that as a ladder rather than a fall
+     * took matching it against vanilla's -0.15/tick clamp by hand. A non-zero {@code lad}
+     * next to a {@code dY} that is NOT sinking is the arrest working; {@code lad} climbing
+     * while {@code dY} stays at -2.9 would mean forward is not reaching the body.
+     * See {@link ru.smole.addon.feature.superminer.LadderSlidePolicy}.
+     */
+    public int ladderArrestTicks = 0;
+    /**
+     * Routes laid to a pass pick, and their total length in waypoints.
+     *
+     * <p>Printed as {@code route<fires>/<meanLinks>}. The pass fallback is a third of all
+     * picks and its leg used to be flown blind: measured 2026-08-19, the crosshair rested on
+     * air for 18% of MINING ticks and on unbreakable geometry for another 17%, together 65%
+     * of every tick that broke nothing. A rising {@code route} with {@code xtgt} falling is
+     * the leg being paved; {@code route} rising with {@code xtgt} flat means the pool has no
+     * stepping stones and the legs are still blind.
+     */
+    public int routeFires = 0, routeLinks = 0;
     public int latchTicks = 0;                 // MINING ticks the vanilla attack-cooldown latch forced the key up
     public int noBlockTargetTicks = 0;         // MINING ticks the key was held but vanilla's crosshair was not a block
 
@@ -401,6 +681,18 @@ public final class MinerDiagnostics {
      * the workable face. See {@link BreakGatePolicy#typeTally} for the other reading.
      */
     public final Map<String, Integer> wlTypes = new HashMap<>();
+
+    /**
+     * Why the named break refused for "not one-shot", keyed {@code block/helditem}.
+     *
+     * <p>{@code gb} is 30.3% of mining ticks — the largest refusal by far, and the one thing
+     * standing between this module and a named-only aperture, because it is also the only
+     * large refusal that would NOT disappear with the crosshair path. The count alone cannot
+     * say whether the tool is wrong for that target or the block is genuinely hard; two
+     * rate-normalised correlations put both at t=3 and neither near 30%. The pair does say
+     * it. See PositionBreaker.
+     */
+    public final Map<String, Integer> gbTypes = new HashMap<>();
 
     /** Per-reason census of why a walk/idle tick did not hand back to MINING. */
     private final int[] mineGate = new int[MineGate.values().length];
@@ -512,23 +804,27 @@ public final class MinerDiagnostics {
             "[SM cfg] mode %s | area %s | range %.1f near %.1f | "
                 + "maxDepth %d dwell %d | rotate %s pitch %.0f..%.0f | "
                 + "path %s autoWalk %s jump %s sprint %s | pauseWhileMoving %s creep %s sneak %s | "
-                + "list %s (wl %d bl %d) | onlyPickaxe %s | returnToArea %s",
+                + "list %s (wl %d bl %d) | autoTool %s onlyPickaxe %s | returnToArea %s "
+                + "| pattern %s chain %.1f correction %s | sweepSpd %.0f maxTurn %.0f packetBreak %s | gcd %.3f",
             cfg.mineMode.get(), cfg.useArea.get(), cfg.range.get(), cfg.nearMassGate(),
             cfg.maxDescentDepth.get(), cfg.layerDwellTicks.get(),
             cfg.rotate.get(), cfg.minPitch.get(), cfg.maxPitch.get(),
             cfg.usePathfinder.get(), cfg.autoWalk.get(), cfg.allowJump.get(), cfg.allowSprint.get(),
             cfg.pauseMiningWhileMoving.get(), cfg.creepIntoWall.get(), cfg.useSneak.get(),
             cfg.listMode.get(), cfg.whitelist.get().size(), cfg.blacklist.get().size(),
-            cfg.onlyPickaxe.get(), cfg.returnToArea.get());
+            cfg.autoTool.get(), cfg.onlyPickaxe.get(), cfg.returnToArea.get(),
+            cfg.sweepPattern.get(), cfg.chainDistance.get(), cfg.sweepCorrection.get(),
+            cfg.sweepSpeed.get(), cfg.maxTurnSpeed.get(), cfg.packetBreak.get(),
+            mouseQuantum());
+        // Log only. This used to be echoed to chat as well, through a "%s" wrapper because
+        // Meteor's ChatUtils re-runs whatever it is given through String.format — an
+        // already-formatted line went through a second pass, and the moment a token rendered
+        // a literal percent sign that pass read it as a conversion and threw
+        // UnknownFormatConversionException out of onActivate before the module had done
+        // anything. That shipped once, when this line carried a "clear %d%%" token. The chat
+        // half is gone now, and with it that whole hazard.
         SmoleAddon.LOG.info(line);
-        // Handed through as an ARGUMENT, never as the format. Meteor's ChatUtils runs
-        // whatever it is given through String.format, so an already-formatted line is
-        // formatted a second time: the moment any token above renders a literal percent
-        // sign, the second pass reads it as a conversion and throws
-        // UnknownFormatConversionException out of onActivate, before the module has done
-        // anything. That is not hypothetical — it shipped once, when this line carried a
-        // "clear %d%%" token. Keep the "%s" wrapper whatever the tokens become.
-        if (enabled()) ChatUtils.info("%s", line);
+
     }
 
     /** Called on every real break: whatever gated the sweep before now is history,
@@ -552,6 +848,27 @@ public final class MinerDiagnostics {
         shapeColumns.add((((long) dx) << 32) ^ (dz & 0xffffffffL));
         shapeDy[dy < 0 ? 0 : dy >= 2 ? 3 : dy + 1]++;   // below | feet | +1 | +2 and up
         if (dy >= 2 && Math.abs(dx) <= 1 && Math.abs(dz) <= 1) ceilingBreaks++;
+    }
+
+    /**
+     * What Grim's FastBreak is reading off this client, mirrored locally so the check can be
+     * argued with from here instead of from the server console.
+     *
+     * <p>{@code fb d<delay balance> b<break balance> <delay flags>/<break flags> w<worst diff>}.
+     * Both balances flag above 1000. The two halves answer different questions and only one
+     * of them was ever mitigated: {@code d} is the 300 ms between breaks that
+     * {@link ru.smole.addon.feature.superminer.FastBreakCooldownPolicy} stands off from, and
+     * {@code b} is whether a break came off faster than the tool allows — the half that
+     * alerted live on 2026-08-20 ({@code diff=48.0ms}, {@code diff=206.0ms}, type=calcite).
+     *
+     * <p>Printed whole-session rather than per-window on purpose: a balance is an
+     * accumulator, and a window's worth of it means nothing.
+     */
+    private static String fastBreakTag() {
+        FastBreakWatch fb = DigPacketFilter.fastBreak();
+        return String.format(" fb d%.0f b%.0f %d/%d w%.0f",
+            fb.delayBalanceMs(), fb.breakBalanceMs(),
+            fb.delayFlags(), fb.breakFlags(), fb.worstDiffMs());
     }
 
     /** A breakthrough door came down. Named the same way the whitelist offender is
@@ -829,7 +1146,31 @@ public final class MinerDiagnostics {
         // session means the band above is genuinely empty, not that the measure is broken.
         String ascStr = ascState
             + " m" + ascMassUp + "/" + ascMassHere + "/" + ascMassDown
-            + " up" + ascClimbs + " x" + ascAbandons;
+            + " up" + ascClimbs + " x" + ascAbandons
+            + (ascLadderTicks > 0 ? " lad" + ascLadderTicks : "")
+            + (strandedEscapeTicks > 0 || crumbParkTicks > 0
+                ? " strand" + strandedEscapeTicks + "/" + crumbParkTicks
+                    + " [c" + strandClimbTicks + " w" + strandWalkTicks
+                    + " d" + strandDigTicks + " s" + strandStuckTicks + "]"
+                    + (strandFutileTicks > 0 ? " fut" + strandFutileTicks : "")
+                    + (strandAnchorDist >= 0
+                        ? String.format(" a%.1f st%d", strandAnchorDist, strandStalled ? 1 : 0)
+                        : "")
+                : "")
+            + (ladderArrestTicks > 0 ? " lad" + ladderArrestTicks : "")
+            + (routeFires > 0
+                ? String.format(" route%d/%.1f", routeFires, (double) routeLinks / routeFires)
+                : "")
+            + (descUpper >= 0
+                ? String.format(" dsc u%d/%d now%d lvl%d",
+                    descUpper, cfg.descendLeftoverMax.get(), descNowTicks, descLevel)
+                : "")
+            + (aimxTicks > 0
+                ? " aimx" + aimxTicks + "/" + aimxSeen
+                    + " st" + aimxStuck + " sta" + aimxStance + " sp" + aimxStep
+                    + " r" + aimxRange + " g" + aimxGate + " air" + aimxAir
+                    + " h" + aimxHard + " t" + aimxTool + " ac" + aimxAcc + " v" + aimxVis
+                : "");
         // Turn-economy readout: refused / rescued, and what the last refusal was about.
         // `park` closes the accounting hole: a refusal used to consume ticks that no
         // token on this line counted, so `state M21` never reconciled with the breaks.
@@ -877,30 +1218,113 @@ public final class MinerDiagnostics {
         int airPct = winTicks > 0 ? airTicks * 100 / winTicks : 0;
         // door <broke>/<budget> miss <ticks> <last door>. The offender tag is shared with
         // the whitelist gate's on purpose — same question, same rendering.
+        // scan <min>..<max>: state-independent, unlike cand~. One number when it never moved.
+        String scanStr = scanSizeMax == 0 && scanSizeMin == Integer.MAX_VALUE ? "-"
+            : scanSizeMin == scanSizeMax ? String.valueOf(scanSizeMax)
+                : scanSizeMin + ".." + scanSizeMax;
+        // Suppressed unless the state actually sat in IDLE — on a working window it would
+        // be three zeroes on an already long line.
+        String idleStr = idleTicks == 0 ? ""
+            : String.format(" idle r%d w%d g%d", idleNoReach, idleNoWalk, idleGated);
+        // ...and the walk-target census only while there is an IDLE run to explain.
+        String wtStr = (idleTicks == 0 || wtScanned < 0) ? ""
+            : String.format(" wtgt %d bur%d wx%d sx%d via%d",
+                wtScanned, wtBuried, wtWalkExcluded, wtStuckExcluded, wtViable);
+        String chainStr = (chainFires == 0 && chainPassFallback == 0 && faceDrifts == 0
+                && chainCalls == 0) ? ""
+            : String.format(" | chain %d/%d len%.1f pass%d no p%d r%d s%d drift%d/%.0f",
+                chainFires, chainCalls,
+                chainFires > 0 ? (double) chainLinks / chainFires : 0.0,
+                chainPassFallback, chainNoPool, chainNoRun, chainNoStroke,
+                faceDrifts, faceDriftDeg);
+        String toolStr = !cfg.autoTool.get() ? ""
+            : String.format(" | tool %d held%d", toolSwaps, toolHeld);
+        int brokeAll = brokeDown + brokeFlat;
+        String glideStr = glideBudgetDeg <= 0 ? ""
+            : String.format(" | glide duty %.0f%% deg/blk %.1f link %.1f dry %d path %.1f n%d",
+                100.0 * glideSpentDeg / glideBudgetDeg,
+                brokeAll > 0 ? headTravelDeg / brokeAll : 0.0,
+                glidePathN > 0 ? (double) glideLinks / glidePathN : 0.0,
+                glideDry,
+                glidePathN > 0 ? (double) glidePathSum / glidePathN : 0.0,
+                glidePathN);
+        String pbStr = !cfg.packetBreak.get() ? ""
+            : String.format(" | pb %d/%d skip w%d r%d gb%d gf%d v%d cd%d rt%d same%d none%d mis%d key%d cone%d[%d/%d/%d/%d] set%d agr%d ng%d",
+                pbFired, pbLanded, pbSkipWanted, pbSkipReach, pbSkipGrindBlock,
+                pbSkipGrindInFlight, pbSkipVanilla, pbSkipCooling, pbSkipRate, pbSkipSame,
+                pbNoTarget, pbMisjudged, rateHeldTicks, pbSkipCone,
+                coneBuckets[0], coneBuckets[1], coneBuckets[2], coneBuckets[3],
+                pbSkipSettle, airGrindHeldTicks, noGrindHeldTicks)
+                + BreakGatePolicy.typeTally(gbTypes)
+                + fastBreakTag();
+        int brokeAimN = brokeAim[0] + brokeAim[1] + brokeAim[2] + brokeAim[3];
+        String brkStr = brokeAimN == 0 ? ""
+            : String.format(" | brk %d off[<10:%d <25:%d <45:%d 45+:%d] look%.0f%% "
+                    + "| named %d off[<10:%d <25:%d <45:%d 45+:%d] look%.0f%%",
+                brokeAimN, brokeAim[0], brokeAim[1], brokeAim[2], brokeAim[3],
+                100.0 * brokeAim[0] / brokeAimN,
+                brokeNamed, brokeAimNamed[0], brokeAimNamed[1], brokeAimNamed[2],
+                brokeAimNamed[3], brokeNamed == 0 ? 0.0 : 100.0 * brokeAimNamed[0] / brokeNamed);
+        String steepStr = steepestAimSrc == null ? ""
+            : String.format(" <%s %.0f>", steepestAimSrc, steepestAimPitch);
         String doorStr = doorsBroke + "/" + BreakthroughPolicy.DOOR_BUDGET
             + " miss " + doorMissTicks
             + BreakGatePolicy.offenderTag(doorBlockId, doorDx, doorDy, doorDz);
-        ChatUtils.info("[SM diag %.1fs] %.1f BPS (down %d / flat %d) | eases/blk %.1f snap %d/%d | "
+        // Log only, never chat. The window line is 1500 characters of census once a second
+        // and it drowns the chat it shares with the server's own output; `latest.log` holds
+        // the same lines with far more history than a chat buffer does, and reading them
+        // there is how every measurement in this file was actually taken.
+        SmoleAddon.LOG.info(String.format("[SM diag %.1fs] %.1f BPS (down %d / flat %d) | eases/blk %.1f snap %d/%d | "
                 + "head %.0f deg/s | "
                 + "stall %d | state M%d W%d I%d flips %d | shape %s | fwd %d%% ledge %d roof %d%% %s front %d%% cmt %d reseed %d turn %s depth %s "
-                + "| dwell %s | cand~%.1f | stuck %d/%d | latch %d xtgt %d "
-                + "| dead %s | hd %s | yaw %.0f pitch %.0f..%.0f | spd %.1f b/s | dist %.1f "
-                + "| air %d%% jmp %d takeoff %d dY %+.1f Yrng %.1f "
-                + "| blk %s | aim %s | wpr %d appr %d door %s | wlk %s | froze %d | why %s | pin %s | hop %s | asc %s | fs %s",
+                + "| dwell %s | scan %s cand~%.1f | stuck %d/%d | latch %d xtgt %d "
+                + "| dead %s | hd %s | yaw %.0f pitch %.0f..%.0f%s | spd %.1f b/s | dist %.1f "
+                + "| air %d%% jmp %d takeoff %d dis%d dY %+.1f Yrng %.1f "
+                + "%s| blk %s | aim %s | wpr %d appr %d door %s | wlk %s | froze %d | why %s | pin %s | hop %s | asc %s%s%s%s%s | fs %s",
             elapsed / 1000.0, bps, brokeDown, brokeFlat, easesPerBlock,
             snaps, transitions, headDegPerSec,
             stallTicks, miningTicks, walkingTicks, idleTicks,
-            stateFlips, shapeStr, fwdPct, ledgeHolds, roofPct, roofStr,
+            stateFlips, shapeStr + idleStr + wtStr, fwdPct, ledgeHolds, roofPct, roofStr,
             frontPct, commitTicks, reseeds, turnStr,
-            depthStr, dwellStr,
+            depthStr, dwellStr, scanStr,
             avgCand, stuckExcluded, exclusions.stuckSize(), latchTicks,
-            noBlockTargetTicks, deadStr, headShape, yawMax - yawMin, pitchMin, pitchMax,
-            speed, meanDist, airPct, jumpTicks, takeoffs, dY, yRange, blkStr, aimStr,
+            noBlockTargetTicks, deadStr, headShape, yawMax - yawMin, pitchMin, pitchMax, steepStr,
+            speed, meanDist, airPct, jumpTicks, takeoffs, dismountTicks, dY, yRange, brkStr, blkStr, aimStr,
             walkPastReachable, approachHolds, doorStr, wlkStr,
-            walkFrozenTicks, gateStr, pinStr, hopStr, ascStr, failsafeToken);
+            walkFrozenTicks, gateStr, pinStr, hopStr, ascStr, chainStr, toolStr, glideStr, pbStr, failsafeToken));
 
         winStartMs = now;
         clearWindow();
+    }
+
+    /**
+     * The rotation lattice the head is quantised onto, or 0 when it is not — smooth camera
+     * runs vanilla's own deltas through a smoother, so there is no lattice to match and
+     * {@code GcdQuantizer} stands down. Printed because "is the quantiser on, and at what
+     * spacing" is otherwise a question no log can answer.
+     */
+    private float mouseQuantum() {
+        return mc.options == null || mc.options.smoothCamera ? 0f
+            : GcdQuantizer.quantum(mc.options.sensitivity().get());
+    }
+
+    /**
+     * Sample the scanner's wanted-block count. Called once a tick by the module, before the
+     * state machine runs, so it is written on every tick regardless of which state that
+     * tick ends up in — which is the entire point. See {@link #scanSizeMax}.
+     */
+    public void sampleScan(int size) {
+        if (size < scanSizeMin) scanSizeMin = size;
+        if (size > scanSizeMax) scanSizeMax = size;
+    }
+
+    /** Record the branch that produced an aim, keeping the steepest DOWNWARD one in the
+     *  window. See {@link #steepestAimSrc}. */
+    public void recordAimSource(String src, float pitch) {
+        if (src != null && pitch > steepestAimPitch) {
+            steepestAimPitch = pitch;
+            steepestAimSrc = src;
+        }
     }
 
     /**
@@ -925,6 +1349,34 @@ public final class MinerDiagnostics {
         miningTicks = walkingTicks = idleTicks = 0;
         stateFlips = stallTicks = transitions = snaps = 0;
         candSum = walkPastReachable = approachHolds = fwdTicks = ledgeHolds = roofTicks = 0;
+        scanSizeMin = Integer.MAX_VALUE;
+        scanSizeMax = 0;
+        idleNoReach = idleNoWalk = idleGated = 0;
+        wtScanned = -1;
+        wtBuried = wtWalkExcluded = wtStuckExcluded = wtViable = 0;
+        chainFires = chainLinks = chainPassFallback = faceDrifts = 0;
+        chainCalls = chainNoPool = chainNoRun = chainNoStroke = 0;
+        faceDriftDeg = 0f;
+        toolSwaps = toolHeld = 0;
+        glideBudgetDeg = glideSpentDeg = 0;
+        glideLinks = glideDry = glidePathSum = glidePathN = 0;
+        pbFired = pbLanded = pbMisjudged = 0;
+        rateHeldTicks = 0;
+        airGrindHeldTicks = 0;
+        noGrindHeldTicks = 0;
+        pbSkipCone = 0;
+        pbSkipSettle = 0;
+        java.util.Arrays.fill(brokeAim, 0);
+        java.util.Arrays.fill(brokeAimNamed, 0);
+        brokeNamed = 0;
+        ascLadderTicks = 0;
+        java.util.Arrays.fill(coneBuckets, 0);
+        dismountTicks = 0;
+        pbSkipWanted = pbSkipReach = pbSkipGrindBlock = 0;
+        pbSkipGrindInFlight = pbSkipVanilla = pbSkipCooling = pbSkipRate = 0;
+        pbSkipSame = pbNoTarget = 0;
+        steepestAimSrc = null;
+        steepestAimPitch = -999f;
         doorsBroke = doorMissTicks = 0;
         doorBlockId = null;
         cursorGrabs = 0;
@@ -944,6 +1396,17 @@ public final class MinerDiagnostics {
         stuckExcluded = frontDrillTicks = commitTicks = reseeds = turnRefusals = turnVetoRescued = 0;
         turnRefusedHarvest = turnRefusedAngle = 0f;
         turnVetoOffTicks = turnParkTicks = 0;
+        strandedEscapeTicks = crumbParkTicks = 0;
+        strandClimbTicks = strandWalkTicks = strandDigTicks = strandStuckTicks = 0;
+        strandFutileTicks = 0;
+        strandAnchorDist = -1;
+        descUpper = -1;
+        descLevel = 0;
+        descNowTicks = 0;
+        strandStalled = false;
+        aimxTicks = 0;
+        ladderArrestTicks = 0;
+        routeFires = routeLinks = 0;
         headTravelDeg = 0;
         latchTicks = noBlockTargetTicks = cappedTicks = 0;
         dwellTicks = walkHoldTicks = pinFires = 0;
@@ -958,6 +1421,7 @@ public final class MinerDiagnostics {
         aimOffDeg = 0f;
         aimOwnColumn = false;
         wlTypes.clear();
+        gbTypes.clear();
         pinBlockId = null;
         gateBlockId = null;
         reachVetoTally = null;

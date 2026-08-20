@@ -47,7 +47,7 @@ public final class TargetSelector {
     /** How many occluded wanted blocks are probed for a door on a dead-end tick.
      *  {@code scanner.blocks} is nearest-first, and each probe is a raycast no memo can
      *  serve, so the search stops after the nearest few rather than casting across the
-     *  whole range*3 scan sphere. A door further out than this is a door the body should
+     *  whole {@code search-range} scan sphere. A door further out than this is a door the body should
      *  walk to, not punch from here. */
     private static final int DOOR_PROBE_LIMIT = 12;
     private static final int WALK_TARGET_CACHE_TICKS = 40; // 2s: cluster scoring is O(n * 125)
@@ -212,8 +212,13 @@ public final class TargetSelector {
         // Gating this on the permission is what made a braked miner walk off a face it was
         // about to eat. See FloorScopePolicy.
         int minCountedY = playerPos.getY() - 1;
-        int found = 0;
 
+        // Collected rather than counted, because a COUNT is what was wrong here: eight blocks
+        // scattered all round the body passed the same threshold as eight in one face, and the
+        // two are not the same work. Measured 2026-08-20 at 17:08 — cand~8.3 held the module in
+        // place while deg/blk ran 265, and 580 viable walk targets sat unused in the same
+        // window. See LocalMassPolicy.
+        FloatList yaws = new FloatList(), pitches = new FloatList();
         for (BlockPos pos : scanner.blocks) {
             if (pos.getY() < minCountedY) continue;
             Vec3 blockCenter = Vec3.atCenterOf(pos);
@@ -224,9 +229,29 @@ public final class TargetSelector {
             if (!e.accessible) continue;
             if (!scanner.reachableFromEye(pos)) continue;
 
-            if (++found >= LOCAL_MASS_MIN) return true;
+            double dx = blockCenter.x - eyePos.x, dy = blockCenter.y - eyePos.y,
+                dz = blockCenter.z - eyePos.z;
+            double horiz = Math.sqrt(dx * dx + dz * dz);
+            yaws.add((float) (Math.toDegrees(Math.atan2(-dx, dz))));
+            pitches.add((float) (-Math.toDegrees(Math.atan2(dy, horiz))));
         }
-        return false;
+        return LocalMassPolicy.densestCluster(yaws.toArray(), pitches.toArray(),
+            cfg.localMassCone.get()) >= LOCAL_MASS_MIN;
+    }
+
+    /** A growable float array — the pool is a few dozen entries and boxing it would be worse. */
+    private static final class FloatList {
+        private float[] a = new float[32];
+        private int n = 0;
+
+        void add(float v) {
+            if (n == a.length) a = java.util.Arrays.copyOf(a, n * 2);
+            a[n++] = v;
+        }
+
+        float[] toArray() {
+            return java.util.Arrays.copyOf(a, n);
+        }
     }
     /**
      * Whether a stuck-excluded block should be skipped by the selectors. Normally
@@ -457,32 +482,41 @@ public final class TargetSelector {
         boolean dwelling = descent.dwelling();
         double nearGateSq = cfg.nearMassGate() * cfg.nearMassGate();
 
+        // Census of the ten ways a block drops out, published only when the pool comes back
+        // EMPTY — which is the only case anyone needs it for, and keeps it off every other
+        // tick. tickMining returns on an empty pool BEFORE the blk/why censuses run, so a
+        // dead MINING tick used to print `blk - why -` and name nothing: on 2026-08-19 the
+        // DIG exit ran 370 ticks over a scan set of 2 and broke nothing, and there was no way
+        // to tell "genuinely nothing there" from "a filter is rejecting it".
+        int cxStuck=0, cxStance=0, cxStep=0, cxRange=0, cxGate=0,
+            cxAir=0, cxHard=0, cxTool=0, cxAcc=0, cxVis=0;
+
         for (BlockPos pos : scanner.blocks) {
-            if (isStuckSkipped(pos)) continue; // won't break — skip (unless it's all that's left)
+            if (isStuckSkipped(pos)) { cxStuck++; continue; } // won't break (unless all that's left)
             boolean below = pos.getY() < playerPos.getY();
-            if (!stanceAllows(pos, playerPos, digDownAllowed, dwelling)) continue;
-            if (sparedStep(pos)) continue;
+            if (!stanceAllows(pos, playerPos, digDownAllowed, dwelling)) { cxStance++; continue; }
+            if (sparedStep(pos)) { cxStep++; continue; }
 
             Vec3 blockCenter = Vec3.atCenterOf(pos);
             double distSq = eyePos.distanceToSqr(blockCenter);
-            if (distSq > rangeSq) continue;
+            if (distSq > rangeSq) { cxRange++; continue; }
             // Descending: abandon the scattered upper crumbs beyond arm's reach
             // (the allowed <20% remnant). A crumb still snug at the feet is mined
             // in passing, but nothing far enough to require a trek.
-            if (descend && !below && distSq > nearGateSq) continue;
+            if (descend && !below && distSq > nearGateSq) { cxGate++; continue; }
 
             BlockEval e = scanner.evalAt(playerPos, pos);
-            if (e.state.isAir()) continue;
-            if (e.hardness < 0) continue;
+            if (e.state.isAir()) { cxAir++; continue; }
+            if (e.hardness < 0) { cxHard++; continue; }
 
-            if (e.breakDelta <= 0f) continue; // current tool cannot make progress
+            if (e.breakDelta <= 0f) { cxTool++; continue; } // current tool cannot make progress
 
-            if (!e.accessible) continue;
+            if (!e.accessible) { cxAcc++; continue; }
             // The sweep aims at the exact point the visibility raycast passed,
             // so the crosshair is guaranteed to land on this block and not on
             // whatever is in front of it.
             Vec3 aimPoint = scanner.visibleAimPoint(pos);
-            if (aimPoint == null) continue;
+            if (aimPoint == null) { cxVis++; continue; }
 
             int breakTicks = e.breakTicks;
             // MightyMiner-style selection cost (non-angular part; the sweep adds
@@ -523,6 +557,16 @@ public final class TargetSelector {
                         0f, scanner.evalAt(mc.player.blockPosition(), door).breakTicks));
                 }
             }
+        }
+        // Only on an empty pool: see the census declaration above for why. Published as a
+        // snapshot rather than accumulated, because the question it answers is "what refused
+        // everything on THIS dead tick", and a sum over a window would blur two causes into one.
+        if (candidates.isEmpty() && cfg.diagnostics.get()) {
+            diag.aimxSeen = scanner.blocks.size();
+            diag.aimxStuck = cxStuck;   diag.aimxStance = cxStance; diag.aimxStep = cxStep;
+            diag.aimxRange = cxRange;   diag.aimxGate = cxGate;     diag.aimxAir = cxAir;
+            diag.aimxHard = cxHard;     diag.aimxTool = cxTool;     diag.aimxAcc = cxAcc;
+            diag.aimxVis = cxVis;       diag.aimxTicks++;
         }
         return candidates;
     }
@@ -803,10 +847,13 @@ public final class TargetSelector {
         boolean upper = pos.getY() >= playerPos.getY();
         boolean descend = descent.descendNow();
         double nearGateSq = cfg.nearMassGate() * cfg.nearMassGate();
-        // Water and ladders are not "mid-air": the player holds position and mines fine
-        // there. Same three terms, same order, as the selector's own `airborne`.
-        boolean airborne = !mc.player.onGround()
-            && !mc.player.isInWater() && !mc.player.onClimbable();
+        // Ground, and nothing else. Vanilla's last act in Player.getDestroySpeed is
+        // `onGround() ? f : f / 5`, so a ladder that holds the body and water that floats it
+        // both still mine at a fifth speed. This term used to exempt both, on the reasoning
+        // that they "hold the player, who mines fine there" — the first half is true and the
+        // second does not follow. See LadderSlidePolicy#minesAtFullSpeed for what it cost.
+        boolean airborne = !LadderSlidePolicy.minesAtFullSpeed(mc.player.onClimbable(),
+            mc.player.onGround(), mc.player.getDeltaMovement().y);
 
         BlockEval e = scanner.evalAt(playerPos, pos);
         return ReachVetoPolicy.veto(
@@ -835,11 +882,13 @@ public final class TargetSelector {
         Vec3 eyePos = mc.player.getEyePosition();
         BlockPos playerPos = mc.player.blockPosition();
         double rangeSq = cfg.range.get() * cfg.range.get();
-        // Water and ladders are not "mid-jump": the player holds position and
-        // mines fine there (break delta is penalized ~5x afloat and would
-        // wrongly fail the insta check forever).
-        boolean airborne = gateAirborne && !mc.player.onGround()
-            && !mc.player.isInWater() && !mc.player.onClimbable();
+        // Same single predicate as reachableVeto's, and for the same reason: only the ground
+        // mines at full speed. The old comment here called the afloat penalty a false
+        // positive — "would wrongly fail the insta check forever" — but a body that cannot
+        // one-shot is exactly what this veto exists to refuse, so failing it is the veto
+        // working. See LadderSlidePolicy#minesAtFullSpeed.
+        boolean airborne = gateAirborne && !LadderSlidePolicy.minesAtFullSpeed(
+            mc.player.onClimbable(), mc.player.onGround(), mc.player.getDeltaMovement().y);
 
         BlockPos best = null;
         double bestDistSq = Double.MAX_VALUE;
@@ -964,14 +1013,22 @@ public final class TargetSelector {
         double fallbackScore = -Double.MAX_VALUE;
         BlockPos.MutableBlockPos probe = new BlockPos.MutableBlockPos();
 
+        // Census of the four ways a block drops out, published for the diagnostics line.
+        // The fallback below accepts ANY non-excluded block with an air neighbour, so a
+        // null result over a NON-EMPTY scan set means every block failed one of these —
+        // and on 2026-08-19 there was no way to tell which, for twenty-four seconds. Free:
+        // the loop already evaluates each predicate.
+        int seen = 0, buried = 0, walkExcl = 0, stuckExcl = 0, viable = 0;
+
         for (BlockPos pos : scanner.blocks) {
-            if (exclusions.walkExcluded(pos.asLong())) continue;
-            if (exclusions.stuckExcluded(pos.asLong())) continue; // don't walk to a block that won't break
+            seen++;
+            if (exclusions.walkExcluded(pos.asLong())) { walkExcl++; continue; }
+            if (exclusions.stuckExcluded(pos.asLong())) { stuckExcl++; continue; } // won't break
             // Buried interior blocks score highest on cluster density but have
             // no exposed face to stand at or aim for: walking to them cycles
             // through no-stand-spot exclusions. Approach the mass by its
             // surface — the face of a thick wall scores nearly as high.
-            if (!hasAirNeighbor(pos)) continue;
+            if (!hasAirNeighbor(pos)) { buried++; continue; }
 
             int cluster = 0;
             for (int dx = -2; dx <= 2; dx++) {
@@ -1001,6 +1058,7 @@ public final class TargetSelector {
                 fallback = pos;
             }
             if (WalkTargetPolicy.viable(cluster)) {
+                viable++;
                 if (score > bestScore) {
                     bestScore = score;
                     best = pos;
@@ -1010,6 +1068,14 @@ public final class TargetSelector {
                     bestNoJump = pos;
                 }
             }
+        }
+
+        if (cfg.diagnostics.get()) {
+            diag.wtScanned = seen;
+            diag.wtBuried = buried;
+            diag.wtWalkExcluded = walkExcl;
+            diag.wtStuckExcluded = stuckExcl;
+            diag.wtViable = viable;
         }
 
         // No real mass anywhere — take the best straggler so it still gets mined
