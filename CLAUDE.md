@@ -437,6 +437,16 @@ Registered in `src/main/resources/smole-addon.json` (package `ru.smole.addon.mix
   position is already air and the validated aim point no longer exists. Readout:
   `brk <n> named<n> off[<10 / <25 / <45 / 45+] look<pct>`.
 
+- **The stand-off is worth about 6%, and pricing it is a lesson in control samples.**
+  `fast-break-standoff` (0 = off) refuses 0.236 named breaks per mining tick on a mine the tool
+  grinds — which looked decisive until it was priced. The first A/B put 30 seconds of
+  stand-off-ON against 147 of stand-off-OFF and read 6.20 BPS against 12.97, a doubling; those 30
+  seconds were a slump minute, and the full 293-window session with the same setting had measured
+  12.18. Against that the honest figure is **12.18 -> 12.97, about 6%**, because most of what the
+  stand-off refuses the crosshair aperture picks up anyway — the same substitution the cone
+  showed. **On this mine a minute is not a control sample**: the productive/slump split spans 0.19
+  to 1.04 blk/mtick and will manufacture any conclusion asked of it.
+
 - **A wedged body stands still now, and that REVERSES a judgement written into this codebase.**
   `StrandedEscapePolicy` argues in as many words that "a character motionless for 58 seconds
   that then resumes at 17 BPS reads far louder than the crumbs it declined". That was reasoning.
@@ -486,9 +496,15 @@ Registered in `src/main/resources/smole-addon.json` (package `ru.smole.addon.mix
   by five, while Grim computes its own `BlockBreakSpeed.getBlockDamage` from ITS model of the
   player — and the entire airborne-prediction theory (`predicted 250` against a one-tick real)
   rests on that divide being shared. **Do not treat an `fb` count as a hazard on its own.**
-  It is an instrument for comparing streams, and it is only calibrated where a real alert exists
-  to compare against; a flag with a silent console means the mirror is strict, and chasing it
-  costs a session. `gf0` across all 420 windows says `no-grind` is doing what it claims.
+  **The warning applies to the `b` half only, and the two halves are not alike.** Corrected
+  2026-08-20 after the blanket version nearly cost a good measurement: `blockBreakBalance`
+  depends on `maximumBlockDamage`, which is Grim's OWN model of the player's tool, effects and
+  stance — that is where a port diverges, and where this one did. `blockDelayBalance` depends on
+  nothing but packet timestamps (`now - lastFinishBreak`), which the mirror reads straight off
+  the real outgoing stream, so the `d` half is faithful by construction. Measured the same day:
+  with `fast-break-standoff` at 300 the delay balance sat at a flat **zero**; set to 0 it reached
+  297 within twenty seconds and **flagged eight times inside a minute**, while the server console
+  stayed silent throughout. Treat `d` as evidence and `b` as a lead. `gf0` across all 420 windows says `no-grind` is doing what it claims.
 
 - **`max-descent-depth` was the largest single lever in the module, and raising it exposed the
   next one.** At 5 the cap forbade the seam the body was standing on. Like-for-like inside one
