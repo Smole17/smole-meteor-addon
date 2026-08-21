@@ -487,16 +487,20 @@ Registered in `src/main/resources/smole-addon.json` (package `ru.smole.addon.mix
   all 1622 windows of that session — and never excludes it. `DeadAimPolicy` then frees the
   head-turn, the sweep re-picks, and picks the same still-admitted block. That loop is the
   "тряска" seen from the seat: a head wobbling around a block it cannot hit.
-  **Refusing those blocks up front was the wrong fix and it cost 46% — measured, not argued.**
+  **Refusing those blocks up front is the wrong fix — but the "46% regression" that was
+  reported for it was a measurement error, and the retraction matters more than the fix.**
   The first attempt made `aimDistSq` the reach gate (`|d|² − 2·0.45·max(|dx|,|dy|,|dz|) + 0.45²`,
   the closed form for the nearest visible face point) and had `findVisibleAimPoint` refuse a
-  block with no in-range point. Like-for-like at `range 3.0`, old build against new over
-  1759/1045 windows: **blk/mining-tick 0.538 → 0.289, named 0.231 → 0.060, BPS 10.67 → 5.74,
-  pool 30.6 → 24.5, deg/blk 40 → 50.** The error is that **the crosshair's reach is not the
+  block with no in-range point. It was priced at `range 3.0` against the previous session and
+  read blk/mining-tick 0.538 → 0.289. **That comparison was confounded and the number is void.**
+  Stratified on the ONE-SHOT RATE the two sessions are indistinguishable — 0.536 against a
+  re-weighted 0.528, 1.5% apart, bucket by bucket across seven buckets. The revert stands on
+  its reasoning alone, which is that **the crosshair's reach is not the
   module's reach**: the named aperture reaches a block by NAMING it and casts no ray at all, so
   a block whose box is inside `range` and whose faces are not is still work — and the shell
   between those two radii is up to 0.87 blocks thick, which at range 3.0 is most of the outer
-  sphere. What survives is the cheap half: `findVisibleAimPoint` now PREFERS an in-range point
+  sphere. That reasoning is sound on its own and needs no measurement. What survives is the
+  cheap half: `findVisibleAimPoint` now PREFERS an in-range point
   and falls back rather than refusing, which stops it aiming through `blockCenter` (the
   furthest candidate on the block) when a face point was in range all along.
   **The park is answered by `AimStallPolicy` instead, and that is where it belonged.** The
@@ -511,6 +515,30 @@ Registered in `src/main/resources/smole-addon.json` (package `ru.smole.addon.mix
   **The lesson worth keeping: a reach gate is a pool gate, and the pool is worth 2.1x.** Every
   refusal written into a reach measure is paid on every candidate on every tick, whereas a
   watchdog is paid once per genuine failure. Reach for a shape that fires rarely.
+
+- **The ONE-SHOT RATE is the dominant term in this module and it is not a code lever.** Measured
+  2026-08-21 over 1729 + 579 windows on `gravel/iron_shovel`, bucketing windows by
+  `offers / (offers + gb)` — the share of named-break offers the tool takes in a single hit:
+
+  | one-shot rate | 0-5% | 5-10% | 10-20% | 20-35% | 35-55% | 55-80% | 80-100% |
+  |---|---|---|---|---|---|---|---|
+  | blk/mining-tick | 0.193 | 0.235 | 0.297 | 0.391 | 0.559 | 0.704 | 0.888 |
+
+  **A 4.6x spread**, `corr(one-shot, blk/mtick) = +0.80` in both sessions independently. Nothing
+  else in this codebase moves throughput that far — the depth cap, the largest code lever ever
+  measured here, was 2.1x. It also swamps every A/B: the two sessions above differed 47.8% → 12.6%
+  in mean one-shot rate, which manufactured a 46% "regression" out of an identical build.
+  **Stratify on it before pricing anything.**
+  On this server one-shot is a coin flip, because gravel needs `destroySpeed >= hardness * 30 = 18`
+  and an iron shovel is 6: Efficiency III gives 6+10 = 16 (two ticks), and only the server's
+  custom Haste proc — `speed *= 1 + 0.2*(amplifier+1)` — carries it over the line. **Efficiency IV
+  on an iron shovel (6+17 = 23) or Efficiency III on a diamond shovel (8+10 = 18) one-shots gravel
+  with no Haste at all**, which by the table above is 0.28 → ~0.89 blk/mtick, about 18 BPS. That is
+  the 20 BPS target, and it is bought in the game rather than in the code.
+  **`auto-tool` cannot find such a tool** — confirmed in `ToolSwapper:46`, which scores hotbar
+  slots with `ItemStack.getDestroySpeed(state)`. That returns the TIER speed only; Efficiency is
+  applied by `Player.getDestroySpeed`, not by the stack. So the swapper would take an unenchanted
+  diamond shovel (8) over an Efficiency V iron one (32). Unfixed, and now on the critical path.
   **The biggest effect was not on aiming, it was on the DESCENT.** `DescentGovernor#upperReachable`
   used the same centre measure, and that count is what `descendNow` tests against
   `descend-leftover-max` (already 0, its strictest). A short reach reads as "this layer is spent"
