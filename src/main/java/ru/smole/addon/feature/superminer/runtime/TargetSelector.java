@@ -1203,7 +1203,7 @@ public final class TargetSelector {
      * side by side so the two questions cannot be confused again.
      */
     private double reachDistSq(Vec3 eye, BlockPos pos) {
-        return BlockReachPolicy.aimDistSq(eye.x, eye.y, eye.z,
+        return BlockReachPolicy.nearestDistSq(eye.x, eye.y, eye.z,
             pos.getX(), pos.getY(), pos.getZ());
     }
 

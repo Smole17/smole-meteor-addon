@@ -529,30 +529,35 @@ public final class BlockScanner {
         List<Vec3> points = aimCandidatePoints(eyePos, pos);
         if (points == null) return null;
 
-        // The crosshair ray is `range` long and it has to REACH the point, so a candidate
-        // further out than that is one the head can be steered at and the crosshair can never
-        // rest on. The clip below does NOT catch it: it casts eye->point, whose length is
-        // whatever the point is, while getCrosshairBlock() casts eye + look * range. That
-        // disagreement is the whole of the 2026-08-20 report -- ten seconds parked on a block
-        // 4.78 out with a range of 4.5, breaking nothing, because the attack key is gated on
-        // the crosshair landing on a wanted block and it never did. See BlockReachPolicy.
+        // Two passes, and the split is the whole point. The crosshair ray is `range` long and
+        // has to REACH the point, so a point further out than that is one the head can be
+        // steered at and the crosshair can never rest on. The clip below does NOT notice: it
+        // casts eye->point, whose length is whatever the point is, while getCrosshairBlock()
+        // casts eye + look * range.
         //
-        // It also reorders the list usefully: blockCenter is a candidate and is the FURTHEST
-        // point on the block, so a block near the edge of reach used to be aimed at through
-        // its centre when a face point was in range all along.
+        // So an in-range point is PREFERRED -- blockCenter is a candidate and is the FURTHEST
+        // point on the block, and a block near the edge of reach used to be aimed at through
+        // its centre while a face point was in range all along -- but a block with no in-range
+        // point is NOT refused. Refusing it was tried and measured on 2026-08-21: it cuts the
+        // shell of blocks whose box is inside `range` and whose faces are not, and at range 3.0
+        // that shell is most of the outer sphere. Like-for-like it cost blk/mining-tick
+        // 0.538 -> 0.289 and named breaks 0.231 -> 0.060 per mining tick, because the NAMED
+        // aperture reaches a block by naming it and casts no ray at all -- the crosshair's
+        // reach is not the module's reach. The park that motivated it is answered by
+        // AimStallPolicy instead, which costs nothing.
         double rangeSq = cfg.range.get() * cfg.range.get();
+        Vec3 fallback = null;
         for (Vec3 point : points) {
-            if (eyePos.distanceToSqr(point) > rangeSq) continue;
             if (!pitchWithinLimits(eyePos, point)) continue;
             // The COLLIDER raycast plus the hit==pos acceptance test (shared with
             // the off-thread stand-spot search via rayReachesTarget) already
             // rejects any occluder between the eye and the target, breakable or
             // not, exactly — no separate unbreakable pre-scan.
-            if (rayReachesTarget(mc.level, eyePos, point, pos, CollisionContext.of(mc.player))) {
-                return point;
-            }
+            if (!rayReachesTarget(mc.level, eyePos, point, pos, CollisionContext.of(mc.player))) continue;
+            if (eyePos.distanceToSqr(point) <= rangeSq) return point;
+            if (fallback == null) fallback = point;
         }
-        return null;
+        return fallback;
     }
 
     /**

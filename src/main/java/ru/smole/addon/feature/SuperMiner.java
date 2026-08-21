@@ -28,6 +28,7 @@ import net.minecraft.world.phys.Vec3;
 import ru.smole.addon.SmoleAddon;
 import ru.smole.addon.event.inventory.InventoryOpenEvent;
 import ru.smole.addon.event.network.DisconnectEvent;
+import ru.smole.addon.feature.superminer.AimStallPolicy;
 import ru.smole.addon.feature.superminer.BlockReachPolicy;
 import ru.smole.addon.feature.superminer.BreakAimConePolicy;
 import ru.smole.addon.feature.superminer.BreakRateLimiter;
@@ -224,6 +225,11 @@ public class SuperMiner extends Module {
     /** Consecutive held-crosshair ticks the watched block has not broken; feeds the
      *  unbreakable-block escape above. */
     private int stuckWatchTicks = 0;
+    /** The target the module has COMMITTED to, and how long it has produced nothing. The watch
+     *  above cannot see this case: it needs a crosshair block and a held key, and the park it
+     *  misses has neither. See {@link AimStallPolicy}. */
+    private long aimWatchId = Long.MIN_VALUE;
+    private int aimWatchTicks = 0;
 
     /** "The server just moved me." @see RelocationWatch */
     private final RelocationWatch relocation = new RelocationWatch();
@@ -348,6 +354,8 @@ public class SuperMiner extends Module {
 
         diag.reset();
         bpsWatchId = Long.MIN_VALUE;
+        aimWatchId = Long.MIN_VALUE;
+        aimWatchTicks = 0;
         bpsWatchDoor = false;
         bpsWatchDoorId = null;
         stuckWatchTicks = 0;
@@ -384,6 +392,7 @@ public class SuperMiner extends Module {
 
         exclusions.reset();
         stuckWatchTicks = 0;
+        aimWatchTicks = 0;
         descent.reset(mc.player != null ? mc.player.blockPosition().getY() : Integer.MIN_VALUE);
         ascent.reset();
         selector.reset();
@@ -713,6 +722,30 @@ public class SuperMiner extends Module {
         } else {
             stuckWatchTicks = 0;
         }
+        // The other half of the same watchdog, and the half the crosshair one structurally
+        // cannot cover. It is keyed on `attacking && crossNow != null`, and both fail together
+        // exactly when they are needed: with the crosshair off the block, BreakDriver refuses
+        // to hold the key, so there is no attack and no crosshair block and the count stays at
+        // zero -- `stuck 0/0` in all 1622 windows of the session that produced the ten-second
+        // park. So watch what the module COMMITTED to instead, and let a break anywhere be the
+        // only thing that clears it: a pass endpoint held across a productive glide never
+        // accumulates. Same below-feet guard as above -- that is the floor we descend into.
+        BlockPos aimed = stateMachine.state() == MinerState.MINING ? stateMachine.targetBlock() : null;
+        long newAimId = aimed != null ? aimed.asLong() : Long.MIN_VALUE;
+        if (newAimId != Long.MIN_VALUE && newAimId == aimWatchId && !brokeThisTick) {
+            boolean aimBelowFeet = aimed.getY() < mc.player.blockPosition().getY();
+            int aimLimit = AimStallPolicy.limit(scanner.evalAt(mc.player.blockPosition(), aimed).breakTicks);
+            if (++aimWatchTicks >= aimLimit && !aimBelowFeet) {
+                exclusions.excludeStuck(newAimId);
+                aimWatchTicks = 0;
+                stateMachine.onBlockExcluded();
+                if (cfg.diagnostics.get()) diag.aimStallExcluded++;
+            }
+        } else {
+            aimWatchTicks = 0;
+        }
+        aimWatchId = newAimId;
+
         if (newWatchId != bpsWatchId && newWatchId != Long.MIN_VALUE && cfg.diagnostics.get()) {
             bpsWatchOffAxis = breakOffAxisDeg(BlockPos.of(newWatchId));
         }
@@ -805,6 +838,8 @@ public class SuperMiner extends Module {
         // both would fire, and doing it now keeps the ordering obvious.
         scanner.rescan();
         bpsWatchId = Long.MIN_VALUE;
+        aimWatchId = Long.MIN_VALUE;
+        aimWatchTicks = 0;
         bpsWatchDoor = false;
         bpsWatchDoorId = null;
         stuckWatchTicks = 0;
@@ -1086,7 +1121,7 @@ public class SuperMiner extends Module {
         int inRange = 0;
         for (BlockPos b : scanner.blocks) {
             per[b.getY() - feetY - lo]++;
-            if (BlockReachPolicy.aimDistSq(eye.x, eye.y, eye.z,
+            if (BlockReachPolicy.nearestDistSq(eye.x, eye.y, eye.z,
                     b.getX(), b.getY(), b.getZ()) <= rangeSq) inRange++;
         }
         StringBuilder sb = new StringBuilder(64);
@@ -1117,6 +1152,12 @@ public class SuperMiner extends Module {
         diag.onBlockBroke(w.getX() - feet.getX(), w.getY() - feet.getY(), w.getZ() - feet.getZ());
         selector.onGenuineBreak();
 
+        // A break is a break wherever it came from: the aim watch measures whether the module
+        // is PRODUCING, so it clears outside the crosshair-watch branch below. This is the
+        // named aperture's path and it never sets brokeThisTick, so without this line a
+        // productive named run would still accumulate a stall on its own target.
+        aimWatchId = Long.MIN_VALUE;
+        aimWatchTicks = 0;
         if (bpsWatchId == w.asLong()) {
             bpsWatchId = Long.MIN_VALUE;
             bpsWatchDoor = false;

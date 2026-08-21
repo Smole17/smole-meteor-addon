@@ -436,6 +436,10 @@ public final class MinerDiagnostics {
      *  point is that the bot's line and the human's line are read in the same units. */
     public static final double HEAD_STILL_DEG = 1.0, HEAD_SNAP_DEG = 15.0;
     public int stuckExcluded = 0;              // unbreakable blocks excluded this window
+    /** Excluded by the AIM watch rather than the crosshair one — a target the module committed
+     *  to that produced nothing. Printed as `aim<n>` inside the stuck token, separately,
+     *  because the crosshair watch reading zero is exactly what hid the 2026-08-20 park. */
+    public int aimStallExcluded = 0;
     public int frontDrillTicks = 0;            // MINING ticks the front-drill preemption supplied the aim
     /**
      * MINING ticks the aim commit held the head on one target instead of sweeping past
@@ -1316,7 +1320,7 @@ public final class MinerDiagnostics {
         SmoleAddon.LOG.info(String.format("[SM diag %.1fs] %.1f BPS (down %d / flat %d) | eases/blk %.1f snap %d/%d | "
                 + "head %.0f deg/s | "
                 + "stall %d | state M%d W%d I%d flips %d | shape %s | fwd %d%% ledge %d roof %d%% %s front %d%% cmt %d reseed %d turn %s depth %s "
-                + "| dwell %s | scan %s cand~%.1f | stuck %d/%d | latch %d xtgt %d "
+                + "| dwell %s | scan %s cand~%.1f | stuck %d/%d%s | latch %d xtgt %d "
                 + "| dead %s | hd %s | yaw %.0f pitch %.0f..%.0f%s | spd %.1f b/s | dist %.1f "
                 + "| air %d%% jmp %d takeoff %d dis%d dY %+.1f Yrng %.1f "
                 + "%s| blk %s | aim %s | wpr %d appr %d door %s | wlk %s | froze %d | why %s | pin %s | hop %s | asc %s%s%s%s%s | fs %s",
@@ -1326,7 +1330,8 @@ public final class MinerDiagnostics {
             stateFlips, shapeStr + idleStr + wtStr, fwdPct, ledgeHolds, roofPct, roofStr,
             frontPct, commitTicks, reseeds, turnStr,
             depthStr, dwellStr, scanStr,
-            avgCand, stuckExcluded, exclusions.stuckSize(), latchTicks,
+            avgCand, stuckExcluded, exclusions.stuckSize(),
+            aimStallExcluded > 0 ? " aim" + aimStallExcluded : "", latchTicks,
             noBlockTargetTicks, deadStr, headShape, yawMax - yawMin, pitchMin, pitchMax, steepStr,
             speed, meanDist, airPct, jumpTicks, takeoffs, dismountTicks, dY, yRange, brkStr, blkStr, aimStr,
             walkPastReachable, approachHolds, doorStr, wlkStr,
@@ -1433,7 +1438,7 @@ public final class MinerDiagnostics {
         // window boundary would hand the veto back to a head still parked on dead mass
         // once a second for as long as it lasted. See DeadAimPolicy#clearWindow.
         if (deadAim != null) deadAim.clearWindow();
-        stuckExcluded = frontDrillTicks = commitTicks = reseeds = turnRefusals = turnVetoRescued = 0;
+        stuckExcluded = aimStallExcluded = frontDrillTicks = commitTicks = reseeds = turnRefusals = turnVetoRescued = 0;
         turnRefusedHarvest = turnRefusedAngle = 0f;
         turnVetoOffTicks = turnParkTicks = 0;
         strandedEscapeTicks = crumbParkTicks = 0;

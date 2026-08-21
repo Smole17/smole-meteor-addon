@@ -487,14 +487,30 @@ Registered in `src/main/resources/smole-addon.json` (package `ru.smole.addon.mix
   all 1622 windows of that session — and never excludes it. `DeadAimPolicy` then frees the
   head-turn, the sweep re-picks, and picks the same still-admitted block. That loop is the
   "тряска" seen from the seat: a head wobbling around a block it cannot hit.
-  `BlockReachPolicy.aimDistSq` is the gate now — `|d|² − 2·0.45·max(|dx|,|dy|,|dz|) + 0.45²`,
-  the closed form for the nearest visible face point — and `findVisibleAimPoint` applies the
-  exact test on the points it really offers. **The old centre measure did not have this hole,
-  and not by design**: a face point on the face turned toward the eye is never further than the
-  centre, so passing the centre gate implied an aim point in range. `aimDistSq` sits between the
-  two (`nearest ≤ aim ≤ centre`), so the descent win below is kept and the proved ceiling block
-  still passes at 4.43. **The watchdog blindness is a second, unfixed defect**: any block that is
-  in aim-reach and still unbreakable is invisible to it for the same reason.
+  **Refusing those blocks up front was the wrong fix and it cost 46% — measured, not argued.**
+  The first attempt made `aimDistSq` the reach gate (`|d|² − 2·0.45·max(|dx|,|dy|,|dz|) + 0.45²`,
+  the closed form for the nearest visible face point) and had `findVisibleAimPoint` refuse a
+  block with no in-range point. Like-for-like at `range 3.0`, old build against new over
+  1759/1045 windows: **blk/mining-tick 0.538 → 0.289, named 0.231 → 0.060, BPS 10.67 → 5.74,
+  pool 30.6 → 24.5, deg/blk 40 → 50.** The error is that **the crosshair's reach is not the
+  module's reach**: the named aperture reaches a block by NAMING it and casts no ray at all, so
+  a block whose box is inside `range` and whose faces are not is still work — and the shell
+  between those two radii is up to 0.87 blocks thick, which at range 3.0 is most of the outer
+  sphere. What survives is the cheap half: `findVisibleAimPoint` now PREFERS an in-range point
+  and falls back rather than refusing, which stops it aiming through `blockCenter` (the
+  furthest candidate on the block) when a face point was in range all along.
+  **The park is answered by `AimStallPolicy` instead, and that is where it belonged.** The
+  crosshair watchdog in `SuperMiner` is keyed on `attacking && crossNow != null`, and both
+  halves fail together on exactly this case — with the crosshair off the block `BreakDriver`
+  refuses to hold the key, so there is no attack and no crosshair block. Hence `stuck 0/0` in
+  all 1622 windows. The new watch asks whether the block the module COMMITTED to is producing,
+  with a break anywhere clearing the clock, and excludes it after `max(60, breakTicks*2)` ticks
+  — three seconds against the reported ten, and an order of magnitude above the 6.4 ticks of
+  head travel per block the census measures, so it cannot fire on a healthy glide. Same
+  below-feet guard as the crosshair watch. Readout: `aim<n>` inside the `stuck` token.
+  **The lesson worth keeping: a reach gate is a pool gate, and the pool is worth 2.1x.** Every
+  refusal written into a reach measure is paid on every candidate on every tick, whereas a
+  watchdog is paid once per genuine failure. Reach for a shape that fires rarely.
   **The biggest effect was not on aiming, it was on the DESCENT.** `DescentGovernor#upperReachable`
   used the same centre measure, and that count is what `descendNow` tests against
   `descend-leftover-max` (already 0, its strictest). A short reach reads as "this layer is spent"

@@ -425,12 +425,13 @@ public final class DescentGovernor {
         int n = 0;
         for (BlockPos pos : scanner.blocks) {
             if (pos.getY() < playerPos.getY()) continue;
-            // The nearest AIM POINT, not the centre and not the box corner. This count is
-            // what descendNow tests against descend-leftover-max, so a short reach here reads
-            // as "the layer is spent" and sinks the body -- and a reach that counts blocks the
-            // crosshair cannot land on reads as "there is work left" and wedges instead. See
+            // Nearest point of the block, not its centre -- the same correction the selector's
+            // gates got. This count is what descendNow tests against descend-leftover-max, so a
+            // short reach here reads as "the layer is spent" and sinks the body. It is the BOX
+            // and not the aim point on purpose: the named aperture reaches a block by naming it
+            // and casts no ray, so work the crosshair cannot touch is still work. See
             // BlockReachPolicy.
-            if (BlockReachPolicy.aimDistSq(eyePos.x, eyePos.y, eyePos.z,
+            if (BlockReachPolicy.nearestDistSq(eyePos.x, eyePos.y, eyePos.z,
                     pos.getX(), pos.getY(), pos.getZ()) > rangeSq) continue;
             BlockEval e = scanner.evalAt(playerPos, pos);
             if (e.state.isAir() || e.hardness < 0 || e.breakDelta <= 0f) continue;
