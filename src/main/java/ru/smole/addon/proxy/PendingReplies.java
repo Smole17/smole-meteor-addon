@@ -27,6 +27,7 @@ public final class PendingReplies {
     private static final int MAX_TRACKED = 64;
 
     private final List<Entry> entries = new ArrayList<>();
+    private final EnumSet<ClientId> live = EnumSet.allOf(ClientId.class);
 
     private static final class Entry {
         final Kind kind;
@@ -57,7 +58,7 @@ public final class PendingReplies {
         entry.answered.add(client);
         boolean relay = fromActive && !entry.relayed;
         if (relay) entry.relayed = true;
-        if (entry.relayed && entry.answered.size() == ClientId.values().length) entries.remove(entry);
+        if (entry.relayed && entry.answered.containsAll(live)) entries.remove(entry);
         return relay;
     }
 
@@ -77,11 +78,12 @@ public final class PendingReplies {
 
     /** Forgets a departed client: settled ids are done, unsettled ones wait for the survivor. */
     public void forget(ClientId gone) {
+        live.remove(gone);
         Iterator<Entry> it = entries.iterator();
         while (it.hasNext()) {
             Entry entry = it.next();
             entry.answered.remove(gone);
-            if (entry.relayed) it.remove();
+            if (entry.relayed && entry.answered.containsAll(live)) it.remove();
         }
     }
 

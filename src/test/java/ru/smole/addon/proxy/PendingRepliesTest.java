@@ -95,4 +95,28 @@ class PendingRepliesTest {
 
         assertEquals(0, replies.size());
     }
+
+    @Test
+    void forgetting_the_relayer_does_not_cause_duplicate_relay() {
+        PendingReplies replies = new PendingReplies();
+        replies.track(Kind.KEEP_ALIVE, 99L);
+
+        assertTrue(replies.onAnswer(Kind.KEEP_ALIVE, 99L, ClientId.PRIMARY, true), "PRIMARY's answer is relayed");
+        replies.forget(ClientId.PRIMARY);
+
+        assertFalse(replies.onAnswer(Kind.KEEP_ALIVE, 99L, ClientId.SECONDARY, true),
+            "SECONDARY's answer must not relay after PRIMARY departed");
+    }
+
+    @Test
+    void eager_cleanup_still_works_after_a_disconnect() {
+        PendingReplies replies = new PendingReplies();
+        replies.track(Kind.PING, 1L);
+
+        assertFalse(replies.onAnswer(Kind.PING, 1L, ClientId.SECONDARY, false), "SECONDARY's answer is held back");
+        replies.forget(ClientId.PRIMARY);
+
+        List<Reply> flushed = replies.takeUnrelayedAnswersOf(ClientId.SECONDARY);
+        assertEquals(List.of(new Reply(Kind.PING, 1L)), flushed, "held-back answer is still flushed after disconnect");
+    }
 }
