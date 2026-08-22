@@ -101,4 +101,16 @@ class FrameCodecTest {
             FrameCodec.readFrame(new ByteArrayInputStream(out.toByteArray()));
         });
     }
+
+    @Test
+    void negative_inner_data_length_varint_throws_ioexception() throws IOException {
+        // Write -1 as a varint into the body, followed by some arbitrary bytes
+        ByteArrayOutputStream bodyOut = new ByteArrayOutputStream();
+        FrameCodec.writeVarInt(bodyOut, -1);
+        bodyOut.write(new byte[]{1, 2, 3});
+        byte[] body = bodyOut.toByteArray();
+
+        // Should throw IOException, not NegativeArraySizeException
+        assertThrows(IOException.class, () -> FrameCodec.decode(body, 256));
+    }
 }

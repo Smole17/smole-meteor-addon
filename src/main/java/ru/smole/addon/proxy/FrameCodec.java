@@ -61,6 +61,7 @@ public final class FrameCodec {
         Cursor cursor = new Cursor(body, 0);
         int dataLength = cursor.readVarInt();
         if (dataLength == 0) return new Cursor(body, cursor.pos()).readVarInt();
+        if (dataLength < 0) throw new IOException("uncompressed length out of range: " + dataLength);
 
         Inflater inflater = new Inflater();
         try {
@@ -111,7 +112,7 @@ public final class FrameCodec {
         Cursor cursor = new Cursor(body, 0);
         int dataLength = cursor.readVarInt();
         if (dataLength == 0) return new Cursor(body, cursor.pos());
-        if (dataLength > MAX_FRAME_BYTES) throw new IOException("uncompressed length out of range: " + dataLength);
+        if (dataLength < 0 || dataLength > MAX_FRAME_BYTES) throw new IOException("uncompressed length out of range: " + dataLength);
         return new Cursor(inflate(body, cursor.pos(), dataLength), 0);
     }
 
