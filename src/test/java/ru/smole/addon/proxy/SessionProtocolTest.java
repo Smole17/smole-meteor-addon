@@ -146,12 +146,14 @@ class SessionProtocolTest {
     }
 
     @Test
-    void the_inactive_client_s_movement_mirrors_nothing_and_is_not_relayed() throws IOException {
+    void the_inactive_client_s_movement_mirrors_nothing() throws IOException {
         SessionProtocol protocol = inGame();
 
         Decision decision = protocol.onClientFrame(ClientId.SECONDARY, moveFrame(1, 2, 3, 0f, 0f), false, true);
 
         assertTrue(decision.extras().isEmpty());
+        // relayToServer() stays true here — dropping an inactive client's frame is the
+        // controller's job (task 5), not this class's; see Decision's javadoc.
     }
 
     @Test

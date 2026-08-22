@@ -53,6 +53,15 @@ public final class SessionProtocol {
     public record Outbound(Destination destination, PacketData packet) {
     }
 
+    /**
+     * The protocol's verdict on one client frame. {@code relayToServer} is a veto, not a
+     * routing decision: {@code false} means the proxy must swallow this frame even though
+     * its sender is active right now — the only two cases are a duplicate ping/keep-alive
+     * answer (a second client answering the same id) and our own synthetic teleport ack.
+     * It says nothing about frames from an <em>inactive</em> client: this class still
+     * reports {@code true} for those, because deciding not to send them to the server is
+     * the caller's job, not this one's. See {@link #onClientFrame}.
+     */
     public record Decision(boolean relayToServer, List<Outbound> extras) {
         static final Decision RELAY = new Decision(true, List.of());
         static final Decision DROP = new Decision(false, List.of());
@@ -146,7 +155,17 @@ public final class SessionProtocol {
         return List.of();
     }
 
-    /** A frame from one of the clients. Only the active client's frames are relayed. */
+    /**
+     * A frame from one of the clients. This decides only whether the protocol itself
+     * objects to the frame reaching the server ({@link Decision#relayToServer}) and what
+     * extra packets, if any, the frame requires ({@link Decision#extras}) — it is not the
+     * authority on <em>who</em> gets relayed. That gate is the caller's: only the active
+     * client's frames are ever sent on to the server, so a {@code RELAY} verdict for an
+     * inactive client's frame is expected and is silently dropped by the caller. {@code
+     * isActive} is threaded through anyway, because some of this class's own bookkeeping —
+     * the pending-reply veto, and the shadow of what the server has actually been told —
+     * only makes sense once a frame is known to have reached the server.
+     */
     public Decision onClientFrame(ClientId from, byte[] body, boolean isActive, boolean bothLive) throws IOException {
         ClientState state = clients.get(from);
         int id = FrameCodec.peekId(body, threshold);
@@ -218,6 +237,9 @@ public final class SessionProtocol {
             state.out = Phase.GAME;
             return Decision.RELAY;
         }
+        // Here isActive genuinely feeds the veto: the server wants exactly one answer per id,
+        // and PendingReplies relays only the active client's first one, remembering the rest
+        // for onControlChange to replay if control ever moves to whoever gave them.
         if (id == cfg(CommonPacketTypes.SERVERBOUND_PONG)) {
             return relayIf(replies.onAnswer(PendingReplies.Kind.PING, pong(body), from, isActive));
         }
@@ -243,6 +265,8 @@ public final class SessionProtocol {
             || id == game(GamePacketTypes.SERVERBOUND_MOVE_PLAYER_ROT)) {
             return onMove(from, state, id, body, isActive);
         }
+        // Same veto as the configuration phase: isActive decides whether this answer is the
+        // one PendingReplies relays now, or one it holds for onControlChange to replay later.
         if (id == game(CommonPacketTypes.SERVERBOUND_PONG)) {
             return relayIf(replies.onAnswer(PendingReplies.Kind.PING, pong(body), from, isActive));
         }
@@ -252,6 +276,11 @@ public final class SessionProtocol {
         if (id == game(GamePacketTypes.SERVERBOUND_CONTAINER_CLOSE)) {
             return onContainerClose(from, body, isActive);
         }
+        // Unlike the veto above, isActive here never changes relayToServer — it always stays
+        // RELAY, because dropping an inactive client's frame is the caller's job (see
+        // onClientFrame). isActive only decides whether serverSlot/serverInput — this
+        // class's shadow of what the server has actually been told — advance, since that
+        // shadow must track the active client, not whichever one happened to send last.
         if (id == game(GamePacketTypes.SERVERBOUND_SET_CARRIED_ITEM)) {
             int slot = Payloads.decode(ServerboundSetCarriedItemPacket.STREAM_CODEC,
                 FrameCodec.decode(body, threshold).payload()).getSlot();
