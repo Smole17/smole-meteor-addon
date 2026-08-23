@@ -31,6 +31,11 @@ class SessionFileTest {
         Files.createDirectories(dir);
         Files.writeString(SessionFile.file(dir), "controlPort=not-a-number\n");
         assertTrue(SessionFile.read(dir).isEmpty());
+
+        // Numeric fields intact, but missing a string key (e.g., truncated write)
+        Files.writeString(SessionFile.file(dir),
+            "pid=4242\ncontrolPort=50000\nbindPort=25566\nstartedAt=1724457600000\n");
+        assertTrue(SessionFile.read(dir).isEmpty());
     }
 
     /** The only honest liveness test is whether the control port still answers. */

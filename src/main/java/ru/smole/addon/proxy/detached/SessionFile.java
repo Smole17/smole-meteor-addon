@@ -58,10 +58,10 @@ final class SessionFile {
             return Optional.of(new Handle(
                 Long.parseLong(properties.getProperty("pid")),
                 Integer.parseInt(properties.getProperty("controlPort")),
-                properties.getProperty("token"),
-                properties.getProperty("bindAddress"),
+                Optional.ofNullable(properties.getProperty("token")).orElseThrow(),
+                Optional.ofNullable(properties.getProperty("bindAddress")).orElseThrow(),
                 Integer.parseInt(properties.getProperty("bindPort")),
-                properties.getProperty("serverAddress"),
+                Optional.ofNullable(properties.getProperty("serverAddress")).orElseThrow(),
                 Long.parseLong(properties.getProperty("startedAt"))));
         } catch (IOException | RuntimeException e) {
             // a half-written or hand-edited file is the same as no file: start fresh
