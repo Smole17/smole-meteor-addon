@@ -18,27 +18,27 @@ import ru.smole.addon.SmoleAddon;
 public class DualClientHud extends HudElement {
 
     public static final HudElementInfo<DualClientHud> INFO = new HudElementInfo<>(
-        SmoleAddon.HUD_GROUP, "dual-client", "Состояние прокси DualClient.", DualClientHud::new);
+        SmoleAddon.HUD_GROUP, "dual-client", "State of the DualClient proxy.", DualClientHud::new);
 
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
 
     private final Setting<Boolean> shadow = sgGeneral.add(new BoolSetting.Builder()
         .name("shadow")
-        .description("Тень у текста.")
+        .description("Text shadow.")
         .defaultValue(true)
         .build()
     );
 
     private final Setting<SettingColor> textColor = sgGeneral.add(new ColorSetting.Builder()
         .name("text-color")
-        .description("Цвет строк.")
+        .description("Row color.")
         .defaultValue(new SettingColor(255, 255, 255))
         .build()
     );
 
     private final Setting<SettingColor> activeColor = sgGeneral.add(new ColorSetting.Builder()
         .name("active-color")
-        .description("Цвет строки с активным клиентом.")
+        .description("Color of the row with the active client.")
         .defaultValue(new SettingColor(120, 255, 120))
         .build()
     );
@@ -56,13 +56,13 @@ public class DualClientHud extends HudElement {
         ProxyState state = state();
         if (isInEditor() && !state.listening()) {
             rows.add("DualClient: 127.0.0.1:25566 → mc.example.su");
-            rows.add("основной: онлайн, второй: онлайн");
-            rows.add("управление: основной, 12:34");
+            rows.add("primary: online, secondary: online");
+            rows.add("control: primary, 12:34");
         } else if (state.listening()) {
             rows.add("DualClient → " + state.serverAddress());
-            rows.add("основной: " + online(state.primaryOnline()) + ", второй: " + online(state.secondaryOnline()));
+            rows.add("primary: " + online(state.primaryOnline()) + ", secondary: " + online(state.secondaryOnline()));
             if (state.sessionRunning()) {
-                rows.add("управление: " + (state.active() == ClientId.PRIMARY ? "основной" : "второй")
+                rows.add("control: " + (state.active() == ClientId.PRIMARY ? "primary" : "secondary")
                     + ", " + uptime(state.startedAtMillis()));
             }
         }
@@ -90,7 +90,7 @@ public class DualClientHud extends HudElement {
     }
 
     private static String online(boolean online) {
-        return online ? "онлайн" : "нет";
+        return online ? "online" : "offline";
     }
 
     private static String uptime(long startedAtMillis) {

@@ -12,15 +12,17 @@ import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.meteorclient.utils.misc.Keybind;
 import meteordevelopment.meteorclient.utils.misc.input.KeyAction;
 import meteordevelopment.orbit.EventHandler;
+import net.minecraft.client.multiplayer.ServerData;
 import ru.smole.addon.SmoleAddon;
 
 /**
  * Two clients on one account, without a second application: the module owns a listener the
  * clients connect to, and one upstream connection they share.
  *
- * <p>The listener's life is the module's, not the world's. Enable it, set the address, leave
- * the server you are on, and join the bind address — this client becomes the primary, and
- * the second client joins after it.
+ * <p>The listener's life is the module's, not the world's. Enable it on the server you want
+ * the pair to play, leave that server, and join the bind address — the module takes the
+ * address from the server it was enabled on, this client becomes the primary, and the second
+ * client joins after it.
  */
 public class DualClient extends Module {
 
@@ -28,21 +30,22 @@ public class DualClient extends Module {
 
     private final Setting<String> serverAddress = sgGeneral.add(new StringSetting.Builder()
         .name("server-address")
-        .description("Адрес настоящего сервера: host или host:port. SRV-записи разрешаются.")
+        .description("Address of the real server: host or host:port. SRV records are resolved. "
+            + "Filled in from the server you are on when the module is enabled there.")
         .defaultValue("")
         .build()
     );
 
     private final Setting<String> bindAddress = sgGeneral.add(new StringSetting.Builder()
         .name("bind-address")
-        .description("Интерфейс, который слушает прокси. 0.0.0.0 — доступен и второму устройству в сети.")
+        .description("Interface the proxy listens on. 0.0.0.0 is also reachable from a second device on the network.")
         .defaultValue("0.0.0.0")
         .build()
     );
 
     private final Setting<Integer> bindPort = sgGeneral.add(new IntSetting.Builder()
         .name("bind-port")
-        .description("Порт прокси. Оба клиента заходят на этот адрес.")
+        .description("Proxy port. Both clients connect to this address.")
         .defaultValue(25566)
         .min(1)
         .max(65535)
@@ -52,14 +55,14 @@ public class DualClient extends Module {
 
     private final Setting<Keybind> handoverKey = sgGeneral.add(new KeybindSetting.Builder()
         .name("handover-key")
-        .description("Передать управление другому клиенту или забрать его обратно.")
+        .description("Hand control over to the other client, or take it back.")
         .defaultValue(Keybind.none())
         .build()
     );
 
     private final Setting<Boolean> notifications = sgGeneral.add(new BoolSetting.Builder()
         .name("notifications")
-        .description("Сообщать в чат о подключениях, передаче управления и завершении сессии.")
+        .description("Announce connections, control handovers and the end of a session in chat.")
         .defaultValue(true)
         .build()
     );
@@ -68,25 +71,44 @@ public class DualClient extends Module {
 
     public DualClient() {
         super(SmoleAddon.CATEGORY, "dual-client",
-            "Два клиента под одним аккаунтом на одном сервере: встроенный прокси.");
+            "Two clients on one account on one server: a built-in proxy.");
+
+        // Meteor's Modules.onGameLeft calls onDeactivate on every active module that does not
+        // claim the main menu, and onGameJoined activates it again. For this module that is
+        // backwards: the pair joins the proxy *from* the menu, so a listener that closes on
+        // the way out is a listener no client can ever reach. Claiming the menu also keeps
+        // the module from being re-activated on the join it is itself carrying, which would
+        // try to bind the port a second time.
+        runInMainMenu = true;
     }
 
     @Override
     public void onActivate() {
-        if (serverAddress.get().isBlank()) {
-            error("Сначала укажи server-address.");
+        // The module is enabled while playing on the server the pair is meant to join, so that
+        // server is the address — typing it into the setting as well is one more place to get
+        // it wrong, and a wrong one is only found out after two clients have already paired.
+        ServerData current = mc.getCurrentServer();
+        String upstream = UpstreamAddress.pick(current == null ? null : current.ip,
+            serverAddress.get(), bindAddress.get(), bindPort.get());
+        if (!upstream.equals(serverAddress.get())) {
+            serverAddress.set(upstream);
+            info("server-address taken from the server you are on: %s", upstream);
+        }
+
+        if (upstream.isBlank()) {
+            error("Set server-address first.");
             toggle();
             return;
         }
 
         try {
             server = new ProxyServer(
-                new ProxyServer.Settings(bindAddress.get(), bindPort.get(), serverAddress.get()), sessionListener());
+                new ProxyServer.Settings(bindAddress.get(), bindPort.get(), upstream), sessionListener());
             server.start();
-            info("Прокси слушает %s:%s → %s", bindAddress.get(), bindPort.get(), serverAddress.get());
+            info("Proxy listening on %s:%s → %s", bindAddress.get(), bindPort.get(), upstream);
         } catch (Exception e) {
             SmoleAddon.LOG.warn("DualClient: failed to start the proxy", e);
-            error("Не удалось запустить прокси: %s", String.valueOf(e.getMessage()));
+            error("Failed to start the proxy: %s", String.valueOf(e.getMessage()));
             server = null;
             toggle();
         }
@@ -112,7 +134,7 @@ public class DualClient extends Module {
 
     public void swap() {
         if (server == null) {
-            error("Прокси не запущен.");
+            error("The proxy is not running.");
             return;
         }
         server.requestSwap();
@@ -136,28 +158,28 @@ public class DualClient extends Module {
         return new SessionListener() {
             @Override
             public void onClientJoined(ClientId client) {
-                say("DualClient: %s клиент подключился.", name(client));
+                say("DualClient: %s client connected.", name(client));
             }
 
             @Override
             public void onClientLeft(ClientId client) {
-                say("DualClient: %s клиент отключился.", name(client));
+                say("DualClient: %s client disconnected.", name(client));
             }
 
             @Override
             public void onControlChanged(ClientId active) {
-                say("DualClient: управление у %s клиента.", name(active));
+                say("DualClient: %s client has control.", name(active));
             }
 
             @Override
             public void onSessionEnded(String reason) {
-                say("DualClient: сессия завершена — %s.", reason);
+                say("DualClient: session ended — %s.", reason);
             }
         };
     }
 
     private static String name(ClientId client) {
-        return client == ClientId.PRIMARY ? "основной" : "второй";
+        return client == ClientId.PRIMARY ? "primary" : "secondary";
     }
 
     /** Chat is the render thread's; the proxy's threads are not. */

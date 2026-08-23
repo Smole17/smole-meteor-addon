@@ -9,7 +9,7 @@ import net.minecraft.client.multiplayer.ClientSuggestionProvider;
 public class DualClientCommand extends Command {
 
     public DualClientCommand() {
-        super("dualclient", "Управление прокси DualClient.", "dc");
+        super("dualclient", "Controls the DualClient proxy.", "dc");
     }
 
     @Override
@@ -26,16 +26,16 @@ public class DualClientCommand extends Command {
 
         builder.then(literal("swap").executes(context -> {
             DualClient module = module();
-            if (module == null) error("Модуль dual-client не найден.");
+            if (module == null) error("The dual-client module was not found.");
             else module.swap();
             return SINGLE_SUCCESS;
         }));
 
         builder.then(literal("stop").executes(context -> {
             DualClient module = module();
-            if (module == null) error("Модуль dual-client не найден.");
-            else if (module.stopSession()) info("Сессия остановлена, прокси продолжает слушать.");
-            else info("Сессия не запущена.");
+            if (module == null) error("The dual-client module was not found.");
+            else if (module.stopSession()) info("Session stopped, the proxy keeps listening.");
+            else info("No session is running.");
             return SINGLE_SUCCESS;
         }));
     }
@@ -43,23 +43,23 @@ public class DualClientCommand extends Command {
     private void status() {
         DualClient module = module();
         if (module == null) {
-            error("Модуль dual-client не найден.");
+            error("The dual-client module was not found.");
             return;
         }
 
         ProxyState state = module.state();
         if (!state.listening()) {
-            info("Прокси не запущен.");
+            info("The proxy is not running.");
             return;
         }
 
-        info("Слушает → %s", state.serverAddress());
-        info("Основной: %s, второй: %s",
-            state.primaryOnline() ? "онлайн" : "нет",
-            state.secondaryOnline() ? "онлайн" : "нет");
+        info("Listening → %s", state.serverAddress());
+        info("Primary: %s, secondary: %s",
+            state.primaryOnline() ? "online" : "offline",
+            state.secondaryOnline() ? "online" : "offline");
         if (state.sessionRunning()) {
-            info("Управление: %s, ник: %s",
-                state.active() == ClientId.PRIMARY ? "основной" : "второй",
+            info("Control: %s, nickname: %s",
+                state.active() == ClientId.PRIMARY ? "primary" : "secondary",
                 state.nickname());
         }
     }

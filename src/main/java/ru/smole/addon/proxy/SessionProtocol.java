@@ -78,6 +78,7 @@ public final class SessionProtocol {
     public static final int SYNTHETIC_TELEPORT_ID = 0x4000_0000;
 
     private final ProtocolIds ids;
+    private final boolean inspect;
     private final PendingReplies replies = new PendingReplies();
     private final EnumMap<ClientId, ClientState> clients = new EnumMap<>(ClientId.class);
 
@@ -101,7 +102,24 @@ public final class SessionProtocol {
     }
 
     public SessionProtocol(ProtocolIds ids) {
+        this(ids, true);
+    }
+
+    /**
+     * A protocol that relays and nothing else. Every id this class reads belongs to the
+     * version the client is built against, and a pair ViaFabricPlus has translated to the
+     * version the server runs does not use those numbers — reading them there would be
+     * reading someone else's ids into someone else's packets. {@code ids} is left null
+     * deliberately: anything that reaches for one outside the guards fails loudly rather
+     * than quietly acting on a packet it misread.
+     */
+    public static SessionProtocol opaque() {
+        return new SessionProtocol(null, false);
+    }
+
+    private SessionProtocol(ProtocolIds ids, boolean inspect) {
         this.ids = ids;
+        this.inspect = inspect;
         for (ClientId client : ClientId.values()) clients.put(client, new ClientState());
     }
 
@@ -123,6 +141,8 @@ public final class SessionProtocol {
 
     /** A frame from the server. It is broadcast by the caller; this only reads it. */
     public List<Outbound> onServerFrame(byte[] body, ClientId active, boolean bothLive) throws IOException {
+        if (!inspect) return List.of();
+
         int id = FrameCodec.peekId(body, threshold);
 
         switch (clients.get(active).in) {
@@ -167,6 +187,8 @@ public final class SessionProtocol {
      * only makes sense once a frame is known to have reached the server.
      */
     public Decision onClientFrame(ClientId from, byte[] body, boolean isActive, boolean bothLive) throws IOException {
+        if (!inspect) return Decision.RELAY;
+
         ClientState state = clients.get(from);
         int id = FrameCodec.peekId(body, threshold);
 
@@ -188,6 +210,8 @@ public final class SessionProtocol {
      * account is disconnected for it.
      */
     public List<Outbound> onControlChange(ClientId newActive) {
+        if (!inspect) return List.of();
+
         return switch (clients.get(newActive).out) {
             // Nothing this class synthesises exists in login, and nothing is outstanding yet.
             case LOGIN -> List.of();

@@ -91,16 +91,16 @@ public final class SessionController {
                 case ClientFrame frame -> onClientFrame(frame);
                 case ServerFrame frame -> onServerFrame(frame);
                 case ClientGone gone -> onClientGone(gone.client());
-                case ServerGone ignored -> end("сервер закрыл соединение");
+                case ServerGone ignored -> end("the server closed the connection");
                 case SwapRequest ignored -> onSwap();
-                case StopRequest ignored -> end("остановлено");
+                case StopRequest ignored -> end("stopped");
             };
         } catch (IOException | RuntimeException e) {
             // The decode path runs the game's own codecs over bytes that came off a socket;
             // a truncated payload makes those codecs throw unchecked (IndexOutOfBoundsException,
             // DecoderException), not IOException, so both are routed through the same teardown.
             SmoleAddon.LOG.warn("DualClient: malformed frame, ending the session", e);
-            return end("ошибка протокола: " + e.getMessage());
+            return end("protocol error: " + e.getMessage());
         }
     }
 
@@ -127,7 +127,7 @@ public final class SessionController {
         protocol.onClientGone(client);
         listener.onClientLeft(client);
 
-        if (live.isEmpty()) return end("оба клиента отключились");
+        if (live.isEmpty()) return end("both clients disconnected");
         if (active == client) takeControl(client.opposite());
         return true;
     }
