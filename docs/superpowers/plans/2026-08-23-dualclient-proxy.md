@@ -3523,3 +3523,55 @@ login → Task 7; module, settings, teardown → Task 8; HUD and command → Tas
   original has, made explicit instead of a panic.
 - `waitForPartner` polls every 200 ms rather than blocking, so a primary that hangs up while
   waiting is noticed within that window, not instantly.
+
+---
+
+## Corrections applied during execution
+
+The plan above is the argument the branch was built from, not a transcript of it. Every task's
+review found something, and the code that shipped differs from the code written here in the
+following ways. Read this section before treating any snippet above as current.
+
+**Mechanical, affecting every task.** The commit snippets place `-m` after `--`, which git
+rejects as a pathspec. The working form is `git commit -m "..." -- <paths>`.
+
+**Task 1 — `FrameCodec`.** `plainCursor`'s inner data-length check guarded only the upper
+bound, but a varint decodes negative for some five-byte encodings, so a hostile body reached
+`new byte[negative]` and threw `NegativeArraySizeException` where the contract promises
+`IOException`. Both `plainCursor` and `peekId` now check `dataLength < 0` (`3ff3aa9`).
+
+**Task 3 — `PendingReplies`.** `forget(gone)` dropped every relayed entry, including one the
+departing client itself relayed, so the survivor's later answer found no entry, took the
+untracked-id branch and was relayed a second time — which vanilla answers with a "Timed out"
+kick. The class now keeps a live-client set and settles on `answered.containsAll(live)`
+(`7836691`).
+
+**Task 4 — `SessionProtocol`.** `Decision.relayToServer` is a veto, not a routing decision: it
+reports `true` for an inactive client's frames and the controller is what drops them. The
+javadoc said otherwise and one test name promised an assertion it did not make (`73f8a4f`).
+Later, `onControlChange` was made phase-aware — it resolved every id in the play protocol even
+when the handover happened during configuration, which would have emitted play ids into a
+configuration stream (`7aa523c`).
+
+**Task 5 — `SessionController`.** `handle` caught only `IOException`, but the decode path runs
+the game's codecs over network bytes and those throw unchecked on a truncated payload, so a
+malformed frame killed the session past `onSessionEnded` (`55a6b5f`).
+
+**Task 6 — `FrameLink`.** `send` and `close` raced: a frame could be enqueued behind the poison
+value and never drained. Both now run under one lock, the writer catches unchecked exceptions,
+and two tests that asserted nothing were rewritten to observe the peer (`81f735b`).
+
+**Task 7 — `ProxyServer`.** Two races: the session's reader could start on the primary's
+`PushbackInputStream` while that primary's own watcher was still inside a blocking read (the
+stream is unsynchronised), and `sessionActive` was read once at the top of `beginLogin` while
+the decision to start came seconds later. Fixed with a hand-off latch plus a `dead` flag
+(`1ba10b0`) and a compare-and-set gate at the moment of starting (`0cd0932`).
+
+**Task 9 — `DualClientHud`.** `HudElement` has no `getScale()`; the element defines its own
+private one delegating to `Hud.get().getTextScale()`, matching `BossTimerHud`.
+
+**Whole-branch review.** The snapshot in `ProxyServer` was frozen at pairing, so the HUD and
+`.dualclient status` reported the wrong active client for the rest of a session; the login
+sequence was unbounded and unabortable; `ProxyServer.handle` leaked a socket on unchecked
+decode failures; `.dualclient stop` closed the listener instead of the session; and the state
+machine had never been tested with compression on. See `ad6731d`..`84a3346`.
