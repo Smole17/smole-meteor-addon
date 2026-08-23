@@ -8,15 +8,29 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
+import net.minecraft.SharedConstants;
 import net.minecraft.network.ConnectionProtocol;
 import net.minecraft.network.ProtocolInfo;
 import net.minecraft.network.protocol.PacketFlow;
 import net.minecraft.network.protocol.PacketType;
 import net.minecraft.network.protocol.common.CommonPacketTypes;
 import net.minecraft.network.protocol.game.GamePacketTypes;
+import net.minecraft.server.Bootstrap;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 class ProtocolIdsTest {
+
+    /**
+     * Reading the real protocol templates touches every packet class's static initialiser,
+     * and those want the game's registries. This is the only test in the package that boots
+     * them; everything else runs against {@link ProtocolFixtures}.
+     */
+    @BeforeAll
+    static void bootstrap() {
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+    }
 
     /** A stand-in for a bound protocol, so the test never boots Minecraft's registries. */
     private record FakeDetails(ConnectionProtocol id, PacketFlow flow, Map<PacketType<?>, Integer> packets)
@@ -70,6 +84,22 @@ class ProtocolIdsTest {
         IllegalStateException thrown = assertThrows(IllegalStateException.class,
             () -> ids.id(ConnectionProtocol.PLAY, CommonPacketTypes.CLIENTBOUND_PING));
         assertTrue(thrown.getMessage().contains("ping"), thrown.getMessage());
+    }
+
+    /**
+     * The branch's central claim: ids come out of the game's own protocol definitions, so
+     * there is no per-version table to keep. If a {@code (protocol, type)} pair were wrong,
+     * the first symptom without this test would be an IllegalStateException in a user's face
+     * the moment the module was enabled.
+     */
+    @Test
+    void every_required_packet_resolves_on_the_running_version() {
+        ProtocolIds ids = ProtocolIds.ofRunningVersion();
+
+        for (ProtocolIds.Required required : ProtocolIds.REQUIRED) {
+            assertTrue(ids.has(required.protocol(), required.type()),
+                required.protocol().id() + "/" + required.type().id());
+        }
     }
 
     @Test
