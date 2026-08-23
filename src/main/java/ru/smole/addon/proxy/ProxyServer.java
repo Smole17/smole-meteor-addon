@@ -12,8 +12,10 @@ import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.IntFunction;
 import java.util.function.UnaryOperator;
 import net.minecraft.SharedConstants;
 import net.minecraft.client.multiplayer.resolver.ResolvedServerAddress;
@@ -24,6 +26,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.handshake.ClientIntent;
 import net.minecraft.network.protocol.handshake.ClientIntentionPacket;
 import net.minecraft.network.protocol.handshake.HandshakePacketTypes;
+import net.minecraft.network.protocol.login.ClientboundLoginCompressionPacket;
 import net.minecraft.network.protocol.login.ClientboundLoginDisconnectPacket;
 import net.minecraft.network.protocol.login.LoginPacketTypes;
 import net.minecraft.network.protocol.login.ServerboundHelloPacket;
@@ -43,11 +46,20 @@ public final class ProxyServer implements Closeable {
     private static final int PENDING_POLL_MS = 200;
     /** How long a pairing secondary waits for the primary's watcher thread to hand its stream back. */
     private static final long PARTNER_HANDOFF_TIMEOUT_MS = 2_000L;
+    /** How often a primary still waiting for its partner is sent something. See {@link #keepLoginAlive}. */
+    private static final long LOGIN_KEEPALIVE_MS = 10_000L;
 
     private final Settings settings;
     /** The caller's listener, with every event folded into {@link #state} on the way through. */
     private final SessionListener listener;
     private final ProtocolIds ids;
+    private final long loginKeepaliveMs;
+    /**
+     * Where a cross-version pair's ids come from. In the game this is ViaVersion, reached live
+     * through {@link ViaProtocolIdsBridge}; the detached child has no ViaVersion to ask, so it
+     * supplies a lookup over the tables the parent wrote to disk instead.
+     */
+    private final IntFunction<Optional<ProtocolIds>> crossVersionIds;
     private final Object pairingLock = new Object();
 
     private volatile ServerSocket socket;
@@ -71,13 +83,34 @@ public final class ProxyServer implements Closeable {
     private Pending pending;
 
     private record Pending(Socket socket, PushbackInputStream in, byte[] helloFrame, String nickname,
-        AtomicBoolean paired, CountDownLatch watcherDone, AtomicBoolean dead) {
+        int protocolVersion, AtomicBoolean paired, CountDownLatch watcherDone, AtomicBoolean dead) {
     }
 
     public ProxyServer(Settings settings, SessionListener listener) {
+        this(settings, listener, LOGIN_KEEPALIVE_MS);
+    }
+
+    /** The keep-alive interval is a parameter so a test can watch a cadence go by in a second. */
+    ProxyServer(Settings settings, SessionListener listener, long loginKeepaliveMs) {
+        this(settings, listener, loginKeepaliveMs, ViaProtocolIdsBridge::resolve);
+    }
+
+    /**
+     * The detached child has no ViaVersion to ask — {@link ViaProtocolIdsBridge} would just
+     * find nothing — so it hands in a lookup over the id tables its parent wrote to disk. Public
+     * because that child lives in a sibling package, not this one.
+     */
+    public ProxyServer(Settings settings, SessionListener listener, IntFunction<Optional<ProtocolIds>> crossVersionIds) {
+        this(settings, listener, LOGIN_KEEPALIVE_MS, crossVersionIds);
+    }
+
+    private ProxyServer(Settings settings, SessionListener listener, long loginKeepaliveMs,
+        IntFunction<Optional<ProtocolIds>> crossVersionIds) {
         this.settings = settings;
         this.listener = tracking(listener);
         this.ids = ProtocolIds.ofRunningVersion();
+        this.loginKeepaliveMs = loginKeepaliveMs;
+        this.crossVersionIds = crossVersionIds;
     }
 
     /**
@@ -220,15 +253,20 @@ public final class ProxyServer implements Closeable {
             ClientIntentionPacket intention = Payloads.decode(ClientIntentionPacket.STREAM_CODEC,
                 FrameCodec.decode(handshake, FrameCodec.NO_COMPRESSION).payload());
 
+            SmoleAddon.LOG.info("DualClient: {} from {}, protocol {}",
+                intention.intention(), client.getRemoteSocketAddress(), intention.protocolVersion());
+
             switch (intention.intention()) {
                 case STATUS -> forwardStatus(client, in, intention);
                 case LOGIN -> beginLogin(client, in, intention);
                 default -> {
-                    disconnect(client, "DualClient не поддерживает этот тип подключения.");
+                    disconnect(client, "DualClient does not support this connection type.");
                     closeQuietly(client);
                 }
             }
         } catch (IOException | RuntimeException e) {
+            SmoleAddon.LOG.info("DualClient: connection from {} ended before it was placed: {}",
+                client.getRemoteSocketAddress(), String.valueOf(e));
             // Payloads.decode runs the game's codecs over bytes off a socket, and anything on
             // the network can reach them: an HTTP GET arrives as a frame of length 0x47 whose
             // readUtf runs off the end. Those throw unchecked, and an unchecked exception out
@@ -247,14 +285,7 @@ public final class ProxyServer implements Closeable {
         // runSession; do not remove this check as "redundant" and do not treat it as
         // sufficient on its own -- both exist on purpose.
         if (sessionActive.get()) {
-            disconnect(client, "DualClient: сессия уже идёт, дождитесь её завершения.");
-            closeQuietly(client);
-            return;
-        }
-
-        if (intention.protocolVersion() != SharedConstants.getProtocolVersion()) {
-            disconnect(client, "Версия клиента не совпадает с версией DualClient (протокол "
-                + SharedConstants.getProtocolVersion() + ").");
+            disconnect(client, "DualClient: a session is already running, wait for it to finish.");
             closeQuietly(client);
             return;
         }
@@ -263,25 +294,47 @@ public final class ProxyServer implements Closeable {
         String nickname = Payloads.decode(ServerboundHelloPacket.STREAM_CODEC,
             FrameCodec.decode(helloFrame, FrameCodec.NO_COMPRESSION).payload()).name();
 
-        Pending mine = new Pending(client, in, helloFrame, nickname, new AtomicBoolean(),
-            new CountDownLatch(1), new AtomicBoolean());
-        Pending partner;
+        Pending mine = new Pending(client, in, helloFrame, nickname, intention.protocolVersion(),
+            new AtomicBoolean(), new CountDownLatch(1), new AtomicBoolean());
+
+        // The version is the pair's, not this build's: ViaFabricPlus translates a client to
+        // whatever the server runs, and the proxy relays what it is given. What it cannot do
+        // is bridge two clients that translated to different versions -- one upstream link
+        // carries both, so the second one to arrive has to agree with the one already waiting.
+        Pending partner = null;
+        boolean waiting = false;
+        int mismatch = 0;
         synchronized (pairingLock) {
-            partner = pending;
-            if (partner == null) {
+            Pending queued = pending;
+            if (queued == null) {
                 pending = mine;
+                waiting = true;
+            } else if (queued.protocolVersion() != mine.protocolVersion()) {
+                // left in `pending` on purpose: a refused newcomer must not unseat it
+                mismatch = queued.protocolVersion();
             } else {
                 pending = null;
+                partner = queued;
             }
         }
 
-        if (partner == null) {
+        if (mismatch != 0) {
+            disconnect(client, "DualClient: the client already waiting speaks protocol " + mismatch
+                + ", this one speaks " + intention.protocolVersion()
+                + " — both clients must be on the same version.");
+            closeQuietly(client);
+            return;
+        }
+
+        if (waiting) {
+            SmoleAddon.LOG.info("DualClient: {} is the primary, waiting for a partner", nickname);
             updateState(previous -> previous.withSession(nickname, System.currentTimeMillis()));
             listener.onClientJoined(ClientId.PRIMARY);
             waitForPartner(mine);
             return;
         }
 
+        SmoleAddon.LOG.info("DualClient: {} is the secondary, pairing with {}", nickname, partner.nickname());
         partner.paired().set(true);
         mine.paired().set(true);
 
@@ -299,7 +352,9 @@ public final class ProxyServer implements Closeable {
         }
 
         if (!settled) {
-            disconnect(mine.socket(), "DualClient: не удалось подключиться ко второму клиенту, попробуйте снова.");
+            SmoleAddon.LOG.info("DualClient: the primary's watcher did not hand its stream back in {} ms",
+                PARTNER_HANDOFF_TIMEOUT_MS);
+            disconnect(mine.socket(), "DualClient: could not pair with the second client, try again.");
             closeQuietly(mine.socket());
             closeQuietly(partner.socket());
             markBothOffline();
@@ -307,7 +362,7 @@ public final class ProxyServer implements Closeable {
         }
 
         if (partner.dead().get()) {
-            disconnect(mine.socket(), "DualClient: основной клиент отключился, не дождавшись второго.");
+            disconnect(mine.socket(), "DualClient: the primary client disconnected before the second one arrived.");
             closeQuietly(mine.socket());
             closeQuietly(partner.socket());
             return;
@@ -338,6 +393,7 @@ public final class ProxyServer implements Closeable {
         try {
             try {
                 mine.socket().setSoTimeout(PENDING_POLL_MS);
+                long lastKeepalive = System.currentTimeMillis();
                 while (!mine.paired().get() && !closed) {
                     try {
                         int read = mine.in().read();
@@ -350,15 +406,26 @@ public final class ProxyServer implements Closeable {
                     } catch (SocketTimeoutException expected) {
                         // a silent client is a healthy one
                     }
+
+                    if (System.currentTimeMillis() - lastKeepalive >= loginKeepaliveMs) {
+                        keepLoginAlive(mine.socket());
+                        lastKeepalive = System.currentTimeMillis();
+                    }
                 }
             } catch (IOException e) {
+                SmoleAddon.LOG.info("DualClient: the waiting primary's socket failed: {}", String.valueOf(e));
                 primaryGone = true;
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
 
-            if (!primaryGone && mine.paired().get()) return;
+            if (!primaryGone && mine.paired().get()) {
+                SmoleAddon.LOG.info("DualClient: the primary was paired, handing its stream over");
+                return;
+            }
 
+            SmoleAddon.LOG.info("DualClient: the waiting primary is gone ({})",
+                primaryGone ? "hung up" : closed ? "module disabled" : "interrupted");
             mine.dead().set(true);
             synchronized (pairingLock) {
                 if (pending == mine) pending = null;
@@ -370,6 +437,26 @@ public final class ProxyServer implements Closeable {
         }
     }
 
+    /**
+     * Keeps a waiting primary's client from killing the connection itself. Vanilla hangs a
+     * 30-second {@code ReadTimeoutHandler} on every connection, and a primary hears nothing
+     * between its hello and the moment its partner arrives — which is however long the player
+     * needs to bring a second client up. A compression packet is the only clientbound login
+     * packet a vanilla client acts on without answering: it lands in
+     * {@code Connection.setupCompression(-1, false)}, which drops codecs only if they are
+     * there, so repeating it changes nothing and leaves the link exactly as the real server's
+     * own compression packet will find it.
+     *
+     * @throws IOException when the client has gone, which the caller reads as a hang-up
+     */
+    private void keepLoginAlive(Socket client) throws IOException {
+        SmoleAddon.LOG.info("DualClient: keeping the waiting primary's login alive");
+        FrameCodec.writeFrame(client.getOutputStream(), FrameCodec.encode(new PacketData(
+            ids.id(ConnectionProtocol.LOGIN, LoginPacketTypes.CLIENTBOUND_LOGIN_COMPRESSION),
+            Payloads.encode(ClientboundLoginCompressionPacket.STREAM_CODEC,
+                new ClientboundLoginCompressionPacket(FrameCodec.NO_COMPRESSION))), FrameCodec.NO_COMPRESSION));
+    }
+
     private void runSession(Pending primary, Pending secondary) {
         // The point of no return: whichever pairing wins this CAS is the only one allowed
         // to start a session until the finally block below clears the flag again. A losing
@@ -378,7 +465,7 @@ public final class ProxyServer implements Closeable {
         // a thread that would silently overwrite `controller` out from under a session that
         // is already running or still logging in.
         if (!sessionActive.compareAndSet(false, true)) {
-            String busy = "DualClient: сессия уже идёт, дождитесь её завершения.";
+            String busy = "DualClient: a session is already running, wait for it to finish.";
             disconnect(primary.socket(), busy);
             disconnect(secondary.socket(), busy);
             closeQuietly(primary.socket());
@@ -406,13 +493,17 @@ public final class ProxyServer implements Closeable {
                 primary.socket().setSoTimeout(0);
                 secondary.socket().setSoTimeout(0);
 
+                SmoleAddon.LOG.info("DualClient: pair complete, logging in to {} on protocol {}",
+                    settings.serverAddress(), primary.protocolVersion());
                 SessionController session = ProxySession.connect(ids, settings.serverAddress(),
+                    primary.protocolVersion(),
                     new ProxySession.Client(primary.socket(), primary.in(), primary.helloFrame(), primary.nickname()),
                     new ProxySession.Client(secondary.socket(), secondary.in(), secondary.helloFrame(),
                         secondary.nickname()),
-                    listener, aborted);
+                    listener, aborted, crossVersionIds);
                 if (session == null) return;
 
+                SmoleAddon.LOG.info("DualClient: login finished, the session is relaying");
                 controller = session;
                 session.run();
             } catch (IOException e) {
@@ -477,6 +568,7 @@ public final class ProxyServer implements Closeable {
     }
 
     private void disconnect(Socket client, String message) {
+        SmoleAddon.LOG.info("DualClient: refusing {} — {}", client.getRemoteSocketAddress(), message);
         try {
             FrameCodec.writeFrame(client.getOutputStream(), FrameCodec.encode(new PacketData(
                 ids.id(ConnectionProtocol.LOGIN, LoginPacketTypes.CLIENTBOUND_LOGIN_DISCONNECT),

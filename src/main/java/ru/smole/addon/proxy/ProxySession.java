@@ -11,9 +11,11 @@ import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.util.EnumMap;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.IntFunction;
 import net.minecraft.SharedConstants;
 import net.minecraft.client.multiplayer.resolver.ResolvedServerAddress;
 import net.minecraft.client.multiplayer.resolver.ServerAddress;
@@ -40,7 +42,7 @@ final class ProxySession {
      * How long the server is given to answer each step of the login. Only the TCP connect was
      * bounded before, so a server that completed the handshake and then said nothing parked
      * this thread forever with the session flag still set — every later pairing refused with
-     * "сессия уже идёт" and three sockets open until the game restarted.
+     * "a session is already running" and three sockets open until the game restarted.
      */
     private static final int LOGIN_READ_TIMEOUT_MS = 15_000;
 
@@ -57,15 +59,26 @@ final class ProxySession {
      * @return a wired controller ready to run, or null when the session could not start —
      *     in which case both clients have already been disconnected with a reason
      */
-    static SessionController connect(ProtocolIds ids, String serverAddress, Client primary, Client secondary,
-        SessionListener listener, AtomicBoolean aborted) {
+    static SessionController connect(ProtocolIds nativeIds, String serverAddress, int protocolVersion,
+        Client primary, Client secondary, SessionListener listener, AtomicBoolean aborted,
+        IntFunction<Optional<ProtocolIds>> crossVersionIds) {
+
+        // A pair ViaFabricPlus has translated speaks another version's packet numbers, and
+        // ViaVersion is the one that knows them. When it cannot say — no ViaVersion, or a
+        // version it does not carry — the session still relays; it just stops reading what it
+        // relays, which is what `wire == null` means from here on.
+        ProtocolIds wire = protocolVersion == SharedConstants.getProtocolVersion()
+            ? nativeIds : crossVersionIds.apply(protocolVersion).orElse(null);
+        // Login ids have not renumbered since 1.20.5, so a pair whose version went unanswered
+        // still gets through the sequence below on this build's numbers.
+        ProtocolIds ids = wire != null ? wire : nativeIds;
 
         ServerAddress parsed = ServerAddress.parseString(serverAddress);
         InetSocketAddress remote = ServerNameResolver.DEFAULT.resolveAddress(parsed)
             .map(ResolvedServerAddress::asInetSocketAddress)
             .orElse(null);
         if (remote == null) {
-            refuse(ids, FrameCodec.NO_COMPRESSION, "DualClient: не удалось разрешить адрес " + serverAddress,
+            refuse(ids, FrameCodec.NO_COMPRESSION, "DualClient: could not resolve the address " + serverAddress,
                 primary, secondary);
             return null;
         }
@@ -81,7 +94,7 @@ final class ProxySession {
             OutputStream upstreamOut = new BufferedOutputStream(upstream.getOutputStream());
 
             ClientIntentionPacket intention = new ClientIntentionPacket(
-                SharedConstants.getProtocolVersion(), parsed.getHost(), parsed.getPort(), ClientIntent.LOGIN);
+                protocolVersion, parsed.getHost(), parsed.getPort(), ClientIntent.LOGIN);
             FrameCodec.writeFrame(upstreamOut, FrameCodec.encode(new PacketData(
                 ids.id(ConnectionProtocol.HANDSHAKING, HandshakePacketTypes.CLIENT_INTENTION),
                 Payloads.encode(ClientIntentionPacket.STREAM_CODEC, intention)), FrameCodec.NO_COMPRESSION));
@@ -110,19 +123,29 @@ final class ProxySession {
                     return null;
                 } else if (id == ids.id(ConnectionProtocol.LOGIN, LoginPacketTypes.CLIENTBOUND_HELLO)) {
                     refuse(ids, threshold,
-                        "Сервер лицензионный. DualClient работает только с offline-серверами.", primary, secondary);
+                        "The server is in online mode. DualClient only works with offline-mode servers.",
+                        primary, secondary);
                     closeQuietly(upstream);
                     return null;
                 } else {
                     refuse(ids, threshold,
-                        "Сервер прислал в логине пакет " + id + ", который DualClient не поддерживает.",
+                        "The server sent login packet " + id + ", which DualClient does not support.",
                         primary, secondary);
                     closeQuietly(upstream);
                     return null;
                 }
             }
 
-            SessionProtocol protocol = new SessionProtocol(ids);
+            // Everything past the login — the phase machines, the ping and keep-alive
+            // bookkeeping, the mirrored position — is keyed on ids. On a translated stream this
+            // build's numbers belong to other packets, so without an answer from ViaVersion the
+            // session relays and looks at nothing.
+            if (protocolVersion != SharedConstants.getProtocolVersion()) {
+                SmoleAddon.LOG.info("DualClient: the pair speaks protocol {}, this client {} — {}",
+                    protocolVersion, SharedConstants.getProtocolVersion(),
+                    wire != null ? "ids taken from ViaVersion" : "relaying without the sync packets");
+            }
+            SessionProtocol protocol = wire != null ? new SessionProtocol(wire) : SessionProtocol.opaque();
             protocol.setThreshold(threshold);
 
             // The bound above covers the login only. A play connection is legitimately silent
@@ -146,13 +169,13 @@ final class ProxySession {
             return new SessionController(protocol, sinks, serverLink, listener, events);
         } catch (SocketTimeoutException e) {
             SmoleAddon.LOG.warn("DualClient: the server accepted the connection and never finished the login", e);
-            refuse(ids, threshold, "DualClient: сервер " + serverAddress + " не ответил на вход за "
-                + (LOGIN_READ_TIMEOUT_MS / 1000) + " с.", primary, secondary);
+            refuse(ids, threshold, "DualClient: the server " + serverAddress + " did not answer the login within "
+                + (LOGIN_READ_TIMEOUT_MS / 1000) + "s.", primary, secondary);
             closeQuietly(upstream);
             return null;
         } catch (IOException e) {
             SmoleAddon.LOG.warn("DualClient: login sequence failed", e);
-            refuse(ids, threshold, "DualClient: не удалось войти на " + serverAddress + " (" + e.getMessage() + ")",
+            refuse(ids, threshold, "DualClient: could not log in to " + serverAddress + " (" + e.getMessage() + ")",
                 primary, secondary);
             closeQuietly(upstream);
             return null;
@@ -167,6 +190,7 @@ final class ProxySession {
     }
 
     private static void refuse(ProtocolIds ids, int threshold, String message, Client... clients) {
+        SmoleAddon.LOG.info("DualClient: refusing the pair — {}", message);
         byte[] frame = FrameCodec.encode(new PacketData(
             ids.id(ConnectionProtocol.LOGIN, LoginPacketTypes.CLIENTBOUND_LOGIN_DISCONNECT),
             Payloads.encode(ClientboundLoginDisconnectPacket.STREAM_CODEC,
