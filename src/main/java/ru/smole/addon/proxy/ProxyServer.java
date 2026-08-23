@@ -118,8 +118,15 @@ public final class ProxyServer implements Closeable {
 
     public void start() throws IOException {
         ServerSocket server = new ServerSocket();
-        server.setReuseAddress(true);
-        server.bind(new InetSocketAddress(settings.bindAddress(), settings.bindPort()));
+        try {
+            server.setReuseAddress(true);
+            server.bind(new InetSocketAddress(settings.bindAddress(), settings.bindPort()));
+        } catch (IOException e) {
+            // A port already in use is the ordinary first-run mistake; an unbound socket left
+            // behind on every failed enable is a file descriptor the process never gets back.
+            closeQuietly(server);
+            throw e;
+        }
         socket = server;
         updateState(previous -> ProxyState.listening(settings.serverAddress()));
 
@@ -150,13 +157,7 @@ public final class ProxyServer implements Closeable {
             }
         }
         ServerSocket server = socket;
-        if (server != null) {
-            try {
-                server.close();
-            } catch (IOException ignored) {
-                // closing a listener that is already gone is not news
-            }
-        }
+        if (server != null) closeQuietly(server);
     }
 
     private void acceptLoop() {
@@ -165,7 +166,10 @@ public final class ProxyServer implements Closeable {
                 Socket client = socket.accept();
                 Thread.ofVirtual().name("dualclient-connection").start(() -> handle(client));
             } catch (IOException e) {
+                // Nothing accepts connections after this, so the snapshot must stop claiming
+                // the proxy is listening.
                 if (!closed) SmoleAddon.LOG.warn("DualClient: accept failed", e);
+                updateState(previous -> ProxyState.OFF);
                 return;
             }
         }
@@ -187,7 +191,12 @@ public final class ProxyServer implements Closeable {
                     closeQuietly(client);
                 }
             }
-        } catch (IOException e) {
+        } catch (IOException | RuntimeException e) {
+            // Payloads.decode runs the game's codecs over bytes off a socket, and anything on
+            // the network can reach them: an HTTP GET arrives as a frame of length 0x47 whose
+            // readUtf runs off the end. Those throw unchecked, and an unchecked exception out
+            // of this virtual thread would leave the socket open. Same widening as
+            // SessionController.handle.
             closeQuietly(client);
         }
     }
@@ -355,7 +364,12 @@ public final class ProxyServer implements Closeable {
                 controller = session;
                 session.run();
             } catch (IOException e) {
+                // The two setSoTimeout calls are the only checked-throwing statements outside
+                // ProxySession here, and they throw exactly when the primary died in the
+                // hand-off window — leaving both client sockets open behind them.
                 SmoleAddon.LOG.warn("DualClient: session failed to start", e);
+                closeQuietly(primary.socket());
+                closeQuietly(secondary.socket());
             } finally {
                 // Snapshot first, flag last: a primary that pairs in the gap between the two
                 // would otherwise have its "online" write overwritten by the reset below.
@@ -420,7 +434,7 @@ public final class ProxyServer implements Closeable {
         }
     }
 
-    private static void closeQuietly(Socket socket) {
+    private static void closeQuietly(Closeable socket) {
         try {
             socket.close();
         } catch (IOException ignored) {
