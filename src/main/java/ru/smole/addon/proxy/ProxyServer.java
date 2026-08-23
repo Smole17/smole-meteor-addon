@@ -320,9 +320,10 @@ public final class ProxyServer implements Closeable {
 
     /**
      * Watches the waiting primary until its partner arrives. A healthy client says nothing
-     * between its hello and the server's answer, so anything readable here is either a
-     * hang-up or a client that is not going to behave; a byte that does arrive is pushed
-     * back so the session still sees it.
+     * between its hello and the server's answer, but a byte arriving early is not treated as
+     * a dead pairing: it is pushed back onto the stream for the session's own reader to take,
+     * and the wait goes on. Only end of stream or an IO failure — an actual hang-up — marks
+     * this primary dead.
      *
      * <p>{@code watcherDone} counts down in {@code finally} on every exit path, so a pairing
      * secondary can wait for this thread to be genuinely finished with {@code mine.in()}
