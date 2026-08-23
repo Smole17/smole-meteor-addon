@@ -17,9 +17,10 @@ import ru.smole.addon.proxy.ProxyState;
 
 class ControlServerTest {
 
-    private static final class Fake implements ControlServer.Target {
+    private static class Fake implements ControlServer.Target {
         final AtomicBoolean swapped = new AtomicBoolean();
         final AtomicBoolean quit = new AtomicBoolean();
+        boolean stopResult = true;
 
         @Override
         public ProxyState state() {
@@ -33,7 +34,7 @@ class ControlServerTest {
 
         @Override
         public boolean stop() {
-            return true;
+            return stopResult;
         }
 
         @Override
@@ -108,8 +109,40 @@ class ControlServerTest {
     }
 
     @Test
-    void quit_answers_before_it_takes_the_server_down() throws Exception {
+    void stop_answers_ok_when_the_session_stopped() throws Exception {
         Fake target = new Fake();
+        target.stopResult = true;
+        try (ControlServer server = ControlServer.start("t0ken", target);
+             Wire wire = dial(server.port(), "t0ken")) {
+
+            assertEquals("ok", wire.in().readLine());
+            wire.out().println("stop");
+            assertEquals("ok", wire.in().readLine());
+        }
+    }
+
+    @Test
+    void stop_answers_error_when_no_session_exists() throws Exception {
+        Fake target = new Fake();
+        target.stopResult = false;
+        try (ControlServer server = ControlServer.start("t0ken", target);
+             Wire wire = dial(server.port(), "t0ken")) {
+
+            assertEquals("ok", wire.in().readLine());
+            wire.out().println("stop");
+            assertEquals("err no session", wire.in().readLine());
+        }
+    }
+
+    @Test
+    void quit_answers_before_it_takes_the_server_down() throws Exception {
+        Fake target = new Fake() {
+            @Override
+            public void quit() {
+                super.quit();
+                throw new RuntimeException("simulated quit side-effect");
+            }
+        };
         try (ControlServer server = ControlServer.start("t0ken", target);
              Wire wire = dial(server.port(), "t0ken")) {
 
