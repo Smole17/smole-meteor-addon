@@ -24,6 +24,17 @@ final class ControlClient implements Closeable {
 
     private static final long ANSWER_TIMEOUT_MS = 5_000;
 
+    /**
+     * How long the reader will hold a non-event line open for {@link #ask} to claim before
+     * giving up on it. A caller is always already parked in {@code answers.poll} before its
+     * answer can arrive — {@code ask} sends the command and polls under the same lock before
+     * releasing it — so this only has to absorb ordinary scheduling jitter, not a real wait.
+     * Kept short (well under {@link #ANSWER_TIMEOUT_MS}) so one unclaimed line — a caller that
+     * already gave up, or a protocol surprise — cannot stall the single reader thread, and
+     * therefore event delivery, for seconds at a time.
+     */
+    private static final long HANDOFF_TIMEOUT_MS = 250;
+
     private final Socket socket;
     private final PrintWriter out;
     private final SynchronousQueue<String> answers = new SynchronousQueue<>();
@@ -68,7 +79,11 @@ final class ControlClient implements Closeable {
                 if (event.isPresent()) {
                     dispatch(event.get());
                 } else {
-                    answers.offer(line, ANSWER_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+                    boolean claimed = answers.offer(line, HANDOFF_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+                    if (!claimed) {
+                        SmoleAddon.LOG.warn(
+                            "DualClient: the control channel answered a line nobody was waiting for: {}", line);
+                    }
                 }
             }
         } catch (IOException | InterruptedException e) {

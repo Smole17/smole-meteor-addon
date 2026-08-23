@@ -1,12 +1,15 @@
 package ru.smole.addon.proxy.detached;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import ru.smole.addon.proxy.ClientId;
 import ru.smole.addon.proxy.ProxyState;
 import ru.smole.addon.proxy.SessionListener;
@@ -77,6 +80,42 @@ class ControlClientTest {
             assertTrue(control.await(5, TimeUnit.SECONDS), "the control event never arrived");
             for (int i = 0; i < 50 && ended.get() == null; i++) Thread.sleep(20);
             assertEquals("stopped", ended.get());
+        }
+    }
+
+    @Test
+    @Timeout(30)
+    void racing_status_calls_and_broadcasts_never_cross_streams() throws Exception {
+        Fake target = new Fake();
+        int rounds = 200;
+        AtomicInteger eventsSeen = new AtomicInteger();
+        SessionListener listener = new SessionListener() {
+            @Override
+            public void onClientJoined(ClientId client) {
+                eventsSeen.incrementAndGet();
+            }
+        };
+
+        try (ControlServer server = ControlServer.start("t0ken", target);
+             ControlClient client = ControlClient.connect(server.port(), "t0ken", listener, () -> { })) {
+
+            Thread broadcaster = Thread.ofVirtual().start(() -> {
+                for (int i = 0; i < rounds; i++) {
+                    server.broadcast(new ControlProtocol.Event(
+                        ControlProtocol.Event.Kind.JOINED, ClientId.PRIMARY, ""));
+                }
+            });
+
+            for (int i = 0; i < rounds; i++) {
+                assertEquals(target.state(), client.status(), "a status answer must never be an event line");
+            }
+
+            broadcaster.join(5_000);
+            assertFalse(broadcaster.isAlive(), "the broadcaster thread never finished");
+
+            for (int i = 0; i < 250 && eventsSeen.get() < rounds; i++) Thread.sleep(20);
+            assertEquals(rounds, eventsSeen.get(),
+                "not every broadcast event reached the listener while commands were in flight");
         }
     }
 
