@@ -3,7 +3,12 @@ package ru.smole.addon.proxy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static ru.smole.addon.proxy.ProtocolFixtures.CFG_KEEP_ALIVE_C;
+import static ru.smole.addon.proxy.ProtocolFixtures.CFG_KEEP_ALIVE_S;
+import static ru.smole.addon.proxy.ProtocolFixtures.CFG_PING;
+import static ru.smole.addon.proxy.ProtocolFixtures.CFG_PONG;
 import static ru.smole.addon.proxy.ProtocolFixtures.GAME_ACCEPT_TELEPORT;
+import static ru.smole.addon.proxy.ProtocolFixtures.GAME_CONFIG_ACK;
 import static ru.smole.addon.proxy.ProtocolFixtures.GAME_CONTAINER_CLOSE_C;
 import static ru.smole.addon.proxy.ProtocolFixtures.GAME_CONTAINER_CLOSE_S;
 import static ru.smole.addon.proxy.ProtocolFixtures.GAME_KEEP_ALIVE_C;
@@ -232,5 +237,79 @@ class SessionProtocolTest {
 
         assertTrue(resync.stream().anyMatch(o -> o.destination() == Destination.SERVER
             && o.packet().id() == GAME_MOVE_POS_ROT));
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {FrameCodec.NO_COMPRESSION, ProtocolFixtures.VANILLA_THRESHOLD})
+    void a_handover_in_game_emits_the_whole_resync_set(int threshold) throws IOException {
+        SessionProtocol protocol = withGameStateOnTheSecondary(threshold);
+
+        List<Outbound> resync = protocol.onControlChange(ClientId.SECONDARY);
+
+        assertEquals(List.of(GAME_PONG, GAME_CONTAINER_CLOSE_S, GAME_CONTAINER_CLOSE_C, GAME_CONTAINER_CLOSE_C,
+            GAME_SET_CARRIED, GAME_PLAYER_INPUT, GAME_MOVE_POS_ROT),
+            resync.stream().map(o -> o.packet().id()).toList());
+    }
+
+    /**
+     * The same state, but the clients have followed the server into configuration first. Play
+     * ids would be read there as whatever configuration packet carries that number; a slot, a
+     * stance, a container and a position mean nothing in that phase anyway, so the answers the
+     * server is still waiting for are all that is left to say.
+     */
+    @ParameterizedTest
+    @ValueSource(ints = {FrameCodec.NO_COMPRESSION, ProtocolFixtures.VANILLA_THRESHOLD})
+    void a_handover_in_configuration_flushes_answers_with_configuration_ids_and_nothing_else(int threshold)
+        throws IOException {
+        SessionProtocol protocol = withGameStateOnTheSecondary(threshold);
+        protocol.onServerFrame(frame(threshold, GAME_START_CONFIGURATION, empty()), ClientId.PRIMARY, true);
+        protocol.onClientFrame(ClientId.PRIMARY, frame(threshold, GAME_CONFIG_ACK, empty()), true, true);
+        protocol.onClientFrame(ClientId.SECONDARY, frame(threshold, GAME_CONFIG_ACK, empty()), false, true);
+        assertEquals(Phase.CONFIGURATION, protocol.phaseOut(ClientId.SECONDARY));
+
+        protocol.onServerFrame(frame(threshold, CFG_KEEP_ALIVE_C,
+            Payloads.encode(ClientboundKeepAlivePacket.STREAM_CODEC, new ClientboundKeepAlivePacket(31L))),
+            ClientId.PRIMARY, true);
+        protocol.onClientFrame(ClientId.SECONDARY, frame(threshold, CFG_KEEP_ALIVE_S,
+            Payloads.encode(ServerboundKeepAlivePacket.STREAM_CODEC, new ServerboundKeepAlivePacket(31L))),
+            false, true);
+        protocol.onServerFrame(frame(threshold, CFG_PING,
+            Payloads.encode(ClientboundPingPacket.STREAM_CODEC, new ClientboundPingPacket(12))),
+            ClientId.PRIMARY, true);
+        protocol.onClientFrame(ClientId.SECONDARY, frame(threshold, CFG_PONG,
+            Payloads.encode(ServerboundPongPacket.STREAM_CODEC, new ServerboundPongPacket(12))), false, true);
+
+        List<Outbound> resync = protocol.onControlChange(ClientId.SECONDARY);
+
+        // The answer held from before the switch is still owed and still goes — under the
+        // configuration id, because that is the protocol the connection is in now.
+        assertEquals(List.of(CFG_PONG, CFG_KEEP_ALIVE_S, CFG_PONG),
+            resync.stream().map(o -> o.packet().id()).toList());
+        assertTrue(resync.stream().allMatch(o -> o.destination() == Destination.SERVER));
+    }
+
+    /**
+     * Everything a handover to the secondary has to undo: an answer the server is still
+     * waiting for, a container it believes is open, and a slot, stance and position it was
+     * never told about because the primary was driving.
+     */
+    private static SessionProtocol withGameStateOnTheSecondary(int threshold) throws IOException {
+        SessionProtocol protocol = inGame(threshold);
+        protocol.onServerFrame(frame(threshold, GAME_PING,
+            Payloads.encode(ClientboundPingPacket.STREAM_CODEC, new ClientboundPingPacket(3))),
+            ClientId.PRIMARY, true);
+        protocol.onClientFrame(ClientId.SECONDARY, frame(threshold, GAME_PONG,
+            Payloads.encode(ServerboundPongPacket.STREAM_CODEC, new ServerboundPongPacket(3))), false, true);
+        // ClientboundOpenScreenPacket's payload begins with the container id as a varint
+        protocol.onServerFrame(frame(threshold, GAME_OPEN_SCREEN, new byte[] {9, 1, 0, 0}), ClientId.PRIMARY, true);
+        protocol.onClientFrame(ClientId.SECONDARY, frame(threshold, GAME_SET_CARRIED,
+            Payloads.encode(ServerboundSetCarriedItemPacket.STREAM_CODEC, new ServerboundSetCarriedItemPacket(7))),
+            false, true);
+        protocol.onClientFrame(ClientId.SECONDARY, frame(threshold, GAME_PLAYER_INPUT,
+            Payloads.encode(ServerboundPlayerInputPacket.STREAM_CODEC,
+                new ServerboundPlayerInputPacket(new Input(true, false, false, false, false, true, false)))),
+            false, true);
+        protocol.onClientFrame(ClientId.SECONDARY, moveFrame(threshold, 8.0, 70.0, 8.0, 45f, 0f), false, true);
+        return protocol;
     }
 }

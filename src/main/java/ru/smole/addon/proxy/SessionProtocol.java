@@ -177,18 +177,45 @@ public final class SessionProtocol {
         };
     }
 
-    /** Control moved to {@code newActive}: bring the server up to that client's state. */
+    /**
+     * Control moved to {@code newActive}: bring the server up to that client's state.
+     *
+     * <p>What is worth saying depends on the phase that client is sending in. Control moves on
+     * a manual swap as well as on a disconnect, and either can land while the clients are in
+     * configuration — the initial registry sync on a large server, or a server-initiated
+     * {@code start_configuration} mid-game. Play ids emitted into a configuration-phase stream
+     * are read by the server as whatever configuration packet carries that number, and the
+     * account is disconnected for it.
+     */
     public List<Outbound> onControlChange(ClientId newActive) {
-        List<Outbound> out = new ArrayList<>();
+        return switch (clients.get(newActive).out) {
+            // Nothing this class synthesises exists in login, and nothing is outstanding yet.
+            case LOGIN -> List.of();
+            // A container, a slot, an input and a movement all mean nothing in configuration.
+            // What the server is still waiting for is the whole of the resync there.
+            case CONFIGURATION -> heldAnswers(newActive, cfg(CommonPacketTypes.SERVERBOUND_PONG),
+                cfg(CommonPacketTypes.SERVERBOUND_KEEP_ALIVE));
+            case GAME -> gameResync(newActive);
+        };
+    }
 
+    /** The ping and keep-alive answers this client gave while inactive, in one phase's ids. */
+    private List<Outbound> heldAnswers(ClientId newActive, int pongId, int keepAliveId) {
+        List<Outbound> out = new ArrayList<>();
         for (PendingReplies.Reply reply : replies.takeUnrelayedAnswersOf(newActive)) {
             switch (reply.kind()) {
-                case PING -> out.add(toServer(game(CommonPacketTypes.SERVERBOUND_PONG),
+                case PING -> out.add(toServer(pongId,
                     Payloads.encode(ServerboundPongPacket.STREAM_CODEC, new ServerboundPongPacket((int) reply.id()))));
-                case KEEP_ALIVE -> out.add(toServer(game(CommonPacketTypes.SERVERBOUND_KEEP_ALIVE),
+                case KEEP_ALIVE -> out.add(toServer(keepAliveId,
                     Payloads.encode(ServerboundKeepAlivePacket.STREAM_CODEC, new ServerboundKeepAlivePacket(reply.id()))));
             }
         }
+        return out;
+    }
+
+    private List<Outbound> gameResync(ClientId newActive) {
+        List<Outbound> out = heldAnswers(newActive, game(CommonPacketTypes.SERVERBOUND_PONG),
+            game(CommonPacketTypes.SERVERBOUND_KEEP_ALIVE));
 
         if (openContainerId >= 0) {
             out.add(toServer(game(GamePacketTypes.SERVERBOUND_CONTAINER_CLOSE), Payloads.encode(
