@@ -13,6 +13,7 @@ import ru.smole.addon.feature.boss.BossTimer;
 import ru.smole.addon.feature.boss.BossTimerHud;
 import ru.smole.addon.pathfinder.PathfinderWarmup;
 import ru.smole.addon.protocol.DigPacketFilter;
+import ru.smole.addon.proxy.DualClient;
 
 public class SmoleAddon extends MeteorAddon {
 
@@ -46,6 +47,7 @@ public class SmoleAddon extends MeteorAddon {
         Modules.get().add(new NoJumpDelay());
         Modules.get().add(new SmoleBot());
         Modules.get().add(new BossTimer());
+        Modules.get().add(new DualClient());
 
         Hud.get().register(BossTimerHud.INFO);
 
