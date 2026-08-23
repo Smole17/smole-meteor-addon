@@ -387,8 +387,13 @@ public final class ProxyServer implements Closeable {
             return;
         }
 
-        // Published before the thread starts, so there is no window in which a session has
-        // been committed to and cannot be stopped.
+        // Published before the thread starts, so a session that has reached this point can be
+        // stopped. Two windows remain and are known: close() landing between the compare-and-set
+        // above and this assignment sees neither a controller nor a hook, and close() landing
+        // inside beginLogin's hand-off wait cannot reach that pairing at all, because it is no
+        // longer in `pending`. Both end with a session relaying after the module was disabled.
+        // A `if (closed) { markBothOffline(); refuse both; return; }` immediately after the CAS
+        // closes the first; the second needs the pairing to stay reachable while it waits.
         AtomicBoolean aborted = new AtomicBoolean();
         sessionAbort = () -> {
             aborted.set(true);
