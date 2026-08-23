@@ -1,6 +1,7 @@
 package ru.smole.addon;
 
 import meteordevelopment.meteorclient.addons.MeteorAddon;
+import meteordevelopment.meteorclient.commands.Commands;
 import meteordevelopment.meteorclient.systems.hud.Hud;
 import meteordevelopment.meteorclient.systems.hud.HudGroup;
 import meteordevelopment.meteorclient.systems.modules.Category;
@@ -14,6 +15,8 @@ import ru.smole.addon.feature.boss.BossTimerHud;
 import ru.smole.addon.pathfinder.PathfinderWarmup;
 import ru.smole.addon.protocol.DigPacketFilter;
 import ru.smole.addon.proxy.DualClient;
+import ru.smole.addon.proxy.DualClientCommand;
+import ru.smole.addon.proxy.DualClientHud;
 
 public class SmoleAddon extends MeteorAddon {
 
@@ -50,6 +53,8 @@ public class SmoleAddon extends MeteorAddon {
         Modules.get().add(new DualClient());
 
         Hud.get().register(BossTimerHud.INFO);
+        Hud.get().register(DualClientHud.INFO);
+        Commands.add(new DualClientCommand());
 
         // Sits on the send path, not in a module: SuperMiner, BetterMine,
         // SmoleInstaMine and SuperNuker all write digging packets and none of
