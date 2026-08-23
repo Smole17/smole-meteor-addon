@@ -142,6 +142,13 @@ public final class ProxyServer implements Closeable {
     }
 
     private void beginLogin(Socket client, PushbackInputStream in, ClientIntentionPacket intention) throws IOException {
+        // Fast feedback only: refuses an obvious third client before it even waits. This is
+        // NOT the gate against a session already running -- beginLogin can block for an
+        // unbounded time after this read (the hello read below, then up to
+        // PARTNER_HANDOFF_TIMEOUT_MS at the watcher hand-off), so a read here can go stale
+        // long before a decision is made. The real gate is the compare-and-set in
+        // runSession; do not remove this check as "redundant" and do not treat it as
+        // sufficient on its own -- both exist on purpose.
         if (sessionActive.get()) {
             disconnect(client, "DualClient: сессия уже идёт, дождитесь её завершения.");
             closeQuietly(client);
@@ -266,7 +273,21 @@ public final class ProxyServer implements Closeable {
     }
 
     private void runSession(Pending primary, Pending secondary) {
-        sessionActive.set(true);
+        // The point of no return: whichever pairing wins this CAS is the only one allowed
+        // to start a session until the finally block below clears the flag again. A losing
+        // pairing must not have set sessionActive itself (the early read in beginLogin is
+        // only fast feedback), so it refuses both its own clients here instead of starting
+        // a thread that would silently overwrite `controller` out from under a session that
+        // is already running or still logging in.
+        if (!sessionActive.compareAndSet(false, true)) {
+            String busy = "DualClient: сессия уже идёт, дождитесь её завершения.";
+            disconnect(primary.socket(), busy);
+            disconnect(secondary.socket(), busy);
+            closeQuietly(primary.socket());
+            closeQuietly(secondary.socket());
+            return;
+        }
+
         Thread.ofVirtual().name("dualclient-session").start(() -> {
             try {
                 primary.socket().setSoTimeout(0);
