@@ -1,0 +1,58 @@
+package ru.smole.addon.proxy.detached;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+class SessionFileTest {
+
+    private static SessionFile.Handle handle(int controlPort) {
+        return new SessionFile.Handle(4242L, controlPort, "cafebabe", "0.0.0.0", 25566, "hothawk.net", 1724457600000L);
+    }
+
+    @Test
+    void a_handle_survives_the_round_trip(@TempDir Path dir) throws Exception {
+        SessionFile.write(dir, handle(50000));
+
+        assertEquals(handle(50000), SessionFile.read(dir).orElseThrow());
+    }
+
+    @Test
+    void an_absent_or_damaged_file_reads_as_nothing(@TempDir Path dir) throws Exception {
+        assertTrue(SessionFile.read(dir).isEmpty());
+
+        Files.createDirectories(dir);
+        Files.writeString(SessionFile.file(dir), "controlPort=not-a-number\n");
+        assertTrue(SessionFile.read(dir).isEmpty());
+    }
+
+    /** The only honest liveness test is whether the control port still answers. */
+    @Test
+    void a_port_that_answers_is_alive_and_one_that_does_not_is_stale() throws Exception {
+        try (ServerSocket listener = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            assertTrue(SessionFile.alive(handle(listener.getLocalPort())));
+        }
+
+        int closedPort;
+        try (ServerSocket probe = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            closedPort = probe.getLocalPort();
+        }
+        assertFalse(SessionFile.alive(handle(closedPort)));
+    }
+
+    @Test
+    void deleting_leaves_no_file_behind(@TempDir Path dir) throws Exception {
+        SessionFile.write(dir, handle(50000));
+        SessionFile.delete(dir);
+
+        assertTrue(SessionFile.read(dir).isEmpty());
+        assertFalse(Files.exists(SessionFile.file(dir)));
+    }
+}
