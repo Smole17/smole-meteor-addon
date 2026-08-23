@@ -2,16 +2,20 @@ package ru.smole.addon.proxy;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
 class FrameLinkTest {
@@ -66,15 +70,21 @@ class FrameLinkTest {
             Socket clientSocket = new Socket(InetAddress.getLoopbackAddress(), listener.getLocalPort());
             Socket serverSocket = listener.accept();
 
-            CountDownLatch gone = new CountDownLatch(1);
+            AtomicInteger closedCount = new AtomicInteger();
+            CountDownLatch firstClose = new CountDownLatch(1);
             FrameLink link = FrameLink.start(serverSocket, serverSocket.getInputStream(),
-                "test-server", body -> { }, gone::countDown);
+                "test-server", body -> { }, () -> {
+                    closedCount.incrementAndGet();
+                    firstClose.countDown();
+                });
 
             link.close();
+            assertTrue(firstClose.await(5, TimeUnit.SECONDS), "onClosed never fired");
             link.close();
 
-            assertTrue(gone.await(5, TimeUnit.SECONDS));
-            assertEquals(0, gone.getCount());
+            // Give reader thread time to finish if it hasn't already
+            Thread.sleep(100);
+            assertEquals(1, closedCount.get(), "onClosed should fire exactly once");
             clientSocket.close();
         }
     }
@@ -90,7 +100,12 @@ class FrameLinkTest {
             link.close();
             link.send(frame(1, new byte[0]));
 
-            clientSocket.close();
+            // Verify the frame was not delivered by attempting to read from the peer with timeout
+            clientSocket.setSoTimeout(500);
+            InputStream in = clientSocket.getInputStream();
+            SocketTimeoutException timeoutOrEOF = assertThrows(SocketTimeoutException.class,
+                () -> { int b = in.read(); if (b < 0) throw new SocketTimeoutException("EOF"); },
+                "the post-close send() was not ignored — a frame arrived");
         }
     }
 }

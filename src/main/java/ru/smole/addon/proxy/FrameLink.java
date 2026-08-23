@@ -22,6 +22,7 @@ public final class FrameLink implements FrameSink {
     private final Socket socket;
     private final BlockingQueue<byte[]> outbound = new LinkedBlockingQueue<>();
     private final AtomicBoolean closed = new AtomicBoolean();
+    private final Object sendLock = new Object();
 
     private FrameLink(Socket socket) {
         this.socket = socket;
@@ -51,6 +52,9 @@ public final class FrameLink implements FrameSink {
                 }
             } catch (IOException e) {
                 link.close();
+            } catch (RuntimeException e) {
+                // an unchecked exception out of writeFrame would kill the writer while send() keeps queueing
+                link.close();
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
@@ -61,14 +65,18 @@ public final class FrameLink implements FrameSink {
 
     @Override
     public void send(byte[] frameBody) {
-        if (!closed.get()) outbound.add(frameBody);
+        synchronized (sendLock) {
+            if (!closed.get()) outbound.add(frameBody);
+        }
     }
 
     @Override
     public void close() {
-        if (!closed.compareAndSet(false, true)) return;
+        synchronized (sendLock) {
+            if (!closed.compareAndSet(false, true)) return;
+            outbound.add(POISON);
+        }
 
-        outbound.add(POISON);
         try {
             socket.close();
         } catch (IOException ignored) {
