@@ -8,10 +8,12 @@ import java.io.OutputStream;
 import java.io.PushbackInputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.util.EnumMap;
 import java.util.Map;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.atomic.AtomicBoolean;
 import net.minecraft.SharedConstants;
 import net.minecraft.client.multiplayer.resolver.ResolvedServerAddress;
 import net.minecraft.client.multiplayer.resolver.ServerAddress;
@@ -34,6 +36,13 @@ import ru.smole.addon.SmoleAddon;
 final class ProxySession {
 
     private static final int CONNECT_TIMEOUT_MS = 10_000;
+    /**
+     * How long the server is given to answer each step of the login. Only the TCP connect was
+     * bounded before, so a server that completed the handshake and then said nothing parked
+     * this thread forever with the session flag still set — every later pairing refused with
+     * "сессия уже идёт" and three sockets open until the game restarted.
+     */
+    private static final int LOGIN_READ_TIMEOUT_MS = 15_000;
 
     record Client(Socket socket, PushbackInputStream in, byte[] helloFrame, String nickname) {
     }
@@ -42,11 +51,14 @@ final class ProxySession {
     }
 
     /**
+     * @param aborted set by the module when it is shutting a session down that has not reached
+     *     its controller yet; the login loop checks it between frames and gives up quietly,
+     *     because the clients are already being closed by whoever set it
      * @return a wired controller ready to run, or null when the session could not start —
      *     in which case both clients have already been disconnected with a reason
      */
     static SessionController connect(ProtocolIds ids, String serverAddress, Client primary, Client secondary,
-        SessionListener listener) {
+        SessionListener listener, AtomicBoolean aborted) {
 
         ServerAddress parsed = ServerAddress.parseString(serverAddress);
         InetSocketAddress remote = ServerNameResolver.DEFAULT.resolveAddress(parsed)
@@ -63,6 +75,7 @@ final class ProxySession {
         try {
             upstream.setTcpNoDelay(true);
             upstream.connect(remote, CONNECT_TIMEOUT_MS);
+            upstream.setSoTimeout(LOGIN_READ_TIMEOUT_MS);
 
             InputStream upstreamIn = new BufferedInputStream(upstream.getInputStream());
             OutputStream upstreamOut = new BufferedOutputStream(upstream.getOutputStream());
@@ -75,6 +88,11 @@ final class ProxySession {
             FrameCodec.writeFrame(upstreamOut, primary.helloFrame());
 
             while (true) {
+                if (aborted.get()) {
+                    closeQuietly(upstream, primary, secondary);
+                    return null;
+                }
+
                 byte[] frame = FrameCodec.readFrame(upstreamIn);
                 int id = FrameCodec.peekId(frame, threshold);
 
@@ -107,6 +125,10 @@ final class ProxySession {
             SessionProtocol protocol = new SessionProtocol(ids);
             protocol.setThreshold(threshold);
 
+            // The bound above covers the login only. A play connection is legitimately silent
+            // for long stretches, so it goes away before the links take the socket over.
+            upstream.setSoTimeout(0);
+
             BlockingQueue<SessionController.Event> events = new LinkedBlockingQueue<>();
             FrameLink primaryLink = FrameLink.start(primary.socket(), primary.in(), "dualclient-primary",
                 body -> events.add(new SessionController.ClientFrame(ClientId.PRIMARY, body)),
@@ -122,6 +144,12 @@ final class ProxySession {
             sinks.put(ClientId.PRIMARY, primaryLink);
             sinks.put(ClientId.SECONDARY, secondaryLink);
             return new SessionController(protocol, sinks, serverLink, listener, events);
+        } catch (SocketTimeoutException e) {
+            SmoleAddon.LOG.warn("DualClient: the server accepted the connection and never finished the login", e);
+            refuse(ids, threshold, "DualClient: сервер " + serverAddress + " не ответил на вход за "
+                + (LOGIN_READ_TIMEOUT_MS / 1000) + " с.", primary, secondary);
+            closeQuietly(upstream);
+            return null;
         } catch (IOException e) {
             SmoleAddon.LOG.warn("DualClient: login sequence failed", e);
             refuse(ids, threshold, "DualClient: не удалось войти на " + serverAddress + " (" + e.getMessage() + ")",

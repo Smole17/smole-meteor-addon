@@ -61,6 +61,13 @@ public final class ProxyServer implements Closeable {
     private final AtomicReference<ProxyState> state = new AtomicReference<>(ProxyState.OFF);
     /** True from the moment a paired login hands off to {@link ProxySession} until that session ends. */
     private final AtomicBoolean sessionActive = new AtomicBoolean();
+    /**
+     * Ends a session that has not reached its controller yet. {@link ProxySession#connect}
+     * runs the whole login sequence before there is anything to post a {@code StopRequest}
+     * to, and for that stretch this hook is the only way to stop it. Published by
+     * {@link #runSession} and cleared in its {@code finally}.
+     */
+    private volatile Runnable sessionAbort;
     private Pending pending;
 
     private record Pending(Socket socket, PushbackInputStream in, byte[] helloFrame, String nickname,
@@ -142,13 +149,33 @@ public final class ProxyServer implements Closeable {
         return state.get();
     }
 
+    /**
+     * Ends whatever session is in flight, leaving the listener bound. A running session is
+     * asked to stop through its controller; one still inside its login sequence has no
+     * controller yet, so the abort hook closes its client sockets instead.
+     *
+     * @return false when there was no session to end
+     */
+    private boolean endSession() {
+        SessionController current = controller;
+        if (current != null) {
+            current.post(new SessionController.StopRequest());
+            return true;
+        }
+
+        Runnable abort = sessionAbort;
+        if (abort != null) {
+            abort.run();
+            return true;
+        }
+        return false;
+    }
+
     @Override
     public void close() {
         closed = true;
         updateState(previous -> ProxyState.OFF);
-
-        SessionController current = controller;
-        if (current != null) current.post(new SessionController.StopRequest());
+        endSession();
 
         synchronized (pairingLock) {
             if (pending != null) {
@@ -349,6 +376,15 @@ public final class ProxyServer implements Closeable {
             return;
         }
 
+        // Published before the thread starts, so there is no window in which a session has
+        // been committed to and cannot be stopped.
+        AtomicBoolean aborted = new AtomicBoolean();
+        sessionAbort = () -> {
+            aborted.set(true);
+            closeQuietly(primary.socket());
+            closeQuietly(secondary.socket());
+        };
+
         Thread.ofVirtual().name("dualclient-session").start(() -> {
             try {
                 primary.socket().setSoTimeout(0);
@@ -358,7 +394,7 @@ public final class ProxyServer implements Closeable {
                     new ProxySession.Client(primary.socket(), primary.in(), primary.helloFrame(), primary.nickname()),
                     new ProxySession.Client(secondary.socket(), secondary.in(), secondary.helloFrame(),
                         secondary.nickname()),
-                    listener);
+                    listener, aborted);
                 if (session == null) return;
 
                 controller = session;
@@ -374,6 +410,7 @@ public final class ProxyServer implements Closeable {
                 // Snapshot first, flag last: a primary that pairs in the gap between the two
                 // would otherwise have its "online" write overwritten by the reset below.
                 controller = null;
+                sessionAbort = null;
                 updateState(previous -> closed ? ProxyState.OFF : ProxyState.listening(settings.serverAddress()));
                 sessionActive.set(false);
             }
