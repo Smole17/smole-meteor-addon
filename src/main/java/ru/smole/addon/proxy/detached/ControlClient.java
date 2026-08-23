@@ -55,16 +55,31 @@ final class ControlClient implements Closeable {
 
         Socket socket = new Socket(InetAddress.getLoopbackAddress(), port);
         socket.setTcpNoDelay(true);
-        PrintWriter out = new PrintWriter(socket.getOutputStream(), true, StandardCharsets.UTF_8);
-        BufferedReader in = new BufferedReader(
-            new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
+        // A stale session.properties can name a port some unrelated program now holds: it
+        // accepts and then says nothing. This call comes from the module being enabled, which
+        // is the render thread, so a greeting nobody sends must end in an error rather than a
+        // frozen game.
+        socket.setSoTimeout((int) ANSWER_TIMEOUT_MS);
 
-        out.println("hello " + token);
-        String greeting = in.readLine();
+        String greeting;
+        PrintWriter out;
+        BufferedReader in;
+        try {
+            out = new PrintWriter(socket.getOutputStream(), true, StandardCharsets.UTF_8);
+            in = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
+            out.println("hello " + token);
+            greeting = in.readLine();
+        } catch (IOException e) {
+            socket.close();
+            throw e;
+        }
         if (!ControlProtocol.OK.equals(greeting)) {
             socket.close();
             throw new IOException("the detached proxy refused this token: " + greeting);
         }
+        // Events arrive whenever the child has news, which can be hours apart; the reader
+        // below has to be allowed to wait that long.
+        socket.setSoTimeout(0);
 
         ControlClient client = new ControlClient(socket, out, listener, onLost);
         Thread.ofVirtual().name("dualclient-control-reader").start(() -> client.readLoop(in));
@@ -89,6 +104,9 @@ final class ControlClient implements Closeable {
         } catch (IOException | InterruptedException e) {
             Thread.currentThread().interrupt();
         } finally {
+            // The stream ending is how a dead child announces itself, and nothing else is
+            // going to close the socket it left behind.
+            close();
             if (lost.compareAndSet(false, true)) onLost.run();
         }
     }

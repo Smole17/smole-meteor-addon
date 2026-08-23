@@ -7,6 +7,7 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Optional;
 import java.util.Properties;
 
@@ -43,8 +44,26 @@ final class SessionFile {
         properties.setProperty("startedAt", Long.toString(handle.startedAt()));
 
         Files.createDirectories(directory);
-        try (OutputStream out = Files.newOutputStream(file(directory))) {
+        Path path = file(directory);
+        Files.deleteIfExists(path);
+        createOwnerOnly(path);
+        try (OutputStream out = Files.newOutputStream(path)) {
             properties.store(out, "DualClient detached proxy");
+        }
+    }
+
+    /**
+     * The token in here is the whole of the control channel's access control, so it is not
+     * something every account on the machine gets to read. The mode is set as the file is
+     * created rather than after the token is in it, and a store with no POSIX view still gets
+     * its file — losing the session is worse than a file another local user could read.
+     */
+    private static void createOwnerOnly(Path path) throws IOException {
+        try {
+            Files.createFile(path, PosixFilePermissions.asFileAttribute(
+                PosixFilePermissions.fromString("rw-------")));
+        } catch (UnsupportedOperationException e) {
+            Files.createFile(path);
         }
     }
 

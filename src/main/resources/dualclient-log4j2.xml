@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  The detached proxy runs with no launcher to configure logging for it, and log4j2's built-in
+  default keeps only ERROR — which would drop every line the child writes about starting, going
+  idle and shutting down, the whole of what proxy.log exists to hold. Its stdout is that file.
+-->
+<Configuration status="WARN">
+    <Appenders>
+        <Console name="Stdout" target="SYSTEM_OUT">
+            <PatternLayout pattern="[%d{HH:mm:ss}] [%t/%level] [%logger{1}]: %msg%n"/>
+        </Console>
+    </Appenders>
+    <Loggers>
+        <Root level="INFO">
+            <AppenderRef ref="Stdout"/>
+        </Root>
+    </Loggers>
+</Configuration>

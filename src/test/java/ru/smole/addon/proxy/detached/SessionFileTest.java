@@ -3,11 +3,14 @@ package ru.smole.addon.proxy.detached;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.PosixFilePermissions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -50,6 +53,21 @@ class SessionFileTest {
             closedPort = probe.getLocalPort();
         }
         assertFalse(SessionFile.alive(handle(closedPort)));
+    }
+
+    /**
+     * The token in this file is the whole of the control channel's access control: another
+     * account on the same machine that can read it can swap or stop somebody's session.
+     */
+    @Test
+    void the_token_is_not_left_readable_to_every_account_on_the_machine(@TempDir Path dir) throws Exception {
+        assumeTrue(Files.getFileStore(dir).supportsFileAttributeView(PosixFileAttributeView.class),
+            "this filesystem has no POSIX permissions to narrow");
+
+        SessionFile.write(dir, handle(50000));
+
+        assertEquals("rw-------",
+            PosixFilePermissions.toString(Files.getPosixFilePermissions(SessionFile.file(dir))));
     }
 
     @Test

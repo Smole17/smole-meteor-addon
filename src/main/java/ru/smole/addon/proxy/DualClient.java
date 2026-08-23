@@ -133,7 +133,11 @@ public class DualClient extends Module {
             try {
                 DetachedProxy adopted = DetachedProxy.adopt(directory, sessionListener(), this::onProxyLost);
                 detachedProxy = adopted;
-                info("Attached to the detached proxy already serving %s", adopted.serverAddress());
+                // The child was launched with whatever bind setting was in force then, which is
+                // not necessarily the one above: naming its own address is what tells the user
+                // where the pair actually has to connect.
+                info("Attached to the detached proxy listening on %s:%s → %s",
+                    adopted.bindAddress(), adopted.bindPort(), adopted.serverAddress());
             } catch (IOException adoptFailed) {
                 try {
                     detachedProxy = DetachedProxy.launch(
@@ -204,11 +208,17 @@ public class DualClient extends Module {
     public void swap() {
         DetachedProxy detached = detachedProxy;
         if (detached != null) {
-            try {
-                detached.swap();
-            } catch (IOException e) {
-                error("Could not reach the detached proxy: %s", String.valueOf(e.getMessage()));
-            }
+            // A keybind fires this on the render thread, once per press, and a round trip to
+            // the child is bounded in seconds rather than frames. Enabling and disabling can
+            // afford to wait for the channel; a handover cannot.
+            Thread.ofVirtual().name("dualclient-swap").start(() -> {
+                try {
+                    detached.swap();
+                } catch (IOException e) {
+                    mc.execute(() -> error("Could not reach the detached proxy: %s",
+                        String.valueOf(e.getMessage())));
+                }
+            });
             return;
         }
         if (server == null) {

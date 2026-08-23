@@ -134,6 +134,37 @@ class ControlServerTest {
         }
     }
 
+    /**
+     * A loopback connection that opens and then says nothing would otherwise park a virtual
+     * thread and a file descriptor for as long as the proxy runs.
+     */
+    @Test
+    void a_connection_that_never_says_hello_is_hung_up_on() throws Exception {
+        try (ControlServer server = ControlServer.start("t0ken", new Fake());
+             Socket silent = new Socket(InetAddress.getLoopbackAddress(), server.port())) {
+
+            silent.setSoTimeout(30_000);
+
+            assertEquals(-1, silent.getInputStream().read(),
+                "the server was still waiting for a handshake nobody was going to send");
+        }
+    }
+
+    /** The same timeout must not reach the command loop: a control client is silent for hours. */
+    @Test
+    void a_client_that_has_said_hello_is_left_alone_between_commands() throws Exception {
+        Fake target = new Fake();
+        try (ControlServer server = ControlServer.start("t0ken", target);
+             Wire wire = dial(server.port(), "t0ken")) {
+
+            assertEquals("ok", wire.in().readLine());
+            Thread.sleep(6_000);
+
+            wire.out().println("status");
+            assertEquals(target.state(), ControlProtocol.parseStatus(wire.in().readLine()).orElseThrow());
+        }
+    }
+
     @Test
     void quit_answers_before_it_takes_the_server_down() throws Exception {
         Fake target = new Fake() {

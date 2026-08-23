@@ -37,6 +37,9 @@ public final class DetachedProxyMain {
 
         @Override
         public void close() {
+            // Nobody is watching this process; proxy.log is the only place a shutdown — asked
+            // for, gone idle, or the JVM being killed — leaves a trace anyone can read later.
+            SmoleAddon.LOG.info("DualClient: the detached proxy is shutting down");
             control.close();
             proxy.close();
             SessionFile.delete(directory);

@@ -35,6 +35,13 @@ final class ControlServer implements Closeable {
         void quit();
     }
 
+    /**
+     * How long a fresh connection gets to prove itself. Only the handshake is bounded: an
+     * adopted control client is legitimately silent for hours between commands, so a timeout
+     * on the command loop below would hang up on the module rather than on a stray connection.
+     */
+    private static final int HANDSHAKE_TIMEOUT_MS = 5_000;
+
     private final ServerSocket socket;
     private final String token;
     private final Target target;
@@ -87,12 +94,14 @@ final class ControlServer implements Closeable {
                  new InputStreamReader(client.getInputStream(), StandardCharsets.UTF_8))) {
 
             out = new PrintWriter(client.getOutputStream(), true, StandardCharsets.UTF_8);
+            client.setSoTimeout(HANDSHAKE_TIMEOUT_MS);
             String hello = in.readLine();
             if (hello == null || !hello.equals("hello " + token)) {
                 out.println(ControlProtocol.ERR + " unauthorized");
                 return;
             }
             out.println(ControlProtocol.OK);
+            client.setSoTimeout(0);
             subscribers.add(out);
 
             String line;
