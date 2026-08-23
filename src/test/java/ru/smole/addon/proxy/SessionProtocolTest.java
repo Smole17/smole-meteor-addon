@@ -40,6 +40,7 @@ import net.minecraft.network.protocol.game.ServerboundContainerClosePacket;
 import net.minecraft.network.protocol.game.ServerboundPlayerInputPacket;
 import net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket;
 import net.minecraft.world.entity.player.Input;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import ru.smole.addon.proxy.SessionProtocol.Decision;
@@ -82,31 +83,6 @@ class SessionProtocolTest {
 
     @ParameterizedTest
     @ValueSource(ints = {FrameCodec.NO_COMPRESSION, ProtocolFixtures.VANILLA_THRESHOLD})
-    /**
-     * A pair whose protocol this client does not itself speak — ViaFabricPlus translating both
-     * clients down to the version the server runs — is relayed frame for frame. Every id this
-     * class reads is the running version's, so reading them at all would be reading someone
-     * else's numbers into someone else's packets.
-     */
-    @org.junit.jupiter.api.Test
-    void an_opaque_protocol_relays_what_an_inspecting_one_acts_on() throws IOException {
-        int threshold = FrameCodec.NO_COMPRESSION;
-        byte[] move = moveFrame(threshold, 10.5, 64.0, -3.25, 90f, 12f);
-        assertFalse(inGame(threshold).onClientFrame(ClientId.PRIMARY, move, true, true).extras().isEmpty(),
-            "the fixture stopped mirroring movement, so this test would prove nothing");
-
-        SessionProtocol opaque = SessionProtocol.opaque();
-        opaque.setThreshold(threshold);
-
-        Decision decision = opaque.onClientFrame(ClientId.PRIMARY, move, true, true);
-        assertTrue(decision.relayToServer());
-        assertTrue(decision.extras().isEmpty(), "an opaque protocol synthesised a packet");
-        assertTrue(opaque.onServerFrame(frame(threshold, GAME_KEEP_ALIVE_C,
-            Payloads.encode(ClientboundKeepAlivePacket.STREAM_CODEC, new ClientboundKeepAlivePacket(12345L))),
-            ClientId.PRIMARY, true).isEmpty());
-        assertTrue(opaque.onControlChange(ClientId.SECONDARY).isEmpty());
-    }
-
     void movement_by_the_active_client_mirrors_a_position_to_the_other_one(int threshold) throws IOException {
         SessionProtocol protocol = inGame(threshold);
 
@@ -125,6 +101,31 @@ class SessionProtocolTest {
         assertEquals(10.5, position.change().position().x());
         assertEquals(-3.25, position.change().position().z());
         assertEquals(90f, position.change().yRot());
+    }
+
+    /**
+     * A pair whose protocol this client does not itself speak — ViaFabricPlus translating both
+     * clients down to the version the server runs — is relayed frame for frame. Every id this
+     * class reads is the running version's, so reading them at all would be reading someone
+     * else's numbers into someone else's packets.
+     */
+    @Test
+    void an_opaque_protocol_relays_what_an_inspecting_one_acts_on() throws IOException {
+        int threshold = FrameCodec.NO_COMPRESSION;
+        byte[] move = moveFrame(threshold, 10.5, 64.0, -3.25, 90f, 12f);
+        assertFalse(inGame(threshold).onClientFrame(ClientId.PRIMARY, move, true, true).extras().isEmpty(),
+            "the fixture stopped mirroring movement, so this test would prove nothing");
+
+        SessionProtocol opaque = SessionProtocol.opaque();
+        opaque.setThreshold(threshold);
+
+        Decision decision = opaque.onClientFrame(ClientId.PRIMARY, move, true, true);
+        assertTrue(decision.relayToServer());
+        assertTrue(decision.extras().isEmpty(), "an opaque protocol synthesised a packet");
+        assertTrue(opaque.onServerFrame(frame(threshold, GAME_KEEP_ALIVE_C,
+            Payloads.encode(ClientboundKeepAlivePacket.STREAM_CODEC, new ClientboundKeepAlivePacket(12345L))),
+            ClientId.PRIMARY, true).isEmpty());
+        assertTrue(opaque.onControlChange(ClientId.SECONDARY).isEmpty());
     }
 
     @ParameterizedTest
