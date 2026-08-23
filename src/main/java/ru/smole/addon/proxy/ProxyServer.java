@@ -13,6 +13,8 @@ import java.net.SocketTimeoutException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.UnaryOperator;
 import net.minecraft.SharedConstants;
 import net.minecraft.client.multiplayer.resolver.ResolvedServerAddress;
 import net.minecraft.client.multiplayer.resolver.ServerAddress;
@@ -43,6 +45,7 @@ public final class ProxyServer implements Closeable {
     private static final long PARTNER_HANDOFF_TIMEOUT_MS = 2_000L;
 
     private final Settings settings;
+    /** The caller's listener, with every event folded into {@link #state} on the way through. */
     private final SessionListener listener;
     private final ProtocolIds ids;
     private final Object pairingLock = new Object();
@@ -50,7 +53,12 @@ public final class ProxyServer implements Closeable {
     private volatile ServerSocket socket;
     private volatile boolean closed;
     private volatile SessionController controller;
-    private volatile ProxyState state = ProxyState.OFF;
+    /**
+     * Read by the HUD and the command, written by four threads (both connection threads, the
+     * waiting primary's watcher and the session thread), so every change is a compare-and-set
+     * loop rather than a read of a volatile followed by a write that could lose a race.
+     */
+    private final AtomicReference<ProxyState> state = new AtomicReference<>(ProxyState.OFF);
     /** True from the moment a paired login hands off to {@link ProxySession} until that session ends. */
     private final AtomicBoolean sessionActive = new AtomicBoolean();
     private Pending pending;
@@ -61,8 +69,51 @@ public final class ProxyServer implements Closeable {
 
     public ProxyServer(Settings settings, SessionListener listener) {
         this.settings = settings;
-        this.listener = listener;
+        this.listener = tracking(listener);
         this.ids = ProtocolIds.ofRunningVersion();
+    }
+
+    /**
+     * Wraps the module's listener so every session event lands in the snapshot as well. A
+     * handover and a mid-session departure are both decided inside the session, and this
+     * listener is the only thing the session tells: without the fold the snapshot would go on
+     * describing the pairing it was built from, however long the session then ran.
+     */
+    private SessionListener tracking(SessionListener delegate) {
+        return new SessionListener() {
+            @Override
+            public void onClientJoined(ClientId client) {
+                updateState(previous -> previous.withClient(client, true));
+                delegate.onClientJoined(client);
+            }
+
+            @Override
+            public void onClientLeft(ClientId client) {
+                updateState(previous -> previous.withClient(client, false));
+                delegate.onClientLeft(client);
+            }
+
+            @Override
+            public void onControlChanged(ClientId active) {
+                updateState(previous -> previous.withActive(active));
+                delegate.onControlChanged(active);
+            }
+
+            @Override
+            public void onSessionEnded(String reason) {
+                delegate.onSessionEnded(reason);
+            }
+        };
+    }
+
+    /** The only writer of {@link #state}. Every change is a read-modify-write on the snapshot. */
+    private void updateState(UnaryOperator<ProxyState> change) {
+        state.updateAndGet(change);
+    }
+
+    /** Neither client of a refused pairing reached the server, whatever the snapshot said. */
+    private void markBothOffline() {
+        updateState(previous -> previous.withClient(ClientId.PRIMARY, false).withClient(ClientId.SECONDARY, false));
     }
 
     public void start() throws IOException {
@@ -70,7 +121,7 @@ public final class ProxyServer implements Closeable {
         server.setReuseAddress(true);
         server.bind(new InetSocketAddress(settings.bindAddress(), settings.bindPort()));
         socket = server;
-        state = ProxyState.listening(settings.serverAddress());
+        updateState(previous -> ProxyState.listening(settings.serverAddress()));
 
         Thread.ofVirtual().name("dualclient-accept").start(this::acceptLoop);
     }
@@ -81,13 +132,13 @@ public final class ProxyServer implements Closeable {
     }
 
     public ProxyState state() {
-        return state;
+        return state.get();
     }
 
     @Override
     public void close() {
         closed = true;
-        state = ProxyState.OFF;
+        updateState(previous -> ProxyState.OFF);
 
         SessionController current = controller;
         if (current != null) current.post(new SessionController.StopRequest());
@@ -179,7 +230,7 @@ public final class ProxyServer implements Closeable {
         }
 
         if (partner == null) {
-            state = state.withClient(ClientId.PRIMARY, true).withSession(nickname, System.currentTimeMillis());
+            updateState(previous -> previous.withSession(nickname, System.currentTimeMillis()));
             listener.onClientJoined(ClientId.PRIMARY);
             waitForPartner(mine);
             return;
@@ -205,6 +256,7 @@ public final class ProxyServer implements Closeable {
             disconnect(mine.socket(), "DualClient: не удалось подключиться ко второму клиенту, попробуйте снова.");
             closeQuietly(mine.socket());
             closeQuietly(partner.socket());
+            markBothOffline();
             return;
         }
 
@@ -215,7 +267,7 @@ public final class ProxyServer implements Closeable {
             return;
         }
 
-        state = state.withClient(ClientId.SECONDARY, true).withActive(ClientId.PRIMARY);
+        updateState(previous -> previous.withActive(ClientId.PRIMARY));
         listener.onClientJoined(ClientId.SECONDARY);
         runSession(partner, mine);
     }
@@ -264,7 +316,6 @@ public final class ProxyServer implements Closeable {
             synchronized (pairingLock) {
                 if (pending == mine) pending = null;
             }
-            state = state.withClient(ClientId.PRIMARY, false);
             listener.onClientLeft(ClientId.PRIMARY);
             closeQuietly(mine.socket());
         } finally {
@@ -285,6 +336,7 @@ public final class ProxyServer implements Closeable {
             disconnect(secondary.socket(), busy);
             closeQuietly(primary.socket());
             closeQuietly(secondary.socket());
+            markBothOffline();
             return;
         }
 
@@ -305,9 +357,11 @@ public final class ProxyServer implements Closeable {
             } catch (IOException e) {
                 SmoleAddon.LOG.warn("DualClient: session failed to start", e);
             } finally {
+                // Snapshot first, flag last: a primary that pairs in the gap between the two
+                // would otherwise have its "online" write overwritten by the reset below.
                 controller = null;
+                updateState(previous -> closed ? ProxyState.OFF : ProxyState.listening(settings.serverAddress()));
                 sessionActive.set(false);
-                state = closed ? ProxyState.OFF : ProxyState.listening(settings.serverAddress());
             }
         });
     }
