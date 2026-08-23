@@ -21,6 +21,20 @@ final class ControlProtocol {
         enum Kind {
             JOINED, LEFT, CONTROL, ENDED;
         }
+
+        /**
+         * Constructs an event, normalizing fields based on kind. ENDED events store the reason
+         * and always use PRIMARY client (the proxy process may not know which game client originated
+         * the close). JOINED, LEFT, and CONTROL events store which client performed the action;
+         * reason is always empty (those events don't carry explanatory text over the wire).
+         */
+        Event {
+            if (kind == Kind.ENDED) {
+                client = ClientId.PRIMARY;
+            } else {
+                reason = "";
+            }
+        }
     }
 
     static final String OK = "ok";
