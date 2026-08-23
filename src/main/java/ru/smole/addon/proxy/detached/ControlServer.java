@@ -39,6 +39,7 @@ final class ControlServer implements Closeable {
     private final String token;
     private final Target target;
     private final List<PrintWriter> subscribers = new CopyOnWriteArrayList<>();
+    private final List<Socket> connections = new CopyOnWriteArrayList<>();
     private volatile boolean closed;
 
     private ControlServer(ServerSocket socket, String token, Target target) {
@@ -79,6 +80,7 @@ final class ControlServer implements Closeable {
     }
 
     private void serve(Socket client) {
+        connections.add(client);
         PrintWriter out = null;
         try (client;
              BufferedReader in = new BufferedReader(
@@ -105,6 +107,7 @@ final class ControlServer implements Closeable {
         } catch (IOException e) {
             // a control client hanging up is ordinary; the proxy keeps relaying either way
         } finally {
+            connections.remove(client);
             if (out != null) subscribers.remove(out);
         }
     }
@@ -135,6 +138,13 @@ final class ControlServer implements Closeable {
             socket.close();
         } catch (IOException ignored) {
             // closing a socket that is already gone is not news
+        }
+        for (Socket connection : connections) {
+            try {
+                connection.close();
+            } catch (IOException ignored) {
+                // closing a socket that is already gone is not news
+            }
         }
     }
 }
