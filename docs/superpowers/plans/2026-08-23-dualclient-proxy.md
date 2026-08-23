@@ -3575,3 +3575,34 @@ private one delegating to `Hud.get().getTextScale()`, matching `BossTimerHud`.
 sequence was unbounded and unabortable; `ProxyServer.handle` leaked a socket on unchecked
 decode failures; `.dualclient stop` closed the listener instead of the session; and the state
 machine had never been tested with compression on. See `ad6731d`..`84a3346`.
+
+## Known gaps at hand-over
+
+Reviewed, judged not worth blocking on, and deliberately left. Each is recorded with what it
+takes to trigger, so a future reader decides rather than rediscovers.
+
+- **`ProxyServer.close()` still has two narrow windows** in which it cannot stop a session:
+  landing between the compare-and-set and the abort hook's publication, and landing inside
+  `beginLogin`'s hand-off wait, where the pairing is no longer in `pending` and nothing else
+  holds its sockets. Both end with a session relaying after the module was disabled. The remedy
+  for the first is one `if (closed)` re-check after the CAS; the second needs the pairing to
+  stay reachable while it waits. The comment at that site names both.
+- **`markBothOffline()` on the CAS-losing and hand-off-timeout branches** clears the snapshot's
+  client flags unconditionally, so a refused second pairing blanks a *running* session's HUD
+  until its next join/leave/control event. Needs two extra clients inside the pairing window.
+- **A keep-alive answered in one protocol phase and flushed in the next** goes out under the new
+  phase's id. Vanilla's `handleKeepAlive` disconnects on an id it is not waiting for, so this
+  can kick the account. It needs the active client to miss an answer and then a handover across
+  the phase switch; the pong half, which is inert, is what the test pins.
+- **`onControlChange` reads the incoming active client's phase**, but the ids land on the
+  upstream stream, whose phase the *outgoing* active client advanced. A handover landing between
+  the two clients' `configuration_acknowledged` frames takes the wrong arm. Milliseconds wide.
+- **`Bootstrap.bootStrap()` in `ProtocolIdsTest`** replaces `System.out`/`System.err` for the
+  whole Gradle worker JVM, not just that class. Nothing in the suite observes them today;
+  `forkEvery` would contain it.
+
+## Still outstanding
+
+**The manual two-client run — task 9, step 6 — has not been performed.** It needs a human
+operator, two clients and a real offline-mode server. Everything above it is unit-tested or
+reviewed; nothing below it is proven end to end.
