@@ -1,5 +1,7 @@
 package ru.smole.addon.proxy;
 
+import java.io.IOException;
+import java.nio.file.Path;
 import meteordevelopment.meteorclient.events.meteor.KeyInputEvent;
 import meteordevelopment.meteorclient.events.meteor.MouseClickEvent;
 import meteordevelopment.meteorclient.settings.BoolSetting;
@@ -12,8 +14,10 @@ import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.meteorclient.utils.misc.Keybind;
 import meteordevelopment.meteorclient.utils.misc.input.KeyAction;
 import meteordevelopment.orbit.EventHandler;
+import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.multiplayer.ServerData;
 import ru.smole.addon.SmoleAddon;
+import ru.smole.addon.proxy.detached.DetachedProxy;
 
 /**
  * Two clients on one account, without a second application: the module owns a listener the
@@ -67,7 +71,30 @@ public class DualClient extends Module {
         .build()
     );
 
+    private final Setting<Boolean> detached = sgGeneral.add(new BoolSetting.Builder()
+        .name("detached")
+        .description("Run the proxy in its own process, so closing the game leaves the pair connected.")
+        .defaultValue(false)
+        .build()
+    );
+
+    private final Setting<Integer> idleMinutes = sgGeneral.add(new IntSetting.Builder()
+        .name("detached-idle-minutes")
+        .description("A detached proxy with no clients for this long stops itself. 0 keeps it forever.")
+        .defaultValue(30)
+        .min(0)
+        .sliderRange(0, 120)
+        .build()
+    );
+
     private ProxyServer server;
+    /**
+     * Set and cleared on the render thread, except for one case: {@link #onProxyLost()} clears
+     * it from the control channel's reader thread when the child dies unexpectedly. Volatile
+     * so that write is visible the next time the render thread checks, rather than possibly
+     * never.
+     */
+    private volatile DetachedProxy detachedProxy;
 
     public DualClient() {
         super(SmoleAddon.CATEGORY, "dual-client",
@@ -101,6 +128,26 @@ public class DualClient extends Module {
             return;
         }
 
+        if (detached.get()) {
+            Path directory = FabricLoader.getInstance().getGameDir().resolve("dualclient");
+            try {
+                DetachedProxy adopted = DetachedProxy.adopt(directory, sessionListener(), this::onProxyLost);
+                detachedProxy = adopted;
+                info("Attached to the detached proxy already serving %s", adopted.serverAddress());
+            } catch (IOException adoptFailed) {
+                try {
+                    detachedProxy = DetachedProxy.launch(
+                        new ProxyServer.Settings(bindAddress.get(), bindPort.get(), upstream),
+                        idleMinutes.get(), directory, sessionListener(), this::onProxyLost);
+                    info("Detached proxy listening on %s:%s → %s", bindAddress.get(), bindPort.get(), upstream);
+                } catch (IOException e) {
+                    error("Could not start the detached proxy: %s", String.valueOf(e.getMessage()));
+                    toggle();
+                }
+            }
+            return;
+        }
+
         try {
             server = new ProxyServer(
                 new ProxyServer.Settings(bindAddress.get(), bindPort.get(), upstream), sessionListener());
@@ -114,8 +161,23 @@ public class DualClient extends Module {
         }
     }
 
+    /** What the child dying under us looks like — the control reader is not the render thread. */
+    private void onProxyLost() {
+        detachedProxy = null;
+        mc.execute(() -> error("DualClient: the detached proxy is gone."));
+    }
+
     @Override
     public void onDeactivate() {
+        // Captured once: onProxyLost() can null the field out from the control channel's
+        // reader thread between the check below and the call, and a stale-but-stable
+        // reference is safe to call quit() on, while a re-read after the check is not.
+        DetachedProxy detached = detachedProxy;
+        if (detached != null) {
+            detached.quit();
+            detachedProxy = null;
+            return;
+        }
         if (server == null) return;
         server.close();
         server = null;
@@ -129,10 +191,26 @@ public class DualClient extends Module {
      * @return false when there was no session to stop
      */
     public boolean stopSession() {
-        return server != null && server.requestStop();
+        DetachedProxy detached = detachedProxy;
+        if (detached == null) return server != null && server.requestStop();
+        try {
+            return detached.stop();
+        } catch (IOException e) {
+            error("Could not reach the detached proxy: %s", String.valueOf(e.getMessage()));
+            return false;
+        }
     }
 
     public void swap() {
+        DetachedProxy detached = detachedProxy;
+        if (detached != null) {
+            try {
+                detached.swap();
+            } catch (IOException e) {
+                error("Could not reach the detached proxy: %s", String.valueOf(e.getMessage()));
+            }
+            return;
+        }
         if (server == null) {
             error("The proxy is not running.");
             return;
@@ -141,6 +219,8 @@ public class DualClient extends Module {
     }
 
     public ProxyState state() {
+        DetachedProxy detached = detachedProxy;
+        if (detached != null) return detached.state();
         return server == null ? ProxyState.OFF : server.state();
     }
 
