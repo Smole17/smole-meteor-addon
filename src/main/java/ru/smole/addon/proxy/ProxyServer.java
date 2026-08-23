@@ -10,6 +10,8 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import net.minecraft.SharedConstants;
 import net.minecraft.client.multiplayer.resolver.ResolvedServerAddress;
@@ -37,6 +39,8 @@ public final class ProxyServer implements Closeable {
     private static final int CONNECT_TIMEOUT_MS = 10_000;
     /** How often the waiting primary's socket is checked for a hang-up. */
     private static final int PENDING_POLL_MS = 200;
+    /** How long a pairing secondary waits for the primary's watcher thread to hand its stream back. */
+    private static final long PARTNER_HANDOFF_TIMEOUT_MS = 2_000L;
 
     private final Settings settings;
     private final SessionListener listener;
@@ -47,10 +51,12 @@ public final class ProxyServer implements Closeable {
     private volatile boolean closed;
     private volatile SessionController controller;
     private volatile ProxyState state = ProxyState.OFF;
+    /** True from the moment a paired login hands off to {@link ProxySession} until that session ends. */
+    private final AtomicBoolean sessionActive = new AtomicBoolean();
     private Pending pending;
 
     private record Pending(Socket socket, PushbackInputStream in, byte[] helloFrame, String nickname,
-        AtomicBoolean paired) {
+        AtomicBoolean paired, CountDownLatch watcherDone, AtomicBoolean dead) {
     }
 
     public ProxyServer(Settings settings, SessionListener listener) {
@@ -136,6 +142,12 @@ public final class ProxyServer implements Closeable {
     }
 
     private void beginLogin(Socket client, PushbackInputStream in, ClientIntentionPacket intention) throws IOException {
+        if (sessionActive.get()) {
+            disconnect(client, "DualClient: сессия уже идёт, дождитесь её завершения.");
+            closeQuietly(client);
+            return;
+        }
+
         if (intention.protocolVersion() != SharedConstants.getProtocolVersion()) {
             disconnect(client, "Версия клиента не совпадает с версией DualClient (протокол "
                 + SharedConstants.getProtocolVersion() + ").");
@@ -147,7 +159,8 @@ public final class ProxyServer implements Closeable {
         String nickname = Payloads.decode(ServerboundHelloPacket.STREAM_CODEC,
             FrameCodec.decode(helloFrame, FrameCodec.NO_COMPRESSION).payload()).name();
 
-        Pending mine = new Pending(client, in, helloFrame, nickname, new AtomicBoolean());
+        Pending mine = new Pending(client, in, helloFrame, nickname, new AtomicBoolean(),
+            new CountDownLatch(1), new AtomicBoolean());
         Pending partner;
         synchronized (pairingLock) {
             partner = pending;
@@ -167,6 +180,34 @@ public final class ProxyServer implements Closeable {
 
         partner.paired().set(true);
         mine.paired().set(true);
+
+        // PushbackInputStream is not synchronized: the primary's watcher thread (below) may
+        // still be inside a blocking read on partner.in() right up until it observes `paired`.
+        // Nothing may touch that stream — including starting the session's own reader on it —
+        // until the watcher has actually returned and handed it back, so wait for that instead
+        // of trusting the flag alone.
+        boolean settled;
+        try {
+            settled = partner.watcherDone().await(PARTNER_HANDOFF_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            settled = false;
+        }
+
+        if (!settled) {
+            disconnect(mine.socket(), "DualClient: не удалось подключиться ко второму клиенту, попробуйте снова.");
+            closeQuietly(mine.socket());
+            closeQuietly(partner.socket());
+            return;
+        }
+
+        if (partner.dead().get()) {
+            disconnect(mine.socket(), "DualClient: основной клиент отключился, не дождавшись второго.");
+            closeQuietly(mine.socket());
+            closeQuietly(partner.socket());
+            return;
+        }
+
         state = state.withClient(ClientId.SECONDARY, true).withActive(ClientId.PRIMARY);
         listener.onClientJoined(ClientId.SECONDARY);
         runSession(partner, mine);
@@ -177,35 +218,55 @@ public final class ProxyServer implements Closeable {
      * between its hello and the server's answer, so anything readable here is either a
      * hang-up or a client that is not going to behave; a byte that does arrive is pushed
      * back so the session still sees it.
+     *
+     * <p>{@code watcherDone} counts down in {@code finally} on every exit path, so a pairing
+     * secondary can wait for this thread to be genuinely finished with {@code mine.in()}
+     * before any other thread touches it. {@code dead} is set from a hang-up witnessed
+     * directly in this loop ({@code primaryGone}), not by re-reading {@code paired} — a
+     * secondary can win the pairing lock in the gap between this thread's {@code read()}
+     * returning and its own cleanup below, which would otherwise make a dead primary look
+     * successfully paired.
      */
     private void waitForPartner(Pending mine) {
+        boolean primaryGone = false;
         try {
-            mine.socket().setSoTimeout(PENDING_POLL_MS);
-            while (!mine.paired().get() && !closed) {
-                try {
-                    int read = mine.in().read();
-                    if (read < 0) break;
-                    mine.in().unread(read);
-                    Thread.sleep(PENDING_POLL_MS);
-                } catch (SocketTimeoutException expected) {
-                    // a silent client is a healthy one
+            try {
+                mine.socket().setSoTimeout(PENDING_POLL_MS);
+                while (!mine.paired().get() && !closed) {
+                    try {
+                        int read = mine.in().read();
+                        if (read < 0) {
+                            primaryGone = true;
+                            break;
+                        }
+                        mine.in().unread(read);
+                        Thread.sleep(PENDING_POLL_MS);
+                    } catch (SocketTimeoutException expected) {
+                        // a silent client is a healthy one
+                    }
                 }
+            } catch (IOException e) {
+                primaryGone = true;
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
             }
-        } catch (IOException | InterruptedException e) {
-            if (e instanceof InterruptedException) Thread.currentThread().interrupt();
-        }
 
-        if (mine.paired().get()) return;
+            if (!primaryGone && mine.paired().get()) return;
 
-        synchronized (pairingLock) {
-            if (pending == mine) pending = null;
+            mine.dead().set(true);
+            synchronized (pairingLock) {
+                if (pending == mine) pending = null;
+            }
+            state = state.withClient(ClientId.PRIMARY, false);
+            listener.onClientLeft(ClientId.PRIMARY);
+            closeQuietly(mine.socket());
+        } finally {
+            mine.watcherDone().countDown();
         }
-        state = state.withClient(ClientId.PRIMARY, false);
-        listener.onClientLeft(ClientId.PRIMARY);
-        closeQuietly(mine.socket());
     }
 
     private void runSession(Pending primary, Pending secondary) {
+        sessionActive.set(true);
         Thread.ofVirtual().name("dualclient-session").start(() -> {
             try {
                 primary.socket().setSoTimeout(0);
@@ -224,6 +285,7 @@ public final class ProxyServer implements Closeable {
                 SmoleAddon.LOG.warn("DualClient: session failed to start", e);
             } finally {
                 controller = null;
+                sessionActive.set(false);
                 state = closed ? ProxyState.OFF : ProxyState.listening(settings.serverAddress());
             }
         });
