@@ -89,7 +89,10 @@ public final class SessionController {
                 case SwapRequest ignored -> onSwap();
                 case StopRequest ignored -> end("остановлено");
             };
-        } catch (IOException e) {
+        } catch (IOException | RuntimeException e) {
+            // The decode path runs the game's own codecs over bytes that came off a socket;
+            // a truncated payload makes those codecs throw unchecked (IndexOutOfBoundsException,
+            // DecoderException), not IOException, so both are routed through the same teardown.
             SmoleAddon.LOG.warn("DualClient: malformed frame, ending the session", e);
             return end("ошибка протокола: " + e.getMessage());
         }

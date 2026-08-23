@@ -192,4 +192,23 @@ class SessionControllerTest {
         assertTrue(rig.server().closed);
         assertTrue(rig.events().log.stream().anyMatch(entry -> entry.startsWith("ended:")));
     }
+
+    /**
+     * A move frame with valid framing but a truncated payload makes the game's own codec
+     * throw unchecked, not {@link IOException}: this proves that failure still ends the
+     * session gracefully instead of escaping {@code run()}. No {@code StopRequest} is
+     * posted — the malformed frame itself must be what ends the session.
+     */
+    @Test
+    void a_malformed_move_frame_from_the_active_client_ends_the_session_gracefully() throws IOException {
+        Rig rig = rig();
+
+        rig.controller().post(new SessionController.ClientFrame(ClientId.PRIMARY, frame(GAME_MOVE_POS_ROT, new byte[0])));
+        rig.controller().run();
+
+        assertTrue(rig.primary().closed);
+        assertTrue(rig.secondary().closed);
+        assertTrue(rig.server().closed);
+        assertTrue(rig.events().log.stream().anyMatch(entry -> entry.startsWith("ended:")));
+    }
 }
