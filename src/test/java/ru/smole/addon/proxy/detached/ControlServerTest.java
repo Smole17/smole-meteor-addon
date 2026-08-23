@@ -1,0 +1,123 @@
+package ru.smole.addon.proxy.detached;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.io.PrintWriter;
+import java.net.InetAddress;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.atomic.AtomicBoolean;
+import org.junit.jupiter.api.Test;
+import ru.smole.addon.proxy.ClientId;
+import ru.smole.addon.proxy.ProxyState;
+
+class ControlServerTest {
+
+    private static final class Fake implements ControlServer.Target {
+        final AtomicBoolean swapped = new AtomicBoolean();
+        final AtomicBoolean quit = new AtomicBoolean();
+
+        @Override
+        public ProxyState state() {
+            return ProxyState.listening("hothawk.net").withClient(ClientId.PRIMARY, true);
+        }
+
+        @Override
+        public void swap() {
+            swapped.set(true);
+        }
+
+        @Override
+        public boolean stop() {
+            return true;
+        }
+
+        @Override
+        public void quit() {
+            quit.set(true);
+        }
+    }
+
+    private record Wire(Socket socket, BufferedReader in, PrintWriter out) implements AutoCloseable {
+        @Override
+        public void close() throws Exception {
+            socket.close();
+        }
+    }
+
+    private static Wire dial(int port, String token) throws Exception {
+        Socket socket = new Socket(InetAddress.getLoopbackAddress(), port);
+        socket.setSoTimeout(5_000);
+        BufferedReader in = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
+        PrintWriter out = new PrintWriter(socket.getOutputStream(), true, StandardCharsets.UTF_8);
+        out.println("hello " + token);
+        return new Wire(socket, in, out);
+    }
+
+    @Test
+    void the_wrong_token_gets_nothing() throws Exception {
+        Fake target = new Fake();
+        try (ControlServer server = ControlServer.start("right", target);
+             Wire wire = dial(server.port(), "wrong")) {
+
+            assertEquals("err unauthorized", wire.in().readLine());
+            assertNull(wire.in().readLine(), "the socket was left open to an unauthorised caller");
+        }
+    }
+
+    @Test
+    void status_answers_the_targets_snapshot_and_commands_reach_it() throws Exception {
+        Fake target = new Fake();
+        try (ControlServer server = ControlServer.start("t0ken", target);
+             Wire wire = dial(server.port(), "t0ken")) {
+
+            assertEquals("ok", wire.in().readLine());
+
+            wire.out().println("status");
+            assertEquals(target.state(), ControlProtocol.parseStatus(wire.in().readLine()).orElseThrow());
+
+            wire.out().println("swap");
+            assertEquals("ok", wire.in().readLine());
+            assertTrue(target.swapped.get());
+
+            wire.out().println("nonsense");
+            assertEquals("err unknown command", wire.in().readLine());
+        }
+    }
+
+    @Test
+    void events_reach_every_connected_control_client() throws Exception {
+        Fake target = new Fake();
+        try (ControlServer server = ControlServer.start("t0ken", target);
+             Wire first = dial(server.port(), "t0ken");
+             Wire second = dial(server.port(), "t0ken")) {
+
+            assertEquals("ok", first.in().readLine());
+            assertEquals("ok", second.in().readLine());
+
+            server.broadcast(new ControlProtocol.Event(
+                ControlProtocol.Event.Kind.ENDED, ClientId.PRIMARY, "both clients disconnected"));
+
+            assertEquals("event ended both clients disconnected", first.in().readLine());
+            assertEquals("event ended both clients disconnected", second.in().readLine());
+        }
+    }
+
+    @Test
+    void quit_answers_before_it_takes_the_server_down() throws Exception {
+        Fake target = new Fake();
+        try (ControlServer server = ControlServer.start("t0ken", target);
+             Wire wire = dial(server.port(), "t0ken")) {
+
+            assertEquals("ok", wire.in().readLine());
+            wire.out().println("quit");
+
+            assertEquals("ok", wire.in().readLine());
+            assertTrue(target.quit.get());
+        }
+    }
+}
