@@ -11,12 +11,27 @@ import net.minecraft.network.protocol.game.GamePacketTypes;
 import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
 import net.minecraft.network.protocol.login.LoginPacketTypes;
 
-/** A protocol table with made-up but stable ids, so tests never boot the game's registries. */
+/**
+ * A protocol table with made-up but stable ids, so tests never boot the game's registries.
+ *
+ * <p>Every builder takes the compression threshold the session is running at, because that is
+ * what decides the shape of a frame on the wire: below it, {@link FrameCodec} still prefixes a
+ * zero data-length, and {@code peekId}, {@code decode} and {@code encode} all take a different
+ * branch. Tests that assert on behaviour run at both {@link FrameCodec#NO_COMPRESSION} and the
+ * vanilla default of 256.
+ */
 final class ProtocolFixtures {
+
+    /** Vanilla's default {@code network-compression-threshold}; every real server sets one. */
+    static final int VANILLA_THRESHOLD = 256;
 
     static final int LOGIN_ACK = 3;
     static final int CFG_FINISH_S = 3;
     static final int CFG_FINISH_C = 3;
+    static final int CFG_PING = 5;
+    static final int CFG_PONG = 6;
+    static final int CFG_KEEP_ALIVE_C = 7;
+    static final int CFG_KEEP_ALIVE_S = 8;
     static final int GAME_CONFIG_ACK = 15;
     static final int GAME_ACCEPT_TELEPORT = 0;
     static final int GAME_MOVE_POS = 29;
@@ -45,10 +60,10 @@ final class ProtocolFixtures {
         table.put(ConnectionProtocol.CONFIGURATION, Map.of(
             ConfigurationPacketTypes.SERVERBOUND_FINISH_CONFIGURATION, CFG_FINISH_S,
             ConfigurationPacketTypes.CLIENTBOUND_FINISH_CONFIGURATION, CFG_FINISH_C,
-            CommonPacketTypes.CLIENTBOUND_PING, 5,
-            CommonPacketTypes.SERVERBOUND_PONG, 6,
-            CommonPacketTypes.CLIENTBOUND_KEEP_ALIVE, 7,
-            CommonPacketTypes.SERVERBOUND_KEEP_ALIVE, 8));
+            CommonPacketTypes.CLIENTBOUND_PING, CFG_PING,
+            CommonPacketTypes.SERVERBOUND_PONG, CFG_PONG,
+            CommonPacketTypes.CLIENTBOUND_KEEP_ALIVE, CFG_KEEP_ALIVE_C,
+            CommonPacketTypes.SERVERBOUND_KEEP_ALIVE, CFG_KEEP_ALIVE_S));
         table.put(ConnectionProtocol.PLAY, Map.ofEntries(
             Map.entry(GamePacketTypes.SERVERBOUND_CONFIGURATION_ACKNOWLEDGED, GAME_CONFIG_ACK),
             Map.entry(GamePacketTypes.SERVERBOUND_ACCEPT_TELEPORTATION, GAME_ACCEPT_TELEPORT),
@@ -69,23 +84,34 @@ final class ProtocolFixtures {
         return new ProtocolIds(table);
     }
 
-    static byte[] frame(int id, byte[] payload) {
-        return FrameCodec.encode(new PacketData(id, payload), FrameCodec.NO_COMPRESSION);
+    static byte[] frame(int threshold, int id, byte[] payload) {
+        return FrameCodec.encode(new PacketData(id, payload), threshold);
     }
 
-    static byte[] moveFrame(double x, double y, double z, float yaw, float pitch) {
-        return frame(GAME_MOVE_POS_ROT, Payloads.encode(ServerboundMovePlayerPacket.PosRot.STREAM_CODEC,
+    static byte[] empty() {
+        return new byte[0];
+    }
+
+    static byte[] moveFrame(int threshold, double x, double y, double z, float yaw, float pitch) {
+        return frame(threshold, GAME_MOVE_POS_ROT, Payloads.encode(ServerboundMovePlayerPacket.PosRot.STREAM_CODEC,
             new ServerboundMovePlayerPacket.PosRot(x, y, z, yaw, pitch, true, false)));
     }
 
-    /** Both clients walked from login into play, the way a real session arrives there. */
-    static SessionProtocol inGame() throws IOException {
+    /** A protocol at the given compression threshold, both clients still in login. */
+    static SessionProtocol inLogin(int threshold) {
         SessionProtocol protocol = new SessionProtocol(ids());
-        protocol.onClientFrame(ClientId.PRIMARY, frame(LOGIN_ACK, new byte[0]), true, true);
-        protocol.onClientFrame(ClientId.SECONDARY, frame(LOGIN_ACK, new byte[0]), false, true);
-        protocol.onServerFrame(frame(CFG_FINISH_C, new byte[0]), ClientId.PRIMARY, true);
-        protocol.onClientFrame(ClientId.PRIMARY, frame(CFG_FINISH_S, new byte[0]), true, true);
-        protocol.onClientFrame(ClientId.SECONDARY, frame(CFG_FINISH_S, new byte[0]), false, true);
+        protocol.setThreshold(threshold);
+        return protocol;
+    }
+
+    /** Both clients walked from login into play, the way a real session arrives there. */
+    static SessionProtocol inGame(int threshold) throws IOException {
+        SessionProtocol protocol = inLogin(threshold);
+        protocol.onClientFrame(ClientId.PRIMARY, frame(threshold, LOGIN_ACK, empty()), true, true);
+        protocol.onClientFrame(ClientId.SECONDARY, frame(threshold, LOGIN_ACK, empty()), false, true);
+        protocol.onServerFrame(frame(threshold, CFG_FINISH_C, empty()), ClientId.PRIMARY, true);
+        protocol.onClientFrame(ClientId.PRIMARY, frame(threshold, CFG_FINISH_S, empty()), true, true);
+        protocol.onClientFrame(ClientId.SECONDARY, frame(threshold, CFG_FINISH_S, empty()), false, true);
         return protocol;
     }
 }
