@@ -41,17 +41,23 @@ public final class SessionController {
     private final EnumMap<ClientId, FrameSink> clients = new EnumMap<>(ClientId.class);
     private final FrameSink server;
     private final SessionListener listener;
-    private final BlockingQueue<Event> events = new LinkedBlockingQueue<>();
+    private final BlockingQueue<Event> events;
     private final EnumSet<ClientId> live = EnumSet.allOf(ClientId.class);
 
     private ClientId active = ClientId.PRIMARY;
 
     public SessionController(SessionProtocol protocol, Map<ClientId, FrameSink> clients, FrameSink server,
         SessionListener listener) {
+        this(protocol, clients, server, listener, new LinkedBlockingQueue<>());
+    }
+
+    public SessionController(SessionProtocol protocol, Map<ClientId, FrameSink> clients, FrameSink server,
+        SessionListener listener, BlockingQueue<Event> events) {
         this.protocol = protocol;
         this.clients.putAll(clients);
         this.server = server;
         this.listener = listener;
+        this.events = events;
     }
 
     public void post(Event event) {
