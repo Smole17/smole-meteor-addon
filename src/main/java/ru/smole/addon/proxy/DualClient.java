@@ -94,13 +94,20 @@ public class DualClient extends Module {
 
     @Override
     public void onDeactivate() {
-        stopSession();
-    }
-
-    public void stopSession() {
         if (server == null) return;
         server.close();
         server = null;
+    }
+
+    /**
+     * {@code .dualclient stop}: ends the session and leaves the listener bound. The module
+     * stays enabled, so the next pair connects without a toggle; only disabling the module
+     * closes the listener.
+     *
+     * @return false when there was no session to stop
+     */
+    public boolean stopSession() {
+        return server != null && server.requestStop();
     }
 
     public void swap() {

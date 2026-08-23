@@ -33,12 +33,9 @@ public class DualClientCommand extends Command {
 
         builder.then(literal("stop").executes(context -> {
             DualClient module = module();
-            if (module == null) {
-                error("Модуль dual-client не найден.");
-            } else {
-                module.stopSession();
-                info("Прокси остановлен.");
-            }
+            if (module == null) error("Модуль dual-client не найден.");
+            else if (module.stopSession()) info("Сессия остановлена, прокси продолжает слушать.");
+            else info("Сессия не запущена.");
             return SINGLE_SUCCESS;
         }));
     }

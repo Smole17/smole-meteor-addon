@@ -145,6 +145,16 @@ public final class ProxyServer implements Closeable {
         if (current != null) current.post(new SessionController.SwapRequest());
     }
 
+    /**
+     * Ends the current session and goes on listening for a fresh pair — a session ending is
+     * not a module toggle.
+     *
+     * @return false when there was no session to end
+     */
+    public boolean requestStop() {
+        return endSession();
+    }
+
     public ProxyState state() {
         return state.get();
     }
