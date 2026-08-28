@@ -12,6 +12,7 @@ public final class BreakDriver {
     private final Minecraft mc = Minecraft.getInstance();
     private final MinerSettings cfg;
     private final BlockScanner scanner;
+    private final SilentBreaker silentBreaker;
 
     public boolean attackKeyPressed = false;
     public boolean attackLatched = false;
@@ -23,6 +24,7 @@ public final class BreakDriver {
     public BreakDriver(MinerSettings cfg, BlockScanner scanner) {
         this.cfg = cfg;
         this.scanner = scanner;
+        this.silentBreaker = new SilentBreaker(scanner);
     }
 
     public void reset() {
@@ -40,6 +42,7 @@ public final class BreakDriver {
     }
 
     public void releaseAndReset() {
+        silentBreaker.abort();
         setAttackKeyPressed(false);
         attackKeyPressed = false;
         holdResetTimer = 0;
@@ -61,6 +64,12 @@ public final class BreakDriver {
 
         if (shouldHold && attackLatched) {
             shouldHold = false;
+        }
+
+        if (cfg.silent()) {
+            silentBreaker.drive(shouldHold);
+            attackKeyPressed = shouldHold;
+            return;
         }
 
         if (shouldHold) {
