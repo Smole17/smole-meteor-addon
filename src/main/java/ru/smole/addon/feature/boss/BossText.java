@@ -1,5 +1,9 @@
 package ru.smole.addon.feature.boss;
 
+import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
 /**
  * The text side of a boss hologram: cleaning up what the server layers on top of the words, and
  * the countdown clock in both directions.
@@ -11,7 +15,20 @@ public final class BossText {
 
     private static final int SECTION_SIGN = '§';
 
+    /** One "21 мин." of a countdown spelled out in words; a line may carry up to three. */
+    private static final Pattern UNIT = Pattern.compile("(?iu)(\\d{1,3})\\s*(ч|мин|сек)[а-яё]*");
+
     private BossText() {
+    }
+
+    /**
+     * A countdown in either shape servers write it in — {@code 00:08:21} or "15 мин. 30 сек." — to
+     * seconds; null when it is neither.
+     */
+    public static Long parseDuration(String text) {
+        if (text == null || text.isEmpty()) return null;
+
+        return text.indexOf(':') >= 0 ? parseClock(text) : parseUnits(text);
     }
 
     /** {@code HH:MM:SS} or {@code MM:SS} to seconds; null when the clock is malformed. */
@@ -33,6 +50,32 @@ public final class BossText {
         }
 
         return total;
+    }
+
+    /**
+     * "1 ч. 5 мин. 30 сек." to seconds. Missing fields are simply absent — a boss an hour away
+     * reads "1 ч. 2 мин." and one about to spawn reads "45 сек.".
+     */
+    private static Long parseUnits(String text) {
+        Matcher matcher = UNIT.matcher(text);
+
+        long total = 0;
+        boolean matched = false;
+
+        while (matcher.find()) {
+            total += Long.parseLong(matcher.group(1)) * unitSeconds(matcher.group(2));
+            matched = true;
+        }
+
+        return matched ? total : null;
+    }
+
+    private static long unitSeconds(String unit) {
+        return switch (unit.toLowerCase(Locale.ROOT)) {
+            case "ч" -> 3600;
+            case "мин" -> 60;
+            default -> 1;
+        };
     }
 
     /** Seconds back to the {@code HH:MM:SS} shape the server itself uses. */

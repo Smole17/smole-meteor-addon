@@ -134,4 +134,59 @@ class BlockReachPolicyTest {
         assertEquals(4.55, aim, 1e-9);
         assertEquals(0.5 - BlockReachPolicy.AIM_FACE_INSET, aim - box, 1e-9);
     }
+
+    // ------------------------------------------------ which path can take it
+
+    @Test
+    void the_shell_block_is_refused_when_neither_path_can_take_it() {
+        // The hole the box gate was deliberately left open for. Measured over 22591 diag
+        // windows on 2026-08-22: in the 1035 windows where the aim sat in this shell --
+        // nearest corner inside 4.5, nearest aim point past it -- the packet break fired
+        // ZERO times, the named break landed ZERO blocks, and pbSkipGrindBlock counted
+        // 20800 ticks. Both paths were shut: the crosshair ray is 4.5 long and cannot
+        // touch the face, and the named break refuses anything the held tool does not
+        // one-shot. BPS in those windows read 1.56 against 3.76 elsewhere.
+        double eyeY = 85 + 1.62;
+        assertTrue(BlockReachPolicy.withinReach(-344.5, eyeY, 917.5, -348, 85, 921, RANGE));
+        assertFalse(BlockReachPolicy.withinAimReach(-344.5, eyeY, 917.5, -348, 85, 921, RANGE));
+
+        assertFalse(BlockReachPolicy.breakableFrom(-344.5, eyeY, 917.5, -348, 85, 921,
+                RANGE, true, false),
+            "named break is available but the block is not one-shot -- nothing can break it");
+        assertFalse(BlockReachPolicy.breakableFrom(-344.5, eyeY, 917.5, -348, 85, 921,
+                RANGE, false, true),
+            "block one-shots but packet-break is off -- only the crosshair is left, and it cannot reach");
+    }
+
+    @Test
+    void the_shell_block_is_kept_when_the_named_break_really_can_take_it() {
+        // Why this is not the reach gate that was reverted in 1656dd9 for a 46% regression.
+        // That gate refused the whole shell; this one refuses only the part of it no path
+        // can work. At range 3.0 the seat measured named 0.231 per mining tick -- the tool
+        // WAS one-shotting -- so every block this predicate is asked about there comes back
+        // true and the measurement that forced the revert cannot repeat.
+        double eyeY = 85 + 1.62;
+        assertTrue(BlockReachPolicy.breakableFrom(-344.5, eyeY, 917.5, -348, 85, 921,
+                RANGE, true, true),
+            "the named break names it and casts no ray -- the shell is real work for it");
+    }
+
+    @Test
+    void a_block_the_crosshair_can_hold_never_asks_about_the_named_break() {
+        // The common case has to be untouched: inside the aim sphere the predicate must not
+        // depend on the tool, or a slow block in front of the body would stop being a target.
+        double eyeY = 97 + 1.62;
+        assertTrue(BlockReachPolicy.withinAimReach(-1386.5, eyeY, 497.5, -1387, 103, 497, RANGE));
+        assertTrue(BlockReachPolicy.breakableFrom(-1386.5, eyeY, 497.5, -1387, 103, 497,
+            RANGE, false, false));
+    }
+
+    @Test
+    void nothing_outside_the_box_is_ever_breakable() {
+        // The outer bound is unchanged: the named break still cannot name a block the server
+        // will refuse, so one-shot does not buy distance beyond the box.
+        double eyeY = 1.62;
+        assertFalse(BlockReachPolicy.withinReach(0.5, eyeY, 0.5, 0, 0, 20, RANGE));
+        assertFalse(BlockReachPolicy.breakableFrom(0.5, eyeY, 0.5, 0, 0, 20, RANGE, true, true));
+    }
 }

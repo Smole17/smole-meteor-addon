@@ -7,12 +7,6 @@ import net.minecraft.core.BlockPos;
 
 import java.util.List;
 
-/**
- * What the miner draws in the world.
- *
- * <p>Pure output — it reads state and emits boxes, and nothing here can change a
- * decision. What gets drawn is still a setting; the palette is not.
- */
 public final class MinerRenderer {
 
     private static final SettingColor BLOCK_SIDE_COLOR = new SettingColor(0, 255, 0, 50);
@@ -39,12 +33,10 @@ public final class MinerRenderer {
 
         if (!cfg.render.get()) return;
 
-        // Current target
         if (cfg.renderCurrentTarget.get() && targetBlock != null) {
             event.renderer.box(targetBlock, TARGET_SIDE_COLOR, TARGET_LINE_COLOR, cfg.shapeMode.get(), 0);
         }
 
-        // Next target
         if (cfg.renderNextTarget.get() && nextTarget != null && !nextTarget.equals(targetBlock)) {
             event.renderer.box(nextTarget, NEXT_SIDE_COLOR, NEXT_LINE_COLOR, cfg.shapeMode.get(), 0);
             if (targetBlock != null) {
@@ -56,7 +48,6 @@ public final class MinerRenderer {
             }
         }
 
-        // All blocks to mine
         if (cfg.renderBlocksToMine.get()) {
             SettingColor fadedSide = new SettingColor(BLOCK_SIDE_COLOR.r, BLOCK_SIDE_COLOR.g, BLOCK_SIDE_COLOR.b, 40);
             SettingColor fadedLine = new SettingColor(BLOCK_LINE_COLOR.r, BLOCK_LINE_COLOR.g, BLOCK_LINE_COLOR.b, 150);
@@ -66,7 +57,6 @@ public final class MinerRenderer {
             }
         }
 
-        // Mining area
         if (cfg.useArea.get() && cfg.renderArea.get()) {
             int minX = Math.min(cfg.pos1.get().getX(), cfg.pos2.get().getX());
             int minY = Math.min(cfg.pos1.get().getY(), cfg.pos2.get().getY());
@@ -79,7 +69,6 @@ public final class MinerRenderer {
                 AREA_SIDE_COLOR, AREA_LINE_COLOR, cfg.shapeMode.get(), 0);
         }
 
-        // Pathfinder path
         if (cfg.usePathfinder.get() && cfg.renderPath.get() && path.pathExecutor != null && path.pathExecutor.isActive()) {
             List<BlockPos> pathToRender = path.pathExecutor.getRemainingPath();
             if (pathToRender != null && !pathToRender.isEmpty()) {

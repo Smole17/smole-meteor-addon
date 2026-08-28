@@ -42,9 +42,30 @@ class DeadAimPolicyTest {
     }
 
     @Test
+    @DisplayName("a normal transit between two blocks is not a stall")
+    void aTransitIsNotDead() {
+        // The threshold's whole job is to sit ABOVE a transit, and it was not doing it.
+        // Head travel per broken block is measured at 6.4 ticks (the census quoted in the
+        // 2026-08-21 watchdog commit), and a transit is gated end to end: the crosshair is
+        // off the committed target the entire time it is flying to it, and on the user's
+        // 2026-08-22 mine it crosses whitelist-refused sand and gravel on the way. At 3 the
+        // rule fired halfway through every ordinary glide and threw the aim commit away,
+        // which re-picked the pass, which lengthened the next glide.
+        //
+        // Measured over 489 mining windows of that session: windows whose longest gated run
+        // reached 6+ ticks ran 0.98 BPS against 1.61 for windows that stayed under 3, with
+        // twice the abandoned progress (0.22 vs 0.12 blocks a window) and twice the head
+        // travel per block (95 vs 47 degrees).
+        assertFalse(runOf(6).dead(), "6 ticks is the measured length of an ordinary transit");
+        assertFalse(runOf(7).dead());
+    }
+
+    @Test
     @DisplayName("a run at the threshold is a stall and frees the turn")
     void sustainedRunIsDead() {
         assertTrue(runOf(DeadAimPolicy.DEAD_RUN_TICKS).dead());
+        // The runs this class was written for, off the 2026-08-04 log quoted above.
+        assertTrue(runOf(9).dead());
         assertTrue(runOf(14).dead());
     }
 
@@ -150,10 +171,13 @@ class DeadAimPolicyTest {
         // The diag window ends on an arbitrary tick — mid-stall as often as not. Zeroing
         // the live run there would hand the veto back to a head that is still parked on
         // dead mass, once a second, forever.
-        DeadAimPolicy p = runOf(5);
+        // Stated against the threshold, not a literal: this test is about clearWindow, and
+        // it read as a threshold test only because it happened to pick a number that was a
+        // stall when DEAD_RUN_TICKS was 3.
+        DeadAimPolicy p = runOf(DeadAimPolicy.DEAD_RUN_TICKS);
         p.clearWindow();
         assertEquals(0, p.windowTicks());
         assertTrue(p.dead(), "the stall did not end just because the log line printed");
-        assertEquals(5, p.run());
+        assertEquals(DeadAimPolicy.DEAD_RUN_TICKS, p.run());
     }
 }

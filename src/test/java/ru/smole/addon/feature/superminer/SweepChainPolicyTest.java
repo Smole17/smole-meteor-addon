@@ -50,12 +50,28 @@ class SweepChainPolicyTest {
             return this;
         }
 
+        /** As {@link #at}, but the block takes {@code breakTicks} ticks to break. */
+        Pool slow(int x, int y, int z, int breakTicks) {
+            blocks.add(new int[]{x, y, z, breakTicks});
+            return this;
+        }
+
         int[] xs() { return blocks.stream().mapToInt(b -> b[0]).toArray(); }
         int[] ys() { return blocks.stream().mapToInt(b -> b[1]).toArray(); }
         int[] zs() { return blocks.stream().mapToInt(b -> b[2]).toArray(); }
 
+        /** One tick each unless {@link #slow} said otherwise — the one-shot mine. */
+        int[] breakTicks() {
+            return blocks.stream().mapToInt(b -> b.length > 3 ? b[3] : 1).toArray();
+        }
+
         int[] chain(int origin, SweepChainPolicy.Step step, double maxGap) {
             return SweepChainPolicy.chain(xs(), ys(), zs(), origin, step, maxGap);
+        }
+
+        /** The production call: the run may only link blocks the glide takes in passing. */
+        int[] chainCrossable(int origin, SweepChainPolicy.Step step, double maxGap) {
+            return SweepChainPolicy.chain(xs(), ys(), zs(), breakTicks(), origin, step, maxGap);
         }
     }
 
@@ -317,5 +333,101 @@ class SweepChainPolicyTest {
                     "index " + chain[i] + " appears twice in the chain");
             }
         }
+    }
+
+    // === Crossability =====================================================
+    //
+    // The chain IS the glide-and-cross model made explicit: it names a run of blocks and
+    // hands the whole polyline to the head, on the premise that vanilla takes each one
+    // down in the tick the crosshair is on it. That premise is `AimCommitPolicy.crossable`
+    // and the chain never asked it — the run was pure geometry.
+    //
+    // On a face the tool does not one-shot the cost is not a missed block, it is every
+    // block: vanilla accumulates destroyProgress only while the crosshair stays on the
+    // SAME block, so a polyline across four grind blocks pays one tick into each and
+    // throws all four away, forever. Reported from the seat as sweep "делает вид что их
+    // ваншотает и активно двигает мышкой" with `no-grind` off, and answered by switching
+    // to Hold — which aims at one block and rests on it, which is what a multi-tick break
+    // needs.
+    //
+    // So a slow block is not a link. It is still mined: with no run to fly the endpoint
+    // goes back to SweepPassPolicy.pick, whose harvest already counts only crossable
+    // corridor blocks and therefore takes the NEAREST block on a slow face, and the aim
+    // commit holds it until it breaks. Nothing special-cases "slow" in either place.
+
+    @Test
+    void a_block_the_tool_cannot_one_shot_is_not_a_link() {
+        int[] chain = new Pool()
+            .at(0, 64, 0)             // 0: origin
+            .at(0, 64, 1)             // 1: one-shot
+            .slow(0, 64, 2, 12)       // 2: twelve ticks — the glide cannot take it in passing
+            .at(0, 64, 3)             // 3: one-shot, but two blocks on from link 1
+            .chainCrossable(0, SOUTH, 1.5);
+
+        assertArrayEquals(new int[]{0, 1}, chain);
+    }
+
+    @Test
+    void a_wide_enough_link_steps_over_the_slow_block_rather_than_onto_it() {
+        // The slow block does not end the run, it is simply not a place to rest: at a
+        // chain-distance that spans the hole it leaves behind, the run carries on.
+        int[] chain = new Pool()
+            .at(0, 64, 0)
+            .at(0, 64, 1)
+            .slow(0, 64, 2, 12)
+            .at(0, 64, 3)
+            .chainCrossable(0, SOUTH, 2.5);
+
+        assertArrayEquals(new int[]{0, 1, 3}, chain);
+    }
+
+    @Test
+    void a_face_of_nothing_but_slow_blocks_produces_no_run() {
+        // A chain of one is "no run" to the caller, which hands the endpoint back to the
+        // tuned pass metric — the nearest-first, latch-until-it-breaks path.
+        int[] chain = new Pool()
+            .at(0, 64, 0)
+            .slow(0, 64, 1, 12)
+            .slow(0, 64, 2, 12)
+            .slow(0, 64, 3, 12)
+            .chainCrossable(0, SOUTH, 1.5);
+
+        assertArrayEquals(new int[]{0}, chain);
+    }
+
+    @Test
+    void a_one_shot_mine_chains_exactly_as_it_did() {
+        // The whole tuned lawnmower is this call on a mine where every block is crossable.
+        // It must be the pre-existing run to the last index.
+        Pool pool = new Pool()
+            .at(0, 64, 0)
+            .at(0, 64, 1)
+            .at(0, 64, 2)
+            .at(0, 64, 3);
+
+        assertArrayEquals(pool.chain(0, SOUTH, 1.5), pool.chainCrossable(0, SOUTH, 1.5));
+    }
+
+    @Test
+    void a_two_tick_block_is_already_too_slow_to_cross() {
+        // ONE_SHOT_TICKS is one because sweep-speed advances about one block-width per
+        // tick. Two ticks is a block the crosshair has already left when the second is
+        // owed, and the second visit starts from zero exactly like the first.
+        int[] chain = new Pool()
+            .at(0, 64, 0)
+            .slow(0, 64, 1, 2)
+            .chainCrossable(0, SOUTH, 1.5);
+
+        assertArrayEquals(new int[]{0}, chain);
+    }
+
+    @Test
+    void no_break_times_at_all_leaves_every_block_crossable() {
+        // The back-compat overload: a caller with no estimate must get the geometry-only
+        // run, never an empty one. Absence of an estimate is not evidence of slowness.
+        int[] chain = SweepChainPolicy.chain(
+            new int[]{0, 0}, new int[]{64, 64}, new int[]{0, 1}, null, 0, SOUTH, 1.5);
+
+        assertArrayEquals(new int[]{0, 1}, chain);
     }
 }

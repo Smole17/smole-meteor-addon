@@ -3,50 +3,18 @@ package ru.smole.addon.feature.superminer.notify;
 import java.util.List;
 import java.util.Locale;
 
-/**
- * Builds the Discord message JSON body. Kept separate from the sending so the part
- * that can be wrong — field assembly and string escaping — is unit-testable without
- * a network.
- *
- * <p>Hand-rolled rather than pulled from a JSON library because the shape is fixed
- * and the alternative is dragging a dependency into a class that must never fail at
- * an awkward moment. Escaping follows RFC 8259: the two mandatory escapes, the five
- * shorthand control escapes, and {@code \}{@code u00XX} for everything else below
- * 0x20.
- *
- * <p>When images are attached the body becomes the {@code payload_json} part of a
- * multipart request — see {@link MultipartBody}. Discord embeds hold one image, so
- * the first attachment is referenced by the embed and any further ones render
- * beneath it as ordinary attachments.
- */
 public final class DiscordEmbed {
 
     private DiscordEmbed() {}
 
-    /** How many chat lines can be inlined before Discord's 1024-char field cap bites. */
     private static final int CHAT_FIELD_LIMIT = 1000;
 
-    /**
-     * @param botName         the name the message is posted under; null or blank omits
-     *                        the {@code username} field entirely, which is what every
-     *                        caller wants — only a webhook could override the display
-     *                        name, and a bot posts as itself
-     * @param mention         pinged before the embed; null or blank for no ping
-     * @param event           what happened
-     * @param chatContext     recent chat lines, oldest first; empty for none
-     * @param footer          small print under the embed, e.g. server and player
-     * @param attachmentNames file names in the same order as the multipart parts
-     * @param isoTimestamp    RFC 3339 timestamp for the embed
-     * @return a JSON object body
-     */
     public static String discord(String botName, String mention, NotifyEvent event,
                                  List<String> chatContext, String footer,
                                  List<String> attachmentNames, String isoTimestamp) {
         StringBuilder sb = new StringBuilder(512);
         sb.append('{');
 
-        // Only a webhook could override the display name. A bot posts as itself, so an
-        // empty username is a field that says nothing in every single payload.
         if (botName != null && !botName.isBlank()) {
             sb.append("\"username\":\"").append(escape(botName)).append("\",");
         }
@@ -105,8 +73,6 @@ public final class DiscordEmbed {
         }
         if (hasChat) {
             if (!first) sb.append(',');
-            // Fenced so server colour codes and stray markdown cannot reflow the
-            // message into something unreadable on a phone.
             sb.append("{\"name\":\"Chat\",\"value\":\"")
               .append(escape("```\n" + joinCapped(chatContext) + "\n```"))
               .append("\",\"inline\":false}");
@@ -114,14 +80,10 @@ public final class DiscordEmbed {
         sb.append(']');
     }
 
-    /** Keeps the newest lines when the block would overrun Discord's field cap. */
     private static String joinCapped(List<String> lines) {
         StringBuilder sb = new StringBuilder(CHAT_FIELD_LIMIT);
         for (int i = lines.size() - 1; i >= 0; i--) {
             String line = nullToEmpty(lines.get(i));
-            // A separator is only ever written between two lines, so the very first
-            // (newest) line into an empty builder costs nothing extra — charging it
-            // for one anyway would drop a line that fits exactly at the cap.
             int sepLen = sb.length() == 0 ? 0 : 1;
             if (sb.length() + line.length() + sepLen > CHAT_FIELD_LIMIT) break;
             sb.insert(0, sb.length() == 0 ? line : line + "\n");

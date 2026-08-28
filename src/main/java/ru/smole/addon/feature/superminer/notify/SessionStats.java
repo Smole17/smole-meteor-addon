@@ -1,16 +1,5 @@
 package ru.smole.addon.feature.superminer.notify;
 
-/**
- * What the session has done so far, and whether it has quietly stopped doing it.
- *
- * <p>The stuck detector lives here rather than reading SuperMiner's internal stall
- * counters on purpose: those counters serve the miner's own recovery logic and change
- * as it is tuned. "No block has broken in five minutes" is the operator's definition
- * of stuck, is independent of every internal heuristic, and stays true no matter how
- * the miner is rewritten.
- *
- * <p>Pure; time arrives as {@code nowMs}.
- */
 public final class SessionStats {
 
     private long startedMs;
@@ -32,8 +21,6 @@ public final class SessionStats {
         stuckReported = false;
     }
 
-    /** Kept fresh every tick so a disconnect — where {@code mc.player} is already
-     *  null — can still say where it happened. */
     public void recordPosition(double x, double y, double z) {
         lastX = x;
         lastY = y;
@@ -53,7 +40,6 @@ public final class SessionStats {
         return elapsed <= 0L ? 0.0 : blocksBroken * 1000.0 / elapsed;
     }
 
-    /** Fires once per wedge; {@link #recordBreak} re-arms it. */
     public boolean stuckNow(long nowMs, long thresholdMs) {
         if (stuckReported) return false;
         if (nowMs - lastBreakMs < thresholdMs) return false;

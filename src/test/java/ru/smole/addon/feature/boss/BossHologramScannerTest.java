@@ -167,4 +167,37 @@ class BossHologramScannerTest {
 
         assertTrue(readings.isEmpty());
     }
+
+    @Test
+    void pairs_a_countdown_spelled_out_in_words() {
+        List<BossReading> readings = scanner.scan(List.of(
+                new HologramLine(1, 0, "=============", 10, 70, 10),
+                new HologramLine(1, 1, "Каменщик", 10, 70, 10),
+                new HologramLine(1, 2, "15 мин. 30 сек.", 10, 70, 10),
+                new HologramLine(1, 3, "=============", 10, 70, 10)
+        ));
+
+        assertEquals(List.of(new BossReading("Каменщик", 930)), readings);
+    }
+
+    @Test
+    void pairs_a_worded_countdown_across_stacked_holograms() {
+        List<BossReading> readings = scanner.scan(List.of(
+                new HologramLine(1, 0, "Каменщик", 10, 70.3, 10),
+                new HologramLine(2, 0, "21 мин. 1 сек.", 10, 70.0, 10)
+        ));
+
+        assertEquals(List.of(new BossReading("Каменщик", 1261)), readings);
+    }
+
+    @Test
+    void a_rule_line_never_becomes_the_boss_name() {
+        List<BossReading> readings = scanner.scan(List.of(
+                new HologramLine(1, 0, "=============", 10, 71.0, 10),
+                new HologramLine(2, 0, "Каменщик", 10, 70.3, 10),
+                new HologramLine(3, 0, "15 мин. 30 сек.", 10, 70.0, 10)
+        ));
+
+        assertEquals(List.of(new BossReading("Каменщик", 930)), readings);
+    }
 }
