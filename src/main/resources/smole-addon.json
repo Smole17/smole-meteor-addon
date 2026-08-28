@@ -11,6 +11,7 @@
     "IMultiPlayerGameModeAccessor",
     "hud.BossBarHudAccessor",
     "input.MouseMixin",
+    "player.LocalPlayerMixin",
     "hud.InGameHudMixin",
     "render.EntityRendererMixin",
     "network.ClientCommonNetworkHandlerMixin",
