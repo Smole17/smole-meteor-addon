@@ -89,24 +89,38 @@ class CropDisplayParserTest {
 
     /**
      * A bare next-income line with a suffix {@link FarmNumbers} does not know (idle economies grow
-     * suffixes past B/T) still has the right shape, so it must not be skipped over in favour of a
-     * later line — it is the next-income line, and its value is genuinely absent, not a shape the
-     * lookup failed to find. The rest of the reading must still parse.
+     * suffixes past B/T) still has the right shape — it is recognised as the next-income line, not
+     * skipped over in favour of a later line. But its value is a figure this code failed to know,
+     * not a figure that is genuinely absent, so the whole reading must be refused rather than read
+     * as a maxed crop that silently has no purchase left. Mirrors
+     * {@code MenuLoreParserTest#rejects_an_entry_whose_cost_fails_to_parse}.
      */
     @Test
-    void next_income_with_an_unknown_suffix_parses_to_null() {
-        CropDisplayReading reading = CropDisplayParser.parse(List.of(
+    void next_income_with_an_unknown_suffix_is_refused() {
+        assertNull(CropDisplayParser.parse(List.of(
                 "Тыква",
                 "Уровень: 1/100",
                 "Доход: $600/сек",
                 "$1.8Qa/сек",
                 "Прокачка: $150.82M"
-        ), 5_000L);
+        ), 5_000L));
+    }
 
-        assertEquals("Тыква", reading.crop);
-        assertEquals(600.0, reading.income);
-        assertNull(reading.nextIncome);
-        assertEquals(150_820_000.0, reading.levelCost);
+    /**
+     * The mirror image of the previous test: the bare next-income line reads fine, but the
+     * "Прокачка:" price carries a suffix this code does not know. A null price here would be
+     * indistinguishable from a maxed crop's missing line, so the whole reading is refused instead
+     * — the crop keeps whatever the previous good reading was rather than reading as maxed.
+     */
+    @Test
+    void unparseable_level_cost_is_refused() {
+        assertNull(CropDisplayParser.parse(List.of(
+                "Тыква",
+                "Уровень: 40/100",
+                "Доход: $600/сек",
+                "$1.8K/сек",
+                "Прокачка: $150.82Qa"
+        ), 6_000L));
     }
 
     @Test

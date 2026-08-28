@@ -52,7 +52,17 @@ public final class CropMenuReading {
         this.seenAt = seenAt;
     }
 
+    /**
+     * True when there is no tier left to buy — by the counter, by the missing price, or because
+     * neither {@code nextBonus} nor {@code nextIncome} is known, which leaves {@link Payback} no
+     * way to compute what the next tier is even worth. {@code malformed} in {@link MenuLoreParser}
+     * already refuses a next-figure that MATCHES its key and fails to parse, so this last case is
+     * unreachable through a bad value today — but a REWORDED or REMOVED key does not fail to
+     * parse, it simply never sets the field, and a price with no gain to divide it into is exactly
+     * this defect class again: a value that failed to be known read as though it were absent, and
+     * a purchase that is very much still on offer silently dropped out of the ranking instead.
+     */
     public boolean maxed() {
-        return tier >= maxTier || upgradeCost == null;
+        return tier >= maxTier || upgradeCost == null || (nextBonus == null && nextIncome == null);
     }
 }

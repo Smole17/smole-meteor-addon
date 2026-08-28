@@ -109,10 +109,48 @@ class MenuLoreParserTest {
         ), 0L));
     }
 
+    /**
+     * A lore that states a price but neither "След. бонус" nor "След. доход" — a rewording or
+     * removal of the key, not a value that fails to parse, so {@code malformed} does not catch it.
+     * {@link Payback#gain} has no figure to compute a gain from, so this must read as maxed the
+     * same way a missing price does, or the row survives {@link Payback#rank} with a null gain and
+     * is silently dropped from the ranking instead of showing up as nothing left to buy.
+     */
+    @Test
+    void treats_a_price_with_no_next_figure_as_nothing_left_to_buy() {
+        CropMenuReading reading = MenuLoreParser.parse("Тыква", List.of(
+                "Культура » 1/100",
+                "Бонус » +30%",
+                "Доход » $600/сек",
+                "Прокачка » 0/5",
+                "Стоимость: $1B"
+        ), 0L);
+
+        assertNull(reading.nextBonus);
+        assertNull(reading.nextIncome);
+        assertTrue(reading.maxed());
+    }
+
     @Test
     void rejects_items_that_are_not_crop_upgrades() {
         assertNull(MenuLoreParser.parse("Закрыть", List.of("Возврат в предыдущее меню"), 0L));
         assertNull(MenuLoreParser.parse("", List.of("Культура » 1/100", "Доход » $600/сек", "Прокачка » 0/5"), 0L));
         assertNull(MenuLoreParser.parse("Тыква", List.of(), 0L));
+    }
+
+    /** The filter {@code Farm.readMenu} uses to decide a failed slot is worth a debug log line. */
+    @Test
+    void recognises_a_key_even_when_the_item_as_a_whole_fails_to_parse() {
+        assertTrue(MenuLoreParser.hasRecognisedKey(List.of(
+                "Культура » 1/100",
+                "Бонус » неизвестно"
+        )));
+    }
+
+    @Test
+    void does_not_recognise_a_key_in_an_ordinary_menu_item() {
+        assertFalse(MenuLoreParser.hasRecognisedKey(List.of("Возврат в предыдущее меню")));
+        assertFalse(MenuLoreParser.hasRecognisedKey(List.of()));
+        assertFalse(MenuLoreParser.hasRecognisedKey(null));
     }
 }

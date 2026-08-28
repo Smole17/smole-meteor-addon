@@ -119,6 +119,13 @@ public class FarmHud extends HudElement {
             .build()
     );
 
+    private final Setting<SettingColor> warningColor = sgColors.add(new ColorSetting.Builder()
+            .name("warning-color")
+            .description("Color of the row warning that a crop's display and menu disagree about its income. Every ranking that mixes the two is wrong while that holds, not just the crop named.")
+            .defaultValue(new SettingColor(255, 85, 85))
+            .build()
+    );
+
     private final Setting<Boolean> customScale = sgScale.add(new BoolSetting.Builder()
             .name("custom-scale")
             .description("Uses a scale of its own.")
@@ -223,9 +230,20 @@ public class FarmHud extends HudElement {
         if (showAccount.get() && account != null) {
             String balance = account.balance() == null ? "—" : FarmNumbers.formatMoney(account.balance());
             String income = account.incomePerSecond() == null
-                    ? "—" : FarmNumbers.formatMoney(account.incomePerSecond()) + "/с";
+                    ? "—" : "Доход " + FarmNumbers.formatMoney(account.incomePerSecond()) + "/с";
 
             rows.add(new Row("Баланс " + balance, income, titleColor.get()));
+        }
+
+        // A level's gain is read off the display and a tier's off the menu; the two are only
+        // comparable while both count income the same way. When they diverge every ranking below
+        // that mixes a LEVEL row and a TIER row is wrong, not just for the crop named here — so
+        // this goes above the list rather than staying a debug-only log line, or a default-settings
+        // player sees a confidently ordered ranking built out of numbers that do not agree with
+        // each other, with nothing on screen to say so.
+        List<String> diverging = store.incomeDivergence();
+        if (!diverging.isEmpty()) {
+            rows.add(new Row("⚠ доход расходится", divergingNames(diverging), warningColor.get()));
         }
 
         int shown = 0;
@@ -256,7 +274,7 @@ public class FarmHud extends HudElement {
             locked++;
             boolean stale = now - purchase.seenAt() > staleAfter;
             String value = purchase.requiredLevel() == null ? "заблокировано" : "нужен ур. " + purchase.requiredLevel();
-            if (stale) value += " · " + FarmNumbers.formatDuration((now - purchase.seenAt()) / 1000.0);
+            if (stale) value += " · " + FarmNumbers.formatDuration((now - purchase.seenAt()) / 1000.0) + " назад";
 
             rows.add(new Row(
                     "✗ " + purchase.crop() + " " + purchase.label(),
@@ -277,7 +295,27 @@ public class FarmHud extends HudElement {
         text.append(" · ").append(wait == null ? "—" : wait <= 0 ? "✓" : "~" + FarmNumbers.formatDuration(wait));
 
         long age = now - purchase.seenAt();
-        if (age > staleAfter) text.append(" · ").append(FarmNumbers.formatDuration(age / 1000.0));
+        if (age > staleAfter) text.append(" · ").append(FarmNumbers.formatDuration(age / 1000.0)).append(" назад");
+
+        return text.toString();
+    }
+
+    /**
+     * The crop names for the divergence warning, capped the same as the ranked list below it — a
+     * server rebalance can knock every crop's income out of step at once, and an uncapped list
+     * would blow the row far wider than anything else on the HUD.
+     */
+    private String divergingNames(List<String> crops) {
+        int cap = maxRows.get();
+        StringBuilder text = new StringBuilder();
+
+        int shown = Math.min(cap, crops.size());
+        for (int i = 0; i < shown; i++) {
+            if (i > 0) text.append(", ");
+            text.append(crops.get(i));
+        }
+
+        if (crops.size() > shown) text.append("…");
 
         return text.toString();
     }

@@ -77,6 +77,13 @@ public final class Payback {
      */
     private static Double gain(CropMenuReading menu, double income) {
         if (menu.nextBonus != null) return income / (1 + menu.bonus) * (menu.nextBonus - menu.bonus);
+
+        // No bonus pair, so there is nothing to rescale nextIncome BY — nextIncome only means
+        // anything relative to the lore's own income, and both come from the same read of the
+        // menu. The fresher `income` argument is deliberately unused on this branch: mixing it in
+        // would rescale one side of a self-consistent pair against a baseline the other side was
+        // never measured from, which is not "fresher", it is wrong. The menu's own stale pair is
+        // the only sound choice here.
         if (menu.nextIncome != null) return menu.nextIncome - menu.income;
 
         return null;

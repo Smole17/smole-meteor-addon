@@ -2,6 +2,7 @@ package ru.smole.addon.feature.farm;
 
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -21,6 +22,12 @@ public final class MenuLoreParser {
     private static final Pattern PAIR = Pattern.compile("^(\\d+)\\s*/\\s*(\\d+)$");
     private static final Pattern PERCENT = Pattern.compile("([+-]?\\d+(?:[.,]\\d+)?)\\s*%");
     private static final Pattern INTEGER = Pattern.compile("(\\d+)");
+
+    /** Every key {@link #parse} switches on. Kept beside the switch, not derived from it — Java
+     *  cannot switch on a {@link Set}, so the two must be read together when either changes. */
+    private static final Set<String> KNOWN_KEYS = Set.of(
+            "культура", "прокачка", "бонус", "доход",
+            "след. бонус", "след. доход", "стоимость", "нужен ур. культуры");
 
     private MenuLoreParser() {
     }
@@ -105,6 +112,30 @@ public final class MenuLoreParser {
 
         return new CropMenuReading(name.trim(), level, maxLevel, tier, maxTier,
                 bonus, income, nextBonus, nextIncome, cost, requiredLevel, seenAt);
+    }
+
+    /**
+     * True when at least one line's key is one this parser understands, even though the item as a
+     * whole failed to parse. Most slots in any GUI are not crop upgrades at all — a torch, a
+     * "Закрыть" button, empty glass — and dumping every one of those to the debug log the moment a
+     * single real upgrade goes unreadable would bury the line that matters in noise. This is the
+     * filter {@code Farm.readMenu} uses to log only the slots that at least look like an upgrade.
+     */
+    public static boolean hasRecognisedKey(List<String> lore) {
+        if (lore == null) return false;
+
+        for (String raw : lore) {
+            if (raw == null) continue;
+
+            String line = raw.trim();
+            int separator = separatorIndex(line);
+            if (separator < 0) continue;
+
+            String key = line.substring(0, separator).trim().toLowerCase(Locale.ROOT);
+            if (KNOWN_KEYS.contains(key)) return true;
+        }
+
+        return false;
     }
 
     /** The first of the two separators the lore uses, whichever comes first on the line. */

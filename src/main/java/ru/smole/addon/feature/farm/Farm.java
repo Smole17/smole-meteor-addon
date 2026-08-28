@@ -95,11 +95,13 @@ public class Farm extends Module {
 
     private final FarmStore store = new FarmStore();
     private final List<String> lineBuffer = new ArrayList<>();
+    private final List<String> menuLineBuffer = new ArrayList<>();
 
     private int watchedContainerId = -1;
     private int tickCounter;
     private long lastSave;
     private long lastDebugDump;
+    private long lastMenuDebugDump;
     private boolean loaded;
 
     public Farm() {
@@ -214,6 +216,9 @@ public class Farm extends Module {
             return;
         }
 
+        int unmatched = 0;
+        menuLineBuffer.clear();
+
         for (Slot slot : menu.slots) {
             ItemStack stack = slot.getItem();
             if (stack.isEmpty()) continue;
@@ -225,8 +230,26 @@ public class Farm extends Module {
             for (Component line : lore.lines()) lines.add(BossText.clean(line.getString()));
 
             String name = BossText.clean(stack.getHoverName().getString());
-            store.putMenu(MenuLoreParser.parse(name, lines, now));
+            CropMenuReading reading = MenuLoreParser.parse(name, lines, now);
+            if (reading != null) {
+                store.putMenu(reading);
+                continue;
+            }
+
+            // Most slots in any GUI legitimately are not crop upgrades — buttons, filler glass,
+            // decoration — and dumping every one of those would bury the line that actually
+            // matters. Only an item whose lore contains a key this parser recognises is counted
+            // and, under debug, sampled: that is the "unreadable lore" the debug description
+            // promises, not "any item that failed to parse".
+            if (!MenuLoreParser.hasRecognisedKey(lines)) continue;
+
+            if (debug.get() && unmatched < DEBUG_DUMP_LINES) {
+                menuLineBuffer.add(name + ": " + String.join(" | ", lines));
+            }
+            unmatched++;
         }
+
+        if (unmatched > 0) dumpUnmatchedMenu(now, unmatched);
     }
 
     private void readBossBar(long now) {
@@ -267,6 +290,21 @@ public class Farm extends Module {
         SmoleAddon.LOG.info("[Farm] {} nearby displays did not parse as crops, sample:", count);
 
         for (String sample : lineBuffer) SmoleAddon.LOG.info("[Farm]   \"{}\"", sample);
+    }
+
+    /**
+     * The menu side of the same log {@link #dumpUnmatched} gives the displays. Without it a
+     * rewording of a lore key refuses every reading correctly and quietly — {@code debug}'s own
+     * description promises this log, and a player who turns it on to diagnose a dead menu and
+     * sees only display dumps has no way to tell the menu is the half that broke.
+     */
+    private void dumpUnmatchedMenu(long now, int count) {
+        if (!debug.get() || now - lastMenuDebugDump < DEBUG_DUMP_INTERVAL_MS) return;
+
+        lastMenuDebugDump = now;
+        SmoleAddon.LOG.info("[Farm] {} menu items looked like a crop upgrade but did not parse, sample:", count);
+
+        for (String sample : menuLineBuffer) SmoleAddon.LOG.info("[Farm]   \"{}\"", sample);
     }
 
     private static List<String> clean(String[] raw) {
