@@ -12,6 +12,7 @@ import org.apache.logging.log4j.Logger;
 import ru.smole.addon.feature.*;
 import ru.smole.addon.feature.boss.BossTimer;
 import ru.smole.addon.feature.boss.BossTimerHud;
+import ru.smole.addon.feature.farm.Farm;
 import ru.smole.addon.pathfinder.PathfinderWarmup;
 import ru.smole.addon.protocol.DigPacketFilter;
 import ru.smole.addon.proxy.DualClient;
@@ -50,6 +51,7 @@ public class SmoleAddon extends MeteorAddon {
         Modules.get().add(new NoJumpDelay());
         Modules.get().add(new SmoleBot());
         Modules.get().add(new BossTimer());
+        Modules.get().add(new Farm());
         Modules.get().add(new DualClient());
 
         Hud.get().register(BossTimerHud.INFO);
