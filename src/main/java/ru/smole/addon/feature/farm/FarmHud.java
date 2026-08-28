@@ -86,7 +86,7 @@ public class FarmHud extends HudElement {
 
     private final Setting<SettingColor> nameColor = sgColors.add(new ColorSetting.Builder()
             .name("name-color")
-            .description("Color of the purchase.")
+            .description("Color of a row whose affordability is unknown because the money panel has not been read.")
             .defaultValue(new SettingColor(255, 255, 255))
             .build()
     );
@@ -223,7 +223,7 @@ public class FarmHud extends HudElement {
         if (showAccount.get() && account != null) {
             String balance = account.balance() == null ? "—" : FarmNumbers.formatMoney(account.balance());
             String income = account.incomePerSecond() == null
-                    ? "" : FarmNumbers.formatMoney(account.incomePerSecond()) + "/с";
+                    ? "—" : FarmNumbers.formatMoney(account.incomePerSecond()) + "/с";
 
             rows.add(new Row("Баланс " + balance, income, titleColor.get()));
         }
@@ -238,27 +238,35 @@ public class FarmHud extends HudElement {
 
             shown++;
             boolean stale = now - purchase.seenAt() > staleAfter;
+            Double wait = Payback.secondsUntilAffordable(purchase.cost(), account);
 
             rows.add(new Row(
                     shown + ". " + purchase.crop() + " " + purchase.label(),
-                    value(purchase, account, now, staleAfter),
-                    stale ? staleColor.get() : color(purchase, account)));
+                    value(purchase, wait, now, staleAfter),
+                    stale ? staleColor.get() : color(wait)));
         }
 
+        // A locked Purchase's seenAt is the menu reading it came from, which can be days old off
+        // disk — the same staleness a buyable row would carry must not silently vanish just
+        // because the row is locked, or a stale gate figure reads as freshly scanned.
         for (Purchase purchase : ranked) {
             if (!purchase.locked()) continue;
             if (locked >= maxLockedRows.get()) break;
 
             locked++;
+            boolean stale = now - purchase.seenAt() > staleAfter;
+            String value = purchase.requiredLevel() == null ? "заблокировано" : "нужен ур. " + purchase.requiredLevel();
+            if (stale) value += " · " + FarmNumbers.formatDuration((now - purchase.seenAt()) / 1000.0);
+
             rows.add(new Row(
                     "✗ " + purchase.crop() + " " + purchase.label(),
-                    purchase.requiredLevel() == null ? "заблокировано" : "нужен ур. " + purchase.requiredLevel(),
-                    lockedColor.get()));
+                    value,
+                    stale ? staleColor.get() : lockedColor.get()));
         }
     }
 
     /** Price, payback, when it can be afforded, and the reading's age once it has gone stale. */
-    private String value(Purchase purchase, AccountReading account, long now, long staleAfter) {
+    private String value(Purchase purchase, Double wait, long now, long staleAfter) {
         StringBuilder text = new StringBuilder()
                 .append(FarmNumbers.formatMoney(purchase.cost()))
                 .append(" · ")
@@ -266,7 +274,6 @@ public class FarmHud extends HudElement {
 
         // A dash rather than nothing: an unknown balance and an affordable price must not look
         // the same, or the absence of the money panel reads as "you can buy this".
-        Double wait = Payback.secondsUntilAffordable(purchase.cost(), account);
         text.append(" · ").append(wait == null ? "—" : wait <= 0 ? "✓" : "~" + FarmNumbers.formatDuration(wait));
 
         long age = now - purchase.seenAt();
@@ -275,9 +282,7 @@ public class FarmHud extends HudElement {
         return text.toString();
     }
 
-    private Color color(Purchase purchase, AccountReading account) {
-        Double wait = Payback.secondsUntilAffordable(purchase.cost(), account);
-
+    private Color color(Double wait) {
         if (wait == null) return nameColor.get();
         return wait <= 0 ? affordableColor.get() : waitingColor.get();
     }

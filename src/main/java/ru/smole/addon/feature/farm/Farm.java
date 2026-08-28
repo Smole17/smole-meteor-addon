@@ -192,7 +192,10 @@ public class Farm extends Module {
                 continue;
             }
 
-            if (unmatched++ < DEBUG_DUMP_LINES) lineBuffer.add(String.join(" | ", lines));
+            // The join is real work, paid per unmatched display, every scan interval — skip it
+            // unless debug is on to actually read the sample it builds.
+            if (debug.get() && unmatched < DEBUG_DUMP_LINES) lineBuffer.add(String.join(" | ", lines));
+            unmatched++;
         }
 
         if (unmatched > 0) dumpUnmatched(now, unmatched);

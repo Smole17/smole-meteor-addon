@@ -51,6 +51,15 @@ public final class FarmStorage {
             List<CropState> states = GSON.fromJson(reader, STATE_LIST);
             store.replaceAll(states);
         } catch (IOException | JsonParseException e) {
+            // Deliberately the supertype, not JsonSyntaxException as in the sibling
+            // BossTimerStorage. Gson's declared contract for fromJson is
+            // "throws JsonIOException, JsonSyntaxException", and JsonIOException is a sibling of
+            // JsonSyntaxException under JsonParseException that the narrow catch would miss.
+            // Decompiling the Gson version this project resolves (2.14.0) shows every failure
+            // path here — including an IOException thrown by the underlying Reader — is wrapped
+            // into JsonSyntaxException before it reaches this catch, so narrowing it and rerunning
+            // the tests left all three passing: nothing observed reaches the branch this guards
+            // against, and no test can currently tell the two catches apart.
             LOG.warn("Failed to load farm state from {}", file, e);
         }
     }
