@@ -221,10 +221,14 @@ public class PathExecutor {
         float playerYaw = ServerAim.yaw(mc.player.getYRot());
         float yawDiff = Mth.wrapDegrees(targetYaw - playerYaw);
 
-        // Which keys carry the body toward the waypoint right now, whatever the head is
-        // doing. Minecraft movement is digital — KeyboardInput builds PlayerInput straight
-        // from the raw key states — so the eight WASD octants relative to the body yaw are
-        // the only travel directions that exist, and WalkSteerPolicy picks the nearest.
+        // Which keys carry the body toward the waypoint right now. Minecraft movement is
+        // digital — KeyboardInput builds PlayerInput straight from the raw key states — so
+        // the eight WASD octants are the only travel directions that exist, and
+        // WalkSteerPolicy picks the octant nearest the frame the body actually travels in:
+        // the aim frame in Silent, where LocalPlayerMixin.smoleMoveFix rotates the keys to
+        // it, and the body's own yaw in Client, where that is the same frame because the
+        // miner writes the player directly. yawDiff above is measured against that frame
+        // for exactly that reason.
         //
         // This replaces a hand-rolled blend whose float magnitudes (0.3 / 1.0) applyMovement
         // discarded at a 0.1 threshold anyway, a dead branch that stood still past 135
