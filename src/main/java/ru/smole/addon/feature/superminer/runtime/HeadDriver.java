@@ -54,7 +54,6 @@ public final class HeadDriver {
     public float aimTremorScale = 1f;
     private float lastMiningYaw, lastMiningPitch;
     private float sentYaw, sentPitch;
-    private boolean sentValid = false;
 
     public long lastSweepFrameMs = Long.MIN_VALUE;
     private final RotationJitter rotJitter = new RotationJitter(new Random());
@@ -118,7 +117,6 @@ public final class HeadDriver {
         driveRotation = false;
         cameraOwned = false;
         aimRefValid = false;
-        sentValid = false;
         gazeHolding = false;
         clearRetarget();
         rotJitter.reset();
@@ -140,8 +138,10 @@ public final class HeadDriver {
     }
 
     public void restoreOnDeactivate() {
+        // Also called from SuperMiner.onDeactivate() right after this method returns.
+        // release() only clears a flag, so the double call is deliberate and
+        // idempotent, not an ordering dependency — do not "deduplicate" it away.
         ServerAim.release();
-        sentValid = false;
         if (cfg.silent()) {
             cameraOwned = false;
             return;
@@ -305,9 +305,16 @@ public final class HeadDriver {
                 : Mth.clamp(appliedPitch, -AimSafety.PITCH_LIMIT, AimSafety.PITCH_LIMIT);
         }
 
+        // In Silent the origin must be the last PUBLISHED angle, never the player's —
+        // the player never moves, so reading it would freeze the origin and the slew/GCD
+        // math below would round the same delta every frame (GcdQuantizerFrozenOriginTest).
+        // ServerAim.active() is true exactly when our own last publish is still the angle
+        // on the wire; any release (stand-down, deactivate, mode switch) re-seeds the
+        // origin from the player, which is what the server actually last saw.
         boolean silent = cfg.silent();
-        float originYaw = silent && sentValid ? sentYaw : mc.player.getYRot();
-        float originPitch = silent && sentValid ? sentPitch : mc.player.getXRot();
+        boolean published = silent && ServerAim.active();
+        float originYaw = published ? sentYaw : mc.player.getYRot();
+        float originPitch = published ? sentPitch : mc.player.getXRot();
 
         float dtRot = lastRotFrameMs == Long.MIN_VALUE ? 0f
             : Math.max(0f, (now - lastRotFrameMs) / 1000f);
@@ -332,7 +339,6 @@ public final class HeadDriver {
             Rotations.serverPitch = appliedPitch;
             sentYaw = appliedYaw;
             sentPitch = appliedPitch;
-            sentValid = true;
         } else {
             mc.player.setYRot(appliedYaw);
             mc.player.setXRot(appliedPitch);

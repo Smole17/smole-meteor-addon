@@ -234,6 +234,9 @@ public class SuperMiner extends Module {
         scanner.blocks.clear();
         scanner.blockSet.clear();
         head.restoreOnDeactivate();
+        // restoreOnDeactivate() already released ServerAim; release() only clears a
+        // flag, so calling it again here is deliberate and idempotent, not an ordering
+        // dependency between the two methods — keep both if either one changes.
         ServerAim.release();
         if (failsafeLayer != null) failsafeLayer.reset();
         failsafeCommandRunner.onDeactivate();
