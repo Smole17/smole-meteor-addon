@@ -343,7 +343,7 @@ public final class PathPilot {
     private BlockPos faceAhead(float steerErrorDeg) {
         if (mc.player == null) return null;
         return mc.player.blockPosition()
-            .relative(Direction.fromYRot(mc.player.getYRot() + steerErrorDeg));
+            .relative(Direction.fromYRot(ServerAim.yaw(mc.player.getYRot()) + steerErrorDeg));
     }
 
     private BlockPos findMiningPosition(BlockPos target) {

@@ -19,6 +19,7 @@ import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientboundPlayerPositionPacket;
 import net.minecraft.network.protocol.game.ClientboundPlayerRotationPacket;
 import net.minecraft.world.entity.Relative;
+import ru.smole.addon.feature.superminer.runtime.ServerAim;
 
 public final class SuperMinerFailsafe {
 
@@ -189,8 +190,8 @@ public final class SuperMinerFailsafe {
             return null;
         }
 
-        float curYaw = player.getYRot();
-        float curPitch = player.getXRot();
+        float curYaw = ServerAim.yaw(player.getYRot());
+        float curPitch = ServerAim.pitch(player.getXRot());
         double curX = player.getX(), curY = player.getY(), curZ = player.getZ();
 
         String worldKey = mc.level == null ? null : mc.level.dimension().identifier().toString();

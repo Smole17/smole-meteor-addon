@@ -59,7 +59,8 @@ public final class Walker {
         float targetYaw = (float) Math.toDegrees(Math.atan2(dz, dx)) - 90f;
         head.turnTowardWalk(targetYaw, target.getY() + 1.0, horizontalDist, horizontalDist);
 
-        float steerErr = SweepAimController.wrapDegrees(targetYaw - mc.player.getYRot());
+        float steerErr = SweepAimController.wrapDegrees(
+            targetYaw - ServerAim.yaw(mc.player.getYRot()));
         WalkSteerPolicy.Steer steer = WalkSteerPolicy.steer(steerErr);
 
         if (stepHop.advance(mc.player.onGround(), playerPos.getY()) == HopArc.Phase.FLYING) {
@@ -109,7 +110,7 @@ public final class Walker {
 
             float detourYaw = WalkSteerPolicy.bearingOf(detour.getStepX(), detour.getStepZ());
             pressSteer(WalkSteerPolicy.steer(
-                SweepAimController.wrapDegrees(detourYaw - mc.player.getYRot())));
+                SweepAimController.wrapDegrees(detourYaw - ServerAim.yaw(mc.player.getYRot()))));
             return;
         }
 

@@ -203,7 +203,7 @@ public final class AscentGovernor {
     }
 
     private Direction[] routeOrder() {
-        Direction facing = Direction.fromYRot(mc.player.getYRot());
+        Direction facing = Direction.fromYRot(ServerAim.yaw(mc.player.getYRot()));
         return new Direction[] {
             facing,
             facing.getClockWise(),

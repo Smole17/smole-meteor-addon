@@ -1044,7 +1044,7 @@ public final class MinerStateMachine {
             headStillThisTick = false;
             return;
         }
-        float yaw = mc.player.getYRot(), pitch = mc.player.getXRot();
+        float yaw = ServerAim.yaw(mc.player.getYRot()), pitch = ServerAim.pitch(mc.player.getXRot());
         if (haveLastLook) {
             double step = Math.hypot(Mth.wrapDegrees(yaw - lastLookYaw), pitch - lastLookPitch);
             headStillThisTick = step < MinerDiagnostics.HEAD_STILL_DEG;
@@ -1289,7 +1289,8 @@ public final class MinerStateMachine {
         diag.aimDy = aim.getY() - feet.getY();
         diag.aimDz = aim.getZ() - feet.getZ();
         diag.aimOffDeg = AimConditioningPolicy.screenAngle(
-            mc.player.getYRot(), mc.player.getXRot(), head.rotTargetYaw, head.rotTargetPitch);
+            ServerAim.yaw(mc.player.getYRot()), ServerAim.pitch(mc.player.getXRot()),
+            head.rotTargetYaw, head.rotTargetPitch);
         diag.aimOwnColumn = head.ownColumn(aim);
     }
 
@@ -1348,7 +1349,7 @@ public final class MinerStateMachine {
             return;
         }
         WalkSteerPolicy.Steer s = WalkSteerPolicy.steer(
-            SweepAimController.wrapDegrees(bearing - mc.player.getYRot()));
+            SweepAimController.wrapDegrees(bearing - ServerAim.yaw(mc.player.getYRot())));
         mc.options.keyUp.setDown(s.forward());
         mc.options.keyDown.setDown(s.back());
         mc.options.keyLeft.setDown(s.strafe() < 0);
@@ -1404,7 +1405,7 @@ public final class MinerStateMachine {
         }
 
         WalkSteerPolicy.Steer st = WalkSteerPolicy.steer(
-            SweepAimController.wrapDegrees(bearing - mc.player.getYRot()));
+            SweepAimController.wrapDegrees(bearing - ServerAim.yaw(mc.player.getYRot())));
         mc.options.keyUp.setDown(st.forward());
         mc.options.keyDown.setDown(st.back());
         mc.options.keyLeft.setDown(st.strafe() < 0);
@@ -1518,7 +1519,7 @@ public final class MinerStateMachine {
 
     private void driveHopKeys() {
         WalkSteerPolicy.Steer s = WalkSteerPolicy.steer(
-            SweepAimController.wrapDegrees(stepHopBearing - mc.player.getYRot()));
+            SweepAimController.wrapDegrees(stepHopBearing - ServerAim.yaw(mc.player.getYRot())));
         mc.options.keyUp.setDown(s.forward());
         mc.options.keyDown.setDown(s.back());
         mc.options.keyLeft.setDown(s.strafe() < 0);
@@ -1545,7 +1546,7 @@ public final class MinerStateMachine {
         double dz = lad.getZ() + 0.5 - mc.player.getZ();
         float bearing = (float) Math.toDegrees(Math.atan2(-dx, dz));
         WalkSteerPolicy.Steer out = WalkSteerPolicy.steer(
-            SweepAimController.wrapDegrees(bearing - mc.player.getYRot()));
+            SweepAimController.wrapDegrees(bearing - ServerAim.yaw(mc.player.getYRot())));
         mc.options.keyUp.setDown(out.forward());
         mc.options.keyDown.setDown(out.back());
         mc.options.keyLeft.setDown(out.strafe() < 0);
@@ -1565,7 +1566,7 @@ public final class MinerStateMachine {
         if (mc.player != null && LadderSlidePolicy.arrest(mc.player.onClimbable(),
                 mc.player.onGround(), mc.player.getDeltaMovement().y)) {
             WalkSteerPolicy.Steer out = WalkSteerPolicy.steer(
-                SweepAimController.wrapDegrees(creepBearing() - mc.player.getYRot()));
+                SweepAimController.wrapDegrees(creepBearing() - ServerAim.yaw(mc.player.getYRot())));
             mc.options.keyUp.setDown(out.forward());
             mc.options.keyDown.setDown(out.back());
             mc.options.keyLeft.setDown(out.strafe() < 0);
@@ -1594,7 +1595,7 @@ public final class MinerStateMachine {
         if (wall && paced && !shallow && cfg.diagnostics.get()) diag.deepDropHolds++;
         if (creep) {
             WalkSteerPolicy.Steer steer = WalkSteerPolicy.steer(
-                SweepAimController.wrapDegrees(driveBearing - mc.player.getYRot()));
+                SweepAimController.wrapDegrees(driveBearing - ServerAim.yaw(mc.player.getYRot())));
             mc.options.keyUp.setDown(steer.forward());
             mc.options.keyDown.setDown(steer.back());
             mc.options.keyLeft.setDown(steer.strafe() < 0);
@@ -1954,7 +1955,7 @@ public final class MinerStateMachine {
 
     private float creepBearing() {
         if (sweepFaceValid) return sweepFaceYaw;
-        return mc.player == null ? 0f : mc.player.getYRot();
+        return mc.player == null ? 0f : ServerAim.yaw(mc.player.getYRot());
     }
 
     private boolean inSweepCone(SweepAimController.Candidate c) {

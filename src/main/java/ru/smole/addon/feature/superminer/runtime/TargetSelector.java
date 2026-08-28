@@ -525,7 +525,7 @@ public final class TargetSelector {
         if (playerPos.getY() - pos.getY() != 1) return false;
         double dx = pos.getX() + 0.5 - mc.player.getX();
         double dz = pos.getZ() + 0.5 - mc.player.getZ();
-        double yawRad = Math.toRadians(mc.player.getYRot());
+        double yawRad = Math.toRadians(ServerAim.yaw(mc.player.getYRot()));
         double forward = dx * -Math.sin(yawRad) + dz * Math.cos(yawRad);
         return StepDownPolicy.inPath(forward, Math.sqrt(dx * dx + dz * dz));
     }

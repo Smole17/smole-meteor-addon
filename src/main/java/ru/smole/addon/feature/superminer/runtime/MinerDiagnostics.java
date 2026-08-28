@@ -396,7 +396,7 @@ public final class MinerDiagnostics {
             if (!onGround) airTicks++;
             if (wasOnGround && !onGround) takeoffs++;
             wasOnGround = onGround;
-            float y = mc.player.getYRot(), p = mc.player.getXRot();
+            float y = ServerAim.yaw(mc.player.getYRot()), p = ServerAim.pitch(mc.player.getXRot());
             if (!havePitchRange) {
                 pitchMin = pitchMax = p;
                 havePitchRange = true;

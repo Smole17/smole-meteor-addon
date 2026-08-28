@@ -164,7 +164,7 @@ public final class PositionBreaker {
             aspect = mc.getWindow().getWidth() / (double) mc.getWindow().getHeight();
         }
         return ScreenAimPolicy.onScreen(
-            mc.player.getYRot(), mc.player.getXRot(),
+            ServerAim.yaw(mc.player.getYRot()), ServerAim.pitch(mc.player.getXRot()),
             pos.getX() + 0.5 - eye.x, pos.getY() + 0.5 - eye.y, pos.getZ() + 0.5 - eye.z,
             mc.options.fov().get(), aspect, margin);
     }
