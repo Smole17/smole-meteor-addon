@@ -1,0 +1,87 @@
+package ru.smole.addon.feature.farm;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.List;
+
+import org.junit.jupiter.api.Test;
+
+class MenuLoreParserTest {
+
+    /** The pumpkin entry of "Прокачки · Обычный мир", exactly as its tooltip reads. */
+    @Test
+    void reads_the_pumpkin_entry() {
+        CropMenuReading reading = MenuLoreParser.parse("Тыква", List.of(
+                "Увеличивает доход культуры",
+                "Культура » 1/100",
+                "Бонус » +0%",
+                "Доход » $600/сек",
+                "Прокачка » 0/5",
+                "След. бонус: +30%",
+                "След. доход: $780/сек",
+                "Нужен ур. культуры: 10 ✗",
+                "Стоимость: $1B",
+                "➤ Прокачать"
+        ), 1_000L);
+
+        assertEquals("Тыква", reading.crop);
+        assertEquals(1, reading.level);
+        assertEquals(100, reading.maxLevel);
+        assertEquals(0, reading.tier);
+        assertEquals(5, reading.maxTier);
+        assertEquals(0.0, reading.bonus);
+        assertEquals(600.0, reading.income);
+        assertEquals(0.30, reading.nextBonus, 1e-9);
+        assertEquals(780.0, reading.nextIncome);
+        assertEquals(1_000_000_000.0, reading.upgradeCost);
+        assertEquals(10, reading.requiredLevel);
+        assertEquals(1_000L, reading.seenAt);
+        assertFalse(reading.maxed());
+    }
+
+    @Test
+    void reads_an_entry_whose_level_gate_is_already_met() {
+        CropMenuReading reading = MenuLoreParser.parse("Пшеница", List.of(
+                "Культура » 100/100",
+                "Бонус » +30%",
+                "Доход » $287.85K/сек",
+                "Прокачка » 1/5",
+                "След. бонус: +60%",
+                "След. доход: $442.85K/сек",
+                "Нужен ур. культуры: 20 ✓",
+                "Стоимость: $4B"
+        ), 2_000L);
+
+        assertEquals(1, reading.tier);
+        assertEquals(0.30, reading.bonus, 1e-9);
+        assertEquals(20, reading.requiredLevel);
+        assertEquals(4_000_000_000.0, reading.upgradeCost);
+    }
+
+    @Test
+    void reads_a_maxed_tier_as_having_nothing_left_to_buy() {
+        CropMenuReading reading = MenuLoreParser.parse("Картофель", List.of(
+                "Культура » 60/100",
+                "Бонус » +150%",
+                "Доход » $50K/сек",
+                "Прокачка » 5/5"
+        ), 3_000L);
+
+        assertEquals(5, reading.tier);
+        assertEquals(5, reading.maxTier);
+        assertEquals(1.50, reading.bonus, 1e-9);
+        assertNull(reading.upgradeCost);
+        assertNull(reading.requiredLevel);
+        assertTrue(reading.maxed());
+    }
+
+    @Test
+    void rejects_items_that_are_not_crop_upgrades() {
+        assertNull(MenuLoreParser.parse("Закрыть", List.of("Возврат в предыдущее меню"), 0L));
+        assertNull(MenuLoreParser.parse("", List.of("Культура » 1/100", "Доход » $600/сек", "Прокачка » 0/5"), 0L));
+        assertNull(MenuLoreParser.parse("Тыква", List.of(), 0L));
+    }
+}
