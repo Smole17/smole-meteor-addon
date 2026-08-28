@@ -20,6 +20,7 @@ import net.minecraft.world.level.block.Block;
 import ru.smole.addon.feature.superminer.AimCorrection;
 import ru.smole.addon.feature.superminer.ListMode;
 import ru.smole.addon.feature.superminer.MineMode;
+import ru.smole.addon.feature.superminer.RotationMode;
 import ru.smole.addon.feature.superminer.SweepPattern;
 import ru.smole.addon.feature.superminer.failsafe.FailsafeReaction;
 import ru.smole.addon.feature.superminer.failsafe.ReactionOverride;
@@ -66,6 +67,7 @@ public final class MinerSettings {
    public final Setting<BlockPos> pos1;
    public final Setting<BlockPos> pos2;
    public final Setting<Boolean> rotate;
+   public final Setting<RotationMode> rotationMode;
    public final Setting<Double> rotationSpeed;
    public final Setting<Double> maxTurnSpeed;
    public final Setting<Double> minPitch;
@@ -358,6 +360,13 @@ public final class MinerSettings {
             .defaultValue(true)
             .build()
         );
+        rotationMode = sgRotation.add(new EnumSetting.Builder<RotationMode>()
+            .name("rotation-mode")
+            .description("Client = the miner turns the player: the camera follows and vanilla breaks whatever the crosshair is on. Silent = the aim leaves only in the movement packet, the camera stays yours, and the miner drives the break itself. Client is the default because only the server can say whether Silent's packet stream reads as human.")
+            .defaultValue(RotationMode.Client)
+            .visible(rotate::get)
+            .build()
+        );
         rotationSpeed = sgRotation.add(new DoubleSetting.Builder()
             .name("rotation-speed")
             .description("Walking/returning turn speed (degrees per tick). Mining now uses the time-based transition below.")
@@ -639,4 +648,8 @@ public final class MinerSettings {
       return this.compiledFailsafeKeywords;
    }
 
+   /** True while the miner owns the outgoing rotation instead of the player's. */
+   public boolean silent() {
+      return rotate.get() && rotationMode.get() == RotationMode.Silent;
+   }
 }
