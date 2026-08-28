@@ -127,7 +127,7 @@ public final class Walker {
     public TravelGaitPolicy.Gait travelGait(double distToDestination, float steerErrDeg) {
         boolean onGround = mc.player.onGround();
         ClimbProbe.Ahead ahead = ClimbProbe.probe(mc.level, mc.player.blockPosition(),
-            Direction.fromYRot(mc.player.getYRot() + steerErrDeg));
+            Direction.fromYRot(ServerAim.yaw(mc.player.getYRot()) + steerErrDeg));
         double hopDist = cfg.sprintJumpDistance.get();
         if (onGround && hopDist > 0 && distToDestination > hopDist) travelHopIndex++;
         return TravelGaitPolicy.decide(distToDestination, steerErrDeg, onGround,
