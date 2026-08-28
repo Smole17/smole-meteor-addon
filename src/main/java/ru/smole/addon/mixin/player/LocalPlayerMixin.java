@@ -1,9 +1,13 @@
 package ru.smole.addon.mixin.player;
 
 import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.world.phys.Vec2;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.Redirect;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+import ru.smole.addon.feature.superminer.MoveFixPolicy;
 import ru.smole.addon.feature.superminer.runtime.ServerAim;
 
 /**
@@ -46,5 +50,28 @@ public abstract class LocalPlayerMixin {
         expect = 4) // warn if a 26.x refactor changes the number of call sites
     private float smoleServerPitch(LocalPlayer self) {
         return ServerAim.pitch(self.getXRot());
+    }
+
+    /**
+     * MoveFix: walk where the aim points, not where the camera does.
+     *
+     * <p>26.2 derives movement from {@code modifyInput(input.getMoveVector())} inside
+     * {@code applyInput}, and sends the raw key presses separately in
+     * {@code ServerboundPlayerInputPacket}. Rotating the vector here — and only here —
+     * leaves the keys honest while the walk follows the silent yaw, so the server's
+     * reconstruction matches the positions it receives. See {@link MoveFixPolicy}.
+     */
+    @Inject(method = "modifyInput", at = @At("RETURN"), cancellable = true)
+    private void smoleMoveFix(Vec2 input, CallbackInfoReturnable<Vec2> cir) {
+        if (!ServerAim.active()) return;
+
+        Vec2 out = cir.getReturnValue();
+        if (out == null || (out.x == 0f && out.y == 0f)) return;
+
+        LocalPlayer self = (LocalPlayer) (Object) this;
+        float delta = ServerAim.yaw(self.getYRot()) - self.getYRot();
+        MoveFixPolicy.Move fixed = MoveFixPolicy.rotate(out.x, out.y, delta);
+
+        cir.setReturnValue(new Vec2(fixed.strafe(), fixed.forward()));
     }
 }
