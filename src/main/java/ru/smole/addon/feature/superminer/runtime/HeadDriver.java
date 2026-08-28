@@ -340,6 +340,10 @@ public final class HeadDriver {
             sentYaw = appliedYaw;
             sentPitch = appliedPitch;
         } else {
+            // rotation-mode is a live setting: a Silent -> Client flip mid-run must hand
+            // the outgoing rotation back rather than assume ServerAim never took it, or
+            // LocalPlayerMixin keeps overriding every packet with the last published angle.
+            if (ServerAim.active()) ServerAim.release();
             mc.player.setYRot(appliedYaw);
             mc.player.setXRot(appliedPitch);
             mc.player.setOldRot();

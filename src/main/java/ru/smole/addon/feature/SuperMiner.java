@@ -565,6 +565,8 @@ public class SuperMiner extends Module {
     @EventHandler
     private void onGameLeft(GameLeftEvent event) {
         notifications.onGameLeft();
+        // The aim must not outlive the world it was published for.
+        ServerAim.release();
     }
 
     @EventHandler
