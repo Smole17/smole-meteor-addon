@@ -69,8 +69,9 @@ public abstract class LocalPlayerMixin {
         if (out == null || (out.x == 0f && out.y == 0f)) return;
 
         LocalPlayer self = (LocalPlayer) (Object) this;
-        float delta = ServerAim.yaw(self.getYRot()) - self.getYRot();
-        MoveFixPolicy.Move fixed = MoveFixPolicy.rotate(out.x, out.y, delta);
+        float clientYaw = self.getYRot();
+        float serverYaw = ServerAim.yaw(clientYaw);
+        MoveFixPolicy.Move fixed = MoveFixPolicy.rotate(out.x, out.y, serverYaw, clientYaw);
 
         cir.setReturnValue(new Vec2(fixed.strafe(), fixed.forward()));
     }

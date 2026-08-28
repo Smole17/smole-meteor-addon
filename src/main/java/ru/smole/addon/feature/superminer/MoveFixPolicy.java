@@ -10,7 +10,10 @@ package ru.smole.addon.feature.superminer;
  * mismatch. Rotating the input by the difference makes the two identical — the keys stay
  * honest, and the movement is the one the server expects.
  *
- * <p>The matrix is vanilla's own, from {@code LivingEntity.getInputVector}.
+ * <p>The matrix is vanilla's own, from {@code LivingEntity.getInputVector}. The angles are
+ * taken separately, not pre-subtracted, so the sign of {@code serverYaw - clientYaw} is a
+ * property this class computes and a test can pin — not an operand order the caller has to
+ * get right on its own.
  */
 public final class MoveFixPolicy {
 
@@ -19,10 +22,14 @@ public final class MoveFixPolicy {
     /** An input vector as vanilla holds it: x is strafe, y (here: forward) is forward. */
     public record Move(float strafe, float forward) {}
 
-    public static Move rotate(float strafe, float forward, float deltaDeg) {
+    /**
+     * @param serverYaw the rotation the server holds — {@code ServerAim}'s silent yaw
+     * @param clientYaw the rotation vanilla would otherwise derive movement from
+     */
+    public static Move rotate(float strafe, float forward, float serverYaw, float clientYaw) {
         if (strafe == 0f && forward == 0f) return new Move(strafe, forward);
 
-        double delta = Math.toRadians(deltaDeg);
+        double delta = Math.toRadians(serverYaw - clientYaw);
         float sin = (float) Math.sin(delta);
         float cos = (float) Math.cos(delta);
 
