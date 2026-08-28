@@ -72,7 +72,7 @@ silently depend on it, and each needs its own answer:
 | `runtime/SilentBreaker` | drives `MultiPlayerGameMode` at the miner's own target and face |
 | `MoveFixPolicy` | pure 2D rotation of the input vector between the aim frame and the camera frame |
 | `SilentBreakPolicy` | pure decision: start, continue, or abort, given the target and what is already in flight |
-| `ManualTakeoverPolicy` | pure decision: which manual input pauses the miner, per mode |
+| `BreakGatePolicy` | existing; gains the mode, so the cursor-grab blocker applies to `Client` only |
 
 ## The aim source
 
@@ -81,12 +81,18 @@ public final class ServerAim {
     private static volatile boolean active;
     private static volatile float yaw, pitch;
 
-    public static float yaw();      // active ? yaw : mc.player.getYRot()
-    public static float pitch();    // active ? pitch : mc.player.getXRot()
+    public static boolean active();
+    public static float yaw(float fallback);    // active ? yaw : fallback
+    public static float pitch(float fallback);
     public static void publish(float yaw, float pitch);
-    public static void release();   // Silent off, module off, world left
+    public static void release();               // Silent off, module off, stand down
 }
 ```
+
+The fallback is a parameter rather than a read of `mc.player` inside the class,
+so call sites read `ServerAim.yaw(mc.player.getYRot())` and the class itself
+carries no Minecraft dependency — which is what makes it testable headlessly,
+the same bargain every policy class in this package makes.
 
 `active` is set only while the module is on **and** the mode is `Silent`. With
 it false every accessor returns the player's own rotation, which is what the
@@ -202,11 +208,25 @@ from the same stream that the server sees, so those reads, plus
 and `ManualObserver`'s head-travel statistics, all move to `ServerAim`. Read
 against a free camera they would report interventions that never happened.
 
-Manual takeover changes meaning in Silent, because the mouse is no longer
-contested: moving it is no longer evidence that a human took over. Keys — attack,
-WASD, use — and an open screen still pause the miner. The rule moves into
-`ManualTakeoverPolicy` so both modes are covered by tests rather than by
-reading the call sites.
+Two behaviours change, and neither is the one "manual takeover" suggests: there
+is no mouse-movement pause in the code today, because the miner owns the camera
+and nothing contests it.
+
+**The failsafe must be able to stop the aim.** When the server force-rotates the
+player, `holdsControl` goes true — through `cameraFreeUntilMs` — and
+`SuperMiner.standDown()` runs (`SuperMiner.java:305,470`). In `Client` mode that
+is enough: the miner stops writing the player and the server's rotation stands.
+In Silent, publishing would continue and every packet would revert what the
+server just did, so `RotationProbe` could never observe whether the forced angle
+persisted. `standDown()` and `onDeactivate()` therefore call
+`ServerAim.release()`.
+
+**The cursor-grab gate stops applying.** `BreakGatePolicy` refuses to break
+while the mouse is not grabbed (`BreakGatePolicy.java:41`) because vanilla's
+`continueAttack` is driven by the attack key and does nothing ungrabbed. In
+Silent the miner calls the game mode directly, so the grab is irrelevant and the
+gate would only invent a blocker that is not there. The rule becomes
+mode-aware, in the policy, under test.
 
 ## Testing
 
@@ -216,8 +236,8 @@ Following the existing shape — the decision is a pure class, the driver is thi
 |---|---|
 | `MoveFixPolicyTest` | identity when the angles agree; 90° and 180° cases; diagonals; that a pure strafe stays a strafe |
 | `SilentBreakPolicyTest` | start on a new target, continue on the same one, abort on a change, abort on release |
-| `ManualTakeoverPolicyTest` | the mouse pauses in `Client` and not in `Silent`; keys and screens pause in both |
-| `ServerAimTest` | falls back to the player's rotation while inactive; publishes and releases |
+| `BreakGatePolicyTest` | an ungrabbed cursor blocks in `Client` and not in `Silent`; every other blocker keeps its order |
+| `ServerAimTest` | returns the fallback while inactive; publishes, holds, and releases |
 | `MixinTargetNamesTest` | `sendPosition`, `modifyInput`, `getYRot`, `getXRot` exist on the 26.2 classes |
 
 The name test matters more than usual here: `sendPosition` and `modifyInput` are
