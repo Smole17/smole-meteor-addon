@@ -114,7 +114,10 @@ class FarmStoreTest {
 
     /**
      * The stored display name is what the HUD renders, so it must stay the first-seen spelling
-     * rather than the lowercased map key or whatever spelling arrived later.
+     * rather than the lowercased map key or whatever spelling arrived later. Also asserts the two
+     * spellings land on one entry — without the key fix these fork into two, and {@code "Тыква"}
+     * would still (vacuously) sort first by insertion order, so the size check is what makes this
+     * test actually discriminate.
      */
     @Test
     void the_first_seen_spelling_is_kept_as_the_crop_name() {
@@ -122,6 +125,7 @@ class FarmStoreTest {
         store.putDisplay(new CropDisplayReading("Тыква", 1, 100, 600, 1_800.0, 150_820_000.0, 1_000L));
         store.putMenu(new CropMenuReading(" тыква ", 1, 100, 0, 5, 0.0, 600, 0.30, 780.0, 1e9, 10, 1_000L));
 
+        assertEquals(1, store.snapshot().size());
         assertEquals("Тыква", store.snapshot().getFirst().crop);
     }
 
@@ -156,5 +160,55 @@ class FarmStoreTest {
 
         assertEquals(1, store.snapshot().size());
         assertEquals(5, store.snapshot().getFirst().menu.maxTier);
+    }
+
+    /**
+     * Reproduces the regression exactly: a save file written before the key fix can legitimately
+     * hold two forked entries for one crop under different spellings, each carrying only one
+     * reading. Loading it must MERGE them into one entry carrying both readings — not let the
+     * second entry replace the first outright, which used to silently drop whichever reading only
+     * the first entry carried and disabled divergence detection for the crop.
+     */
+    @Test
+    void a_legacy_file_with_two_forked_entries_merges_into_one_with_both_readings() {
+        FarmStore store = new FarmStore();
+
+        CropState first = new CropState("Тыква");
+        first.display = new CropDisplayReading("Тыква", 1, 100, 600, 1_800.0, 150_820_000.0, 1_000L);
+
+        CropState second = new CropState(" тыква ");
+        second.menu = new CropMenuReading(" тыква ", 1, 100, 0, 5, 0.0, 900, 0.30, 1_170.0, 1e9, 10, 2_000L);
+
+        store.replaceAll(List.of(first, second));
+
+        List<CropState> states = store.snapshot();
+        assertEquals(1, states.size());
+        assertEquals("Тыква", states.getFirst().crop);
+        assertEquals(600.0, states.getFirst().display.income);
+        assertEquals(900.0, states.getFirst().menu.income);
+        assertEquals(List.of("Тыква"), store.incomeDivergence());
+    }
+
+    /**
+     * When both loaded entries carry the same kind of reading, the merge must not just keep
+     * whichever happened to be inserted last (that is the bug being fixed) — it must keep the one
+     * with the larger {@code seenAt}, the same rule a live {@code put} follows.
+     */
+    @Test
+    void when_both_loaded_entries_carry_the_same_kind_the_newer_seenAt_survives() {
+        FarmStore store = new FarmStore();
+
+        CropState first = new CropState("Тыква");
+        first.display = new CropDisplayReading("Тыква", 2, 100, 1_800, 4_000.0, 300_000_000.0, 5_000L);
+
+        CropState second = new CropState(" тыква ");
+        second.display = new CropDisplayReading(" тыква ", 1, 100, 600, 1_800.0, 150_820_000.0, 1_000L);
+
+        store.replaceAll(List.of(first, second));
+
+        List<CropState> states = store.snapshot();
+        assertEquals(1, states.size());
+        assertEquals(2, states.getFirst().display.level);
+        assertEquals(1_800.0, states.getFirst().display.income);
     }
 }

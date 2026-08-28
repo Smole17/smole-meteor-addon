@@ -96,6 +96,13 @@ public final class FarmStore {
      * The load hook: must only be called right after reading the file, because it declares the
      * store equal to what is on disk by clearing the dirty flag unconditionally. Not a general
      * reset or import — a caller that needs one of those must set {@code dirty} back afterward.
+     *
+     * <p>A file written before the key fix can legitimately hold two forked entries for one crop
+     * under different spellings — the exact corruption that fix exists to end. Colliding entries
+     * are therefore merged field by field rather than one replacing the other outright, so neither
+     * reading is silently dropped: the first-seen entry keeps its spelling, and for {@code
+     * display}/{@code menu} independently, whichever reading is non-null survives, with the larger
+     * {@code seenAt} winning when both entries carry one.
      */
     public void replaceAll(List<CropState> states) {
         crops.clear();
@@ -103,11 +110,28 @@ public final class FarmStore {
         if (states != null) {
             for (CropState state : states) {
                 if (state == null || state.crop == null || state.crop.isBlank()) continue;
-                crops.put(key(state.crop), state);
+
+                String key = key(state.crop);
+                CropState existing = crops.get(key);
+
+                if (existing == null) {
+                    state.crop = state.crop.strip();
+                    crops.put(key, state);
+                } else {
+                    existing.display = newer(existing.display, state.display, r -> r.seenAt);
+                    existing.menu = newer(existing.menu, state.menu, r -> r.seenAt);
+                }
             }
         }
 
         dirty = false;
+    }
+
+    /** Keeps whichever of two readings is non-null, or the newer of the two when both are. */
+    private static <T> T newer(T existing, T incoming, java.util.function.ToLongFunction<T> seenAt) {
+        if (existing == null) return incoming;
+        if (incoming == null) return existing;
+        return seenAt.applyAsLong(incoming) > seenAt.applyAsLong(existing) ? incoming : existing;
     }
 
     private CropState state(String crop) {
