@@ -234,6 +234,7 @@ public class SuperMiner extends Module {
         scanner.blocks.clear();
         scanner.blockSet.clear();
         head.restoreOnDeactivate();
+        ServerAim.release();
         if (failsafeLayer != null) failsafeLayer.reset();
         failsafeCommandRunner.onDeactivate();
 
@@ -468,6 +469,7 @@ public class SuperMiner extends Module {
     }
 
     private void standDown() {
+        ServerAim.release();
         walker.releaseAllKeys();
         if (path.pathExecutor != null) path.pathExecutor.releaseAllKeys();
     }

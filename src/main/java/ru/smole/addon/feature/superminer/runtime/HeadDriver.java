@@ -9,6 +9,7 @@ import net.minecraft.util.Mth;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.VoxelShape;
 import net.minecraft.world.level.ClipContext;
+import meteordevelopment.meteorclient.utils.player.Rotations;
 import ru.smole.addon.feature.superminer.*;
 import ru.smole.addon.pathfinder.WalkMath;
 
@@ -52,6 +53,8 @@ public final class HeadDriver {
 
     public float aimTremorScale = 1f;
     private float lastMiningYaw, lastMiningPitch;
+    private float sentYaw, sentPitch;
+    private boolean sentValid = false;
 
     public long lastSweepFrameMs = Long.MIN_VALUE;
     private final RotationJitter rotJitter = new RotationJitter(new Random());
@@ -115,6 +118,7 @@ public final class HeadDriver {
         driveRotation = false;
         cameraOwned = false;
         aimRefValid = false;
+        sentValid = false;
         gazeHolding = false;
         clearRetarget();
         rotJitter.reset();
@@ -136,6 +140,12 @@ public final class HeadDriver {
     }
 
     public void restoreOnDeactivate() {
+        ServerAim.release();
+        sentValid = false;
+        if (cfg.silent()) {
+            cameraOwned = false;
+            return;
+        }
         if (cfg.rotate.get() && mc.player != null && cameraOwned
                 && AimSafety.restorable(mc.player.getYRot(), mc.player.getXRot(),
                                         lastMiningYaw, lastMiningPitch, AimSafety.RESTORE_MAX_DEG)) {
@@ -295,27 +305,40 @@ public final class HeadDriver {
                 : Mth.clamp(appliedPitch, -AimSafety.PITCH_LIMIT, AimSafety.PITCH_LIMIT);
         }
 
+        boolean silent = cfg.silent();
+        float originYaw = silent && sentValid ? sentYaw : mc.player.getYRot();
+        float originPitch = silent && sentValid ? sentPitch : mc.player.getXRot();
+
         float dtRot = lastRotFrameMs == Long.MIN_VALUE ? 0f
             : Math.max(0f, (now - lastRotFrameMs) / 1000f);
         lastRotFrameMs = now;
-        RotationSlew.Aim out = slew.advance(mc.player.getYRot(), mc.player.getXRot(),
+        RotationSlew.Aim out = slew.advance(originYaw, originPitch,
             appliedYaw, appliedPitch, dtRot, HEAD_SMOOTHING_MS / 1000f, headSpeedCeiling());
         appliedYaw = out.yaw();
         appliedPitch = AimSafety.sanitizePitch(out.pitch(), serverPitch);
 
         float gcd = mouseQuantum();
-        appliedYaw = GcdQuantizer.quantise(mc.player.getYRot(), appliedYaw, gcd);
-        appliedPitch = GcdQuantizer.quantise(mc.player.getXRot(), appliedPitch, gcd);
+        appliedYaw = GcdQuantizer.quantise(originYaw, appliedYaw, gcd);
+        appliedPitch = GcdQuantizer.quantise(originPitch, appliedPitch, gcd);
 
         if (!AimSafety.isWritable(appliedYaw, appliedPitch)) {
             releaseCamera();
             return;
         }
 
-        mc.player.setYRot(appliedYaw);
-        mc.player.setXRot(appliedPitch);
-        mc.player.setOldRot();
-        cameraOwned = true;
+        if (silent) {
+            ServerAim.publish(appliedYaw, appliedPitch);
+            Rotations.serverYaw = appliedYaw;
+            Rotations.serverPitch = appliedPitch;
+            sentYaw = appliedYaw;
+            sentPitch = appliedPitch;
+            sentValid = true;
+        } else {
+            mc.player.setYRot(appliedYaw);
+            mc.player.setXRot(appliedPitch);
+            mc.player.setOldRot();
+            cameraOwned = true;
+        }
         serverYaw = yaw;
         serverPitch = pitch;
         lastMiningYaw = appliedYaw;
