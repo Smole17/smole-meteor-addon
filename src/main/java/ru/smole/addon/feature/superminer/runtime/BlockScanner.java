@@ -16,6 +16,7 @@ import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.ClipContext;
 import ru.smole.addon.feature.superminer.ScanBandPolicy;
 import ru.smole.addon.feature.superminer.*;
+import ru.smole.addon.feature.superminer.runtime.ServerAim;
 
 import java.util.*;
 
@@ -436,11 +437,21 @@ public final class BlockScanner {
         return hit == null || hit.getType() != HitResult.Type.BLOCK || hit.getBlockPos().equals(target);
     }
 
-    public BlockPos getCrosshairBlock() {
+    /**
+     * The block the miner is aiming at, and the face it would hit.
+     *
+     * <p>Cast from {@link ServerAim} rather than from the player, because in Silent the
+     * player's rotation is the human's camera and has nothing to do with where the miner
+     * is working. In Client mode {@code ServerAim} is inactive and hands back exactly the
+     * player rotation this used to read.
+     */
+    public BlockHitResult getAimHit() {
         if (mc.player == null || mc.level == null) return null;
 
         Vec3 eyePos = mc.player.getEyePosition();
-        Vec3 lookVec = getVectorForRotation(mc.player.getXRot(), mc.player.getYRot());
+        Vec3 lookVec = getVectorForRotation(
+            ServerAim.pitch(mc.player.getXRot()),
+            ServerAim.yaw(mc.player.getYRot()));
         Vec3 endPos = eyePos.add(lookVec.scale(cfg.range.get()));
 
         BlockHitResult hitResult = mc.level.clip(new ClipContext(
@@ -450,7 +461,12 @@ public final class BlockScanner {
             mc.player
         ));
 
-        return hitResult.getType() == HitResult.Type.BLOCK ? hitResult.getBlockPos() : null;
+        return hitResult.getType() == HitResult.Type.BLOCK ? hitResult : null;
+    }
+
+    public BlockPos getCrosshairBlock() {
+        BlockHitResult hit = getAimHit();
+        return hit == null ? null : hit.getBlockPos();
     }
 
     private static Vec3 getVectorForRotation(float pitch, float yaw) {
