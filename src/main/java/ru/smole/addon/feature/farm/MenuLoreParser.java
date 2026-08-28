@@ -40,6 +40,7 @@ public final class MenuLoreParser {
         Double nextIncome = null;
         Double cost = null;
         Integer requiredLevel = null;
+        boolean malformed = false;
 
         for (String raw : lore) {
             if (raw == null) continue;
@@ -57,6 +58,8 @@ public final class MenuLoreParser {
                     if (pair != null) {
                         level = pair[0];
                         maxLevel = pair[1];
+                    } else {
+                        malformed = true;
                     }
                 }
                 case "прокачка" -> {
@@ -64,23 +67,44 @@ public final class MenuLoreParser {
                     if (pair != null) {
                         tier = pair[0];
                         maxTier = pair[1];
+                    } else {
+                        malformed = true;
                     }
                 }
-                case "бонус" -> bonus = percent(value);
-                case "доход" -> income = FarmNumbers.parse(value);
-                case "след. бонус" -> nextBonus = percent(value);
-                case "след. доход" -> nextIncome = FarmNumbers.parse(value);
-                case "стоимость" -> cost = FarmNumbers.parse(value);
-                case "нужен ур. культуры" -> requiredLevel = integer(value);
+                case "бонус" -> {
+                    bonus = percent(value);
+                    if (bonus == null) malformed = true;
+                }
+                case "доход" -> {
+                    income = FarmNumbers.parse(value);
+                    if (income == null) malformed = true;
+                }
+                case "след. бонус" -> {
+                    nextBonus = percent(value);
+                    if (nextBonus == null) malformed = true;
+                }
+                case "след. доход" -> {
+                    nextIncome = FarmNumbers.parse(value);
+                    if (nextIncome == null) malformed = true;
+                }
+                case "стоимость" -> {
+                    cost = FarmNumbers.parse(value);
+                    if (cost == null) malformed = true;
+                }
+                case "нужен ур. культуры" -> {
+                    requiredLevel = integer(value);
+                    if (requiredLevel == null) malformed = true;
+                }
                 default -> {
                 }
             }
         }
 
-        if (level < 0 || tier < 0 || income == null) return null;
+        if (malformed) return null;
+        if (level < 0 || tier < 0 || bonus == null || income == null) return null;
 
         return new CropMenuReading(name.trim(), level, maxLevel, tier, maxTier,
-                bonus == null ? 0.0 : bonus, income, nextBonus, nextIncome, cost, requiredLevel, seenAt);
+                bonus, income, nextBonus, nextIncome, cost, requiredLevel, seenAt);
     }
 
     /** The first of the two separators the lore uses, whichever comes first on the line. */

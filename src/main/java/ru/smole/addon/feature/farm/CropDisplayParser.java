@@ -24,7 +24,7 @@ public final class CropDisplayParser {
     private static final Pattern INCOME = Pattern.compile("(?iu)^Доход\\s*:\\s*(.+)$");
     private static final Pattern COST = Pattern.compile("(?iu)^Прокачка\\s*:\\s*(.+)$");
     private static final Pattern BARE_INCOME =
-            Pattern.compile("(?iu)^\\$?\\s*[\\d.,]+\\s*[KMBTКМВТ]?\\s*/\\s*сек\\.?$");
+            Pattern.compile("(?iu)^\\$?\\s*[\\d.,]+\\s*\\p{L}*\\s*/\\s*сек\\.?$");
 
     private CropDisplayParser() {
     }
@@ -64,8 +64,11 @@ public final class CropDisplayParser {
 
             income = FarmNumbers.parse(matcher.group(1));
 
-            if (i + 1 < trimmed.size() && BARE_INCOME.matcher(trimmed.get(i + 1)).matches()) {
-                nextIncome = FarmNumbers.parse(trimmed.get(i + 1));
+            int next = i + 1;
+            while (next < trimmed.size() && trimmed.get(next).isEmpty()) next++;
+
+            if (next < trimmed.size() && BARE_INCOME.matcher(trimmed.get(next)).matches()) {
+                nextIncome = FarmNumbers.parse(trimmed.get(next));
             }
 
             break;

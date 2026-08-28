@@ -78,6 +78,37 @@ class MenuLoreParserTest {
         assertTrue(reading.maxed());
     }
 
+    /**
+     * A "Бонус »" value that fails to parse must discard the whole reading, never fall back to
+     * 0.0 — {@code bonus} is load-bearing downstream ({@code base = income / (1 + bonus)}) and a
+     * fabricated 0.0 in place of a real bonus would inflate that base and lie about the ranking.
+     */
+    @Test
+    void rejects_an_entry_whose_bonus_fails_to_parse() {
+        assertNull(MenuLoreParser.parse("Тыква", List.of(
+                "Культура » 1/100",
+                "Бонус » неизвестно",
+                "Доход » $600/сек",
+                "Прокачка » 0/5"
+        ), 0L));
+    }
+
+    /**
+     * A "Стоимость:" value that fails to parse on a NON-maxed tier must discard the whole reading,
+     * not leave {@code cost} null — a null cost is indistinguishable from a maxed tier's missing
+     * line, and {@code maxed()} would silently report a real purchase as already bought.
+     */
+    @Test
+    void rejects_an_entry_whose_cost_fails_to_parse() {
+        assertNull(MenuLoreParser.parse("Тыква", List.of(
+                "Культура » 1/100",
+                "Бонус » +30%",
+                "Доход » $600/сек",
+                "Прокачка » 0/5",
+                "Стоимость: дорого"
+        ), 0L));
+    }
+
     @Test
     void rejects_items_that_are_not_crop_upgrades() {
         assertNull(MenuLoreParser.parse("Закрыть", List.of("Возврат в предыдущее меню"), 0L));

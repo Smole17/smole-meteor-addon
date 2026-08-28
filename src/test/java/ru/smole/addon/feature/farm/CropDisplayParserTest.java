@@ -66,6 +66,49 @@ class CropDisplayParserTest {
         assertEquals(4, reading.level);
     }
 
+    /**
+     * The forward lookup for the bare next-income line skips a blank line the same way
+     * {@code nameAbove} does — a display that puts a gap after "Доход:" must not make
+     * {@code nextIncome} null and drop an upgradeable crop out of the ranking.
+     */
+    @Test
+    void finds_the_next_income_across_a_blank_line() {
+        CropDisplayReading reading = CropDisplayParser.parse(List.of(
+                "Тыква",
+                "Уровень: 1/100",
+                "Доход: $600/сек",
+                "",
+                "$1.8K/сек",
+                "Прокачка: $150.82M"
+        ), 4_000L);
+
+        assertEquals(600.0, reading.income);
+        assertEquals(1_800.0, reading.nextIncome);
+        assertFalse(reading.maxed());
+    }
+
+    /**
+     * A bare next-income line with a suffix {@link FarmNumbers} does not know (idle economies grow
+     * suffixes past B/T) still has the right shape, so it must not be skipped over in favour of a
+     * later line — it is the next-income line, and its value is genuinely absent, not a shape the
+     * lookup failed to find. The rest of the reading must still parse.
+     */
+    @Test
+    void next_income_with_an_unknown_suffix_parses_to_null() {
+        CropDisplayReading reading = CropDisplayParser.parse(List.of(
+                "Тыква",
+                "Уровень: 1/100",
+                "Доход: $600/сек",
+                "$1.8Qa/сек",
+                "Прокачка: $150.82M"
+        ), 5_000L);
+
+        assertEquals("Тыква", reading.crop);
+        assertEquals(600.0, reading.income);
+        assertNull(reading.nextIncome);
+        assertEquals(150_820_000.0, reading.levelCost);
+    }
+
     @Test
     void rejects_anything_that_is_not_a_crop_display() {
         assertNull(CropDisplayParser.parse(List.of("ЛЕШИЙ", "ВРЕМЯ ДО СПАВНА: 00:08:21"), 0L));
