@@ -3,6 +3,7 @@ package ru.smole.addon.feature.farm;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /** What has been read so far, one entry per crop, plus the latest look at the money panel. */
@@ -42,6 +43,10 @@ public final class FarmStore {
         return account;
     }
 
+    /**
+     * The returned {@link CropState}s (and their {@code display}/{@code menu} readings) are the
+     * live store objects, not copies — callers must treat them as read-only.
+     */
     public List<CropState> snapshot() {
         return List.copyOf(crops.values());
     }
@@ -79,17 +84,26 @@ public final class FarmStore {
         dirty = false;
     }
 
+    /**
+     * The returned {@link CropState}s (and their {@code display}/{@code menu} readings) are the
+     * live store objects, not copies — callers must treat them as read-only.
+     */
     public List<CropState> export() {
         return new ArrayList<>(crops.values());
     }
 
+    /**
+     * The load hook: must only be called right after reading the file, because it declares the
+     * store equal to what is on disk by clearing the dirty flag unconditionally. Not a general
+     * reset or import — a caller that needs one of those must set {@code dirty} back afterward.
+     */
     public void replaceAll(List<CropState> states) {
         crops.clear();
 
         if (states != null) {
             for (CropState state : states) {
                 if (state == null || state.crop == null || state.crop.isBlank()) continue;
-                crops.put(state.crop, state);
+                crops.put(key(state.crop), state);
             }
         }
 
@@ -97,6 +111,16 @@ public final class FarmStore {
     }
 
     private CropState state(String crop) {
-        return crops.computeIfAbsent(crop, CropState::new);
+        return crops.computeIfAbsent(key(crop), k -> new CropState(crop.strip()));
+    }
+
+    /**
+     * Canonical map key for a crop name. Two UI surfaces (the world display and the upgrades
+     * menu) style names independently, so the key normalises case and surrounding whitespace;
+     * {@link CropState#crop} keeps the first-seen original spelling, since that is what the HUD
+     * displays.
+     */
+    private static String key(String crop) {
+        return crop.strip().toLowerCase(Locale.ROOT);
     }
 }

@@ -92,4 +92,69 @@ class FarmStoreTest {
         assertEquals("Пшеница", store.snapshot().getFirst().crop);
         assertFalse(store.isDirty());
     }
+
+    /**
+     * The world display and the upgrades menu style crop names independently — case and
+     * whitespace can differ. Guards that two differently-styled readings of the same crop land
+     * on one entry rather than silently forking into two, which would drop one reading of each
+     * and disable {@link FarmStore#incomeDivergence()} for it.
+     */
+    @Test
+    void two_spellings_of_one_crop_land_on_one_entry() {
+        FarmStore store = new FarmStore();
+        store.putDisplay(new CropDisplayReading("Тыква", 1, 100, 600, 1_800.0, 150_820_000.0, 1_000L));
+        store.putMenu(new CropMenuReading(" тыква ", 1, 100, 0, 5, 0.0, 600, 0.30, 780.0, 1e9, 10, 1_000L));
+
+        List<CropState> states = store.snapshot();
+
+        assertEquals(1, states.size());
+        assertEquals(600.0, states.getFirst().display.income);
+        assertEquals(5, states.getFirst().menu.maxTier);
+    }
+
+    /**
+     * The stored display name is what the HUD renders, so it must stay the first-seen spelling
+     * rather than the lowercased map key or whatever spelling arrived later.
+     */
+    @Test
+    void the_first_seen_spelling_is_kept_as_the_crop_name() {
+        FarmStore store = new FarmStore();
+        store.putDisplay(new CropDisplayReading("Тыква", 1, 100, 600, 1_800.0, 150_820_000.0, 1_000L));
+        store.putMenu(new CropMenuReading(" тыква ", 1, 100, 0, 5, 0.0, 600, 0.30, 780.0, 1e9, 10, 1_000L));
+
+        assertEquals("Тыква", store.snapshot().getFirst().crop);
+    }
+
+    /**
+     * This is the failure the key-normalisation fix exists to prevent: without it, two spellings
+     * of the same crop would fork into separate entries, each holding only one reading, and
+     * {@link FarmStore#incomeDivergence()} would never see both halves together to compare them.
+     */
+    @Test
+    void income_divergence_is_detected_across_differently_spelled_readings() {
+        FarmStore store = new FarmStore();
+        store.putDisplay(new CropDisplayReading("Тыква", 1, 100, 600, 1_800.0, 150_820_000.0, 1_000L));
+        store.putMenu(new CropMenuReading(" тыква ", 1, 100, 0, 5, 0.0, 900, 0.30, 1_170.0, 1e9, 10, 1_000L));
+
+        assertEquals(List.of("Тыква"), store.incomeDivergence());
+    }
+
+    /**
+     * {@code replaceAll} must key its entries through the same normalisation as {@code state()},
+     * so a store loaded from a file written before this fix still merges with a later reading
+     * of the same crop under a differently-spaced name instead of forking a second entry.
+     */
+    @Test
+    void a_loaded_entry_with_whitespace_still_merges_with_a_later_reading() {
+        FarmStore store = new FarmStore();
+
+        CropState loaded = new CropState(" Тыква ");
+        loaded.display = new CropDisplayReading(" Тыква ", 1, 100, 600, 1_800.0, 150_820_000.0, 1_000L);
+        store.replaceAll(List.of(loaded));
+
+        store.putMenu(new CropMenuReading("Тыква", 1, 100, 0, 5, 0.0, 600, 0.30, 780.0, 1e9, 10, 2_000L));
+
+        assertEquals(1, store.snapshot().size());
+        assertEquals(5, store.snapshot().getFirst().menu.maxTier);
+    }
 }
