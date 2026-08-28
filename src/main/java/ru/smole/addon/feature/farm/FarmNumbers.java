@@ -77,7 +77,7 @@ public final class FarmNumbers {
 
         if (seconds < 60) return Math.round(seconds) + "с";
         if (seconds < 3_600) return Math.round(seconds / 60) + "м";
-        if (seconds < 86_400) return Math.round(seconds / 3_600) + "ч";
+        if (seconds < 172_800) return Math.round(seconds / 3_600) + "ч";
 
         return Math.round(seconds / 86_400) + "д";
     }
