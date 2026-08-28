@@ -32,13 +32,28 @@ public final class BreakGatePolicy {
                                         boolean piercingWeapon,
                                         boolean blockTarget,
                                         boolean cooling) {
+        return classify(breakPaused, whitelistRelease, floorRelease, stepRelease, attackLatched,
+            cursorLocked, usingItem, piercingWeapon, blockTarget, cooling, false);
+    }
+
+    public static BreakBlocker classify(boolean breakPaused,
+                                        boolean whitelistRelease,
+                                        boolean floorRelease,
+                                        boolean stepRelease,
+                                        boolean attackLatched,
+                                        boolean cursorLocked,
+                                        boolean usingItem,
+                                        boolean piercingWeapon,
+                                        boolean blockTarget,
+                                        boolean cooling,
+                                        boolean silent) {
         if (breakPaused) return BreakBlocker.PAUSED;
         if (whitelistRelease) return BreakBlocker.WHITELIST;
         if (floorRelease) return BreakBlocker.FLOOR;
         if (stepRelease) return BreakBlocker.STEP;
         if (attackLatched) return BreakBlocker.LATCH;
 
-        if (!cursorLocked) return BreakBlocker.CURSOR;
+        if (!cursorLocked && !silent) return BreakBlocker.CURSOR;
         if (usingItem) return BreakBlocker.USING_ITEM;
         if (piercingWeapon) return BreakBlocker.PIERCING;
         if (!blockTarget) return BreakBlocker.NO_BLOCK_TARGET;

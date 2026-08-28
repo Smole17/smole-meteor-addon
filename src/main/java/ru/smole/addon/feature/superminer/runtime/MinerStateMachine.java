@@ -1306,8 +1306,10 @@ public final class MinerStateMachine {
             mc.mouseHandler != null && mc.mouseHandler.isMouseGrabbed(),
             mc.player.isUsingItem(),
             mc.player.getMainHandItem().has(DataComponents.PIERCING_WEAPON),
-            mc.hitResult != null && mc.hitResult.getType() == HitResult.Type.BLOCK,
-            cooling);
+            cfg.silent() ? scanner.getAimHit() != null
+                         : mc.hitResult != null && mc.hitResult.getType() == HitResult.Type.BLOCK,
+            cooling,
+            cfg.silent());
         diag.blockedSinceBreak[blocker.ordinal()]++;
         if (cfg.diagnostics.get()) {
             diag.blocked[blocker.ordinal()]++;
