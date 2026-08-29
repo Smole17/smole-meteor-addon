@@ -61,4 +61,35 @@ class GrindHoldPolicyTest {
         assertTrue(excursion < held / 4.0,
             "held excursion " + excursion + " deg is not comfortably inside " + held + " deg");
     }
+
+    @Test
+    void arrivingOnTheCommittedBlockIsAlreadyReasonToHold() {
+        // The chicken-and-egg: on the tick the head lands, nothing is paid for yet, so
+        // gating the still on progress applies the full 3.6-degree excursion at exactly
+        // the moment vanilla is trying to open the break. One crossing of the boundary and
+        // the target is back at zero, and it arrives at the next tick in the same state.
+        assertEquals(GrindHoldPolicy.HELD_TREMOR_SCALE,
+            GrindHoldPolicy.tremorScale(1f, true, 0f, true), 1e-6);
+    }
+
+    @Test
+    void aCrosshairElsewhereOnACommittedTargetKeepsTheFullTremor() {
+        // Travel. The head is on its way to a block it must grind and has not got there;
+        // the excursion costs nothing and is most of what an observer sees.
+        assertEquals(1f, GrindHoldPolicy.tremorScale(1f, true, 0f, false), 1e-6);
+    }
+
+    @Test
+    void arrivalNeverMattersOnABlockTheGlideCanCross() {
+        // commits is false for every one-shot full cube, and the tuned lawnmower keeps its
+        // whole excursion — on that mine a grazed neighbour is a broken neighbour.
+        assertEquals(1f, GrindHoldPolicy.tremorScale(1f, false, 0f, true), 1e-6);
+    }
+
+    @Test
+    void theOldThreeArgumentFormStillGatesOnProgressAlone() {
+        assertEquals(1f, GrindHoldPolicy.tremorScale(1f, true, 0f), 1e-6);
+        assertEquals(GrindHoldPolicy.HELD_TREMOR_SCALE,
+            GrindHoldPolicy.tremorScale(1f, true, 0.1f), 1e-6);
+    }
 }

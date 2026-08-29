@@ -13,7 +13,7 @@ import ru.smole.addon.feature.boss.HologramLine;
 
 /**
  * Turns raw hologram lines into boss readings for the common two-line boss hologram — the bare
- * boss name ("ЛЕШИЙ") over a countdown ("ВРЕМЯ ДО СПАВНА: 00:08:21").
+ * boss name ("ЛЕШИЙ") over a countdown ("ВРЕМЯ ДО СПАВНА: 00:08:21", or just "15 мин. 30 сек.").
  *
  * <p>The name line carries no marker of its own, so the countdown is what gets recognised and the
  * name is simply the line sitting above it: an earlier line of the same {@code text_display}, or a
@@ -27,7 +27,14 @@ import ru.smole.addon.feature.boss.HologramLine;
  */
 public final class BossHologramScanner {
 
-    public static final String DEFAULT_TIME_PATTERN = "(?iu)до\\s+спавна\\s*:?\\s*(\\d{1,3}(?::\\d{1,2}){1,2})";
+    /**
+     * Either shape a countdown line comes in: the wording plus a clock ("ВРЕМЯ ДО СПАВНА: 00:08:21")
+     * or a bare duration in words ("15 мин. 30 сек."), which no wording sets apart — the units are
+     * the marker, so a line naming any of them is read as a countdown.
+     */
+    public static final String DEFAULT_TIME_PATTERN =
+            "(?iu)до\\s+спавна\\s*:?\\s*(\\d{1,3}(?::\\d{1,2}){1,2})"
+                    + "|((?:\\d{1,3}\\s*(?:ч|мин|сек)[а-яё]*\\.?[\\s,]*){1,3})";
 
     /** Anything goes — geometry, not wording, is what tells the name line apart here. */
     public static final String DEFAULT_NAME_PATTERN = "(.+)";
@@ -73,7 +80,7 @@ public final class BossHologramScanner {
     /** Remaining seconds from a hologram line, or null when the line carries no countdown. */
     public Long remainingSeconds(String line) {
         String clock = firstGroup(timePattern, line);
-        return clock == null ? null : BossText.parseClock(clock);
+        return clock == null ? null : BossText.parseDuration(clock);
     }
 
     public List<BossReading> scan(Collection<HologramLine> lines) {
@@ -161,13 +168,19 @@ public final class BossHologramScanner {
         if (input == null || input.isEmpty()) return null;
 
         Matcher matcher = pattern.matcher(input);
-        if (!matcher.find() || matcher.groupCount() < 1) return null;
+        if (!matcher.find()) return null;
 
-        String group = matcher.group(1);
-        if (group == null) return null;
+        // The first group that took part, not group 1: a pattern spelling out several wordings as
+        // alternatives leaves every branch it did not take null.
+        for (int group = 1; group <= matcher.groupCount(); group++) {
+            String value = matcher.group(group);
+            if (value == null) continue;
 
-        String trimmed = group.trim();
-        return trimmed.isEmpty() ? null : trimmed;
+            String trimmed = value.trim();
+            if (!trimmed.isEmpty()) return trimmed;
+        }
+
+        return null;
     }
 
     private record Named(HologramLine line, String boss) {

@@ -8,6 +8,7 @@ import net.minecraft.world.phys.Vec3;
 import ru.smole.addon.feature.superminer.ClimbPolicy;
 import ru.smole.addon.feature.superminer.HopArc;
 import ru.smole.addon.feature.superminer.WalkSteerPolicy;
+import ru.smole.addon.feature.superminer.runtime.ServerAim;
 
 import java.util.List;
 
@@ -210,13 +211,24 @@ public class PathExecutor {
 
         // Calculate yaw to target
         float targetYaw = (float) Math.toDegrees(Math.atan2(dz, dx)) - 90f;
-        float playerYaw = mc.player.getYRot();
+        // In Silent, LocalPlayerMixin.smoleMoveFix rotates the raw key input by
+        // (aimYaw - bodyYaw) before it becomes a world-space movement vector, so the
+        // body always ends up travelling in the AIM frame, not the camera's. The steer
+        // error below has to be measured from that same frame — ServerAim.yaw, not the
+        // real body yaw — or the walk heads toward aim + (bearing - body) instead of
+        // toward the bearing. With ServerAim inactive (Client mode, or the miner off)
+        // this is exactly mc.player.getYRot(), the identity.
+        float playerYaw = ServerAim.yaw(mc.player.getYRot());
         float yawDiff = Mth.wrapDegrees(targetYaw - playerYaw);
 
-        // Which keys carry the body toward the waypoint right now, whatever the head is
-        // doing. Minecraft movement is digital — KeyboardInput builds PlayerInput straight
-        // from the raw key states — so the eight WASD octants relative to the body yaw are
-        // the only travel directions that exist, and WalkSteerPolicy picks the nearest.
+        // Which keys carry the body toward the waypoint right now. Minecraft movement is
+        // digital — KeyboardInput builds PlayerInput straight from the raw key states — so
+        // the eight WASD octants are the only travel directions that exist, and
+        // WalkSteerPolicy picks the octant nearest the frame the body actually travels in:
+        // the aim frame in Silent, where LocalPlayerMixin.smoleMoveFix rotates the keys to
+        // it, and the body's own yaw in Client, where that is the same frame because the
+        // miner writes the player directly. yawDiff above is measured against that frame
+        // for exactly that reason.
         //
         // This replaces a hand-rolled blend whose float magnitudes (0.3 / 1.0) applyMovement
         // discarded at a 0.1 threshold anyway, a dead branch that stood still past 135
@@ -357,7 +369,7 @@ public class PathExecutor {
         public int strafe = 0; // -1 = left (A), 0 = none, +1 = right (D)
         public boolean jump = false;
         public boolean sprint = false;
-        public float steerErrorDeg = 0; // signed waypoint-bearing minus body yaw
+        public float steerErrorDeg = 0; // signed waypoint-bearing minus aim yaw (the frame the body travels in, in Silent)
         public float predictedYaw = 0; // look-ahead heading the caller turns the head to
         public double targetTopY = 0;      // walkable surface Y of the current waypoint
         public double horizontalDist = 0;  // horizontal blocks to the current waypoint

@@ -42,6 +42,7 @@ public class SmoleAddon extends MeteorAddon {
         Modules.get().add(new AdvancedSpam());
         Modules.get().add(new CopyTitle());
         Modules.get().add(new AutoInventoryClick());
+        Modules.get().add(new AutoChatCommand());
         Modules.get().add(new OPLegendsDungeonsPrestigeAbuse());
         Modules.get().add(new MeleeGiftAura());
         Modules.get().add(new SuperMiner());

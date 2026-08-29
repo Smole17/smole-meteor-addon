@@ -49,4 +49,24 @@ class BossTextTest {
     void clean_collapses_whitespace() {
         assertEquals("Павший рыцарь", BossText.clean("  Павший   рыцарь  "));
     }
+
+    @Test
+    void reads_a_countdown_spelled_out_in_words() {
+        assertEquals(930L, BossText.parseDuration("15 мин. 30 сек."));
+        assertEquals(1261L, BossText.parseDuration("21 мин. 1 сек."));
+        assertEquals(45L, BossText.parseDuration("45 сек."));
+        assertEquals(3900L, BossText.parseDuration("1 ч. 5 мин."));
+    }
+
+    @Test
+    void a_duration_reads_the_colon_clock_too() {
+        assertEquals(826L, BossText.parseDuration("00:13:46"));
+        assertEquals(826L, BossText.parseDuration("13:46"));
+    }
+
+    @Test
+    void a_duration_without_units_or_colons_is_rejected() {
+        assertNull(BossText.parseDuration("15 30"));
+        assertNull(BossText.parseDuration("Каменщик"));
+    }
 }

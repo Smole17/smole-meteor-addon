@@ -13,26 +13,10 @@ import meteordevelopment.meteorclient.settings.SettingGroup;
 import meteordevelopment.meteorclient.settings.StringListSetting;
 import meteordevelopment.meteorclient.settings.StringSetting;
 
-/**
- * Every notification setting, in its own class.
- *
- * <p>It lives here rather than in {@code SuperMiner} for a plain reason: that file is
- * already past five thousand lines, and twenty more settings inlined into it would
- * make the module harder to read for everyone who never touches notifications. The
- * settings no longer hang off a URL of their own — the destination is resolved
- * elsewhere and handed to {@link #config(String)} — so the group is simply
- * "Notifications". The module ends up with one field and one accessor instead of
- * three hundred lines.
- */
 public final class NotifySettings {
 
-    /** Discord's attachment cap is 8 MB on an unboosted server; stop well short of it
-     *  so the JSON part and the multipart framing cannot push a borderline frame over. */
     private static final int MAX_IMAGE_BYTES = 7_500_000;
 
-    /** Downscale width and JPEG quality. Medium is the default so a frame lands in the
-     *  low hundreds of kilobytes — readable on a phone, quick on a connection that is
-     *  already carrying a game. */
     public enum Quality {
         Low(854, 0.70f),
         Medium(1280, 0.85f),
@@ -51,12 +35,8 @@ public final class NotifySettings {
         }
     }
 
-    // --- transport ---
-
     private final Setting<String> mention;
     private final Setting<Severity> mentionFrom;
-
-    // --- what to send ---
 
     private final Setting<Boolean> notifyFailsafe;
     private final Setting<Boolean> notifyChat;
@@ -69,19 +49,11 @@ public final class NotifySettings {
     private final Setting<Boolean> notifyStatus;
     private final Setting<Integer> statusInterval;
 
-    // --- chat ---
-
     private final Setting<List<String>> chatKeywords;
     private final Setting<Integer> chatContextLines;
 
-    /** Compiled from {@link #chatKeywords}, recompiled only when the operator edits it. */
     private ChatKeywords compiledKeywords = ChatKeywords.NONE;
 
-    // --- screenshots ---
-
-    // Quality is deliberately absent: SmoleBot owns the screenshot source, so it owns
-    // the one screenshot-quality setting. A second copy here read by nobody was a
-    // control that silently did nothing.
     private final Setting<Boolean> screenshotStatus;
     private final Setting<Boolean> screenshotAlerts;
     private final Setting<Boolean> screenshotInventory;
@@ -204,10 +176,6 @@ public final class NotifySettings {
             .build());
     }
 
-    /** Resolve the settings into the dispatcher's view of them.
-     *
-     *  @param url where a message goes — supplied by the bot module, blank when it is
-     *             not connected, which is what makes the dispatcher drop the message. */
     public AlertDispatcher.Config config(String url) {
         Set<NotifyKind> enabled = EnumSet.noneOf(NotifyKind.class);
         if (notifyFailsafe.get()) enabled.add(NotifyKind.FAILSAFE);
@@ -263,10 +231,6 @@ public final class NotifySettings {
         return notifyChat.get();
     }
 
-    /** Recompiles on read rather than through the setting's {@code onChanged} callback:
-     *  that callback fires during config load and on every GUI edit, while recompiling
-     *  on read does the work exactly once, on the thread that actually needs the
-     *  result. */
     public ChatKeywords chatKeywords() {
         compiledKeywords = compiledKeywords.updatedFor(chatKeywords.get());
         return compiledKeywords;

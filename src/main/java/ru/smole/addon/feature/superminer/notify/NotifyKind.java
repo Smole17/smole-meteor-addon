@@ -1,14 +1,5 @@
 package ru.smole.addon.feature.superminer.notify;
 
-/**
- * What happened, and how often we are willing to say so.
- *
- * <p>The minimum interval is <em>per kind</em>, which is the whole point. A single
- * shared limit — what the pre-existing webhook had — means a heartbeat sent shortly
- * before a kick suppresses the kick, inverting the purpose of the rate limit at the
- * exact moment it matters. A window of {@code 0} means "never suppress": for a
- * disconnect or a death, the second occurrence is as important as the first.
- */
 public enum NotifyKind {
 
     FAILSAFE      ("Failsafe tripped",   Severity.WARN,      60_000L),
@@ -19,7 +10,6 @@ public enum NotifyKind {
     STUCK         ("Not mining",         Severity.WARN,     300_000L),
     SESSION_START ("Session started",    Severity.INFO,           0L),
     SESSION_END   ("Session ended",      Severity.INFO,           0L),
-    /** Paced by the module's own interval setting, so it needs no window of its own. */
     STATUS        ("Status",             Severity.INFO,           0L);
 
     private final String label;
@@ -40,7 +30,6 @@ public enum NotifyKind {
         return defaultSeverity;
     }
 
-    /** 0 means the kind is never rate-limited. */
     public long minIntervalMs() {
         return minIntervalMs;
     }

@@ -305,4 +305,30 @@ class BreakGatePolicyTest {
         assertEquals(BreakBlocker.STEP,
             BreakGatePolicy.classify(false, false, false, true, true, false, true, true, false));
     }
+
+    // --- silent: the game mode is driven directly, so the cursor grab is moot ---
+
+    @Test
+    @DisplayName("an ungrabbed cursor blocks the key-driven path and nothing else")
+    void cursorGateIsClientOnly() {
+        // Client: vanilla's continueAttack does nothing ungrabbed, so the miner would sweep
+        // a live face breaking nothing — the failure MouseMixin exists for.
+        assertEquals(BreakBlocker.CURSOR, BreakGatePolicy.classify(
+            false, false, false, false, false, false, false, false, true, false, false));
+
+        // Silent: the game mode is driven directly, so the grab has no bearing on it.
+        assertEquals(BreakBlocker.NONE, BreakGatePolicy.classify(
+            false, false, false, false, false, false, false, false, true, false, true));
+    }
+
+    @Test
+    @DisplayName("silent does not soften any other blocker")
+    void everyOtherBlockerSurvivesSilent() {
+        assertEquals(BreakBlocker.PAUSED, BreakGatePolicy.classify(
+            true, false, false, false, false, true, false, false, true, false, true));
+        assertEquals(BreakBlocker.LATCH, BreakGatePolicy.classify(
+            false, false, false, false, true, true, false, false, true, false, true));
+        assertEquals(BreakBlocker.NO_BLOCK_TARGET, BreakGatePolicy.classify(
+            false, false, false, false, false, true, false, false, false, false, true));
+    }
 }

@@ -13,33 +13,16 @@ import javax.imageio.ImageWriteParam;
 import javax.imageio.ImageWriter;
 import javax.imageio.stream.MemoryCacheImageOutputStream;
 
-/**
- * Turns a captured frame into something small enough to upload.
- *
- * <p>JPEG rather than PNG, and downscaled rather than native: a 1920x1080 PNG frame is
- * several megabytes, which is slow to upload on a connection already carrying a game
- * and flirts with Discord's attachment cap. A 1280-wide JPEG is a couple of hundred
- * kilobytes and just as readable on the phone this is going to.
- *
- * <p>Pure — {@code BufferedImage} and {@code ImageIO} only, no GL and no Minecraft — so
- * it runs off the game thread and is testable without a client.
- */
 public final class JpegEncoder {
 
     private JpegEncoder() {}
 
-    /** @return the height that keeps the aspect ratio, never less than 1. */
     public static int scaledHeight(int width, int height, int targetWidth) {
         if (width <= 0) return 1;
         if (targetWidth >= width) return Math.max(1, height);
         return Math.max(1, Math.round(height * (targetWidth / (float) width)));
     }
 
-    /**
-     * @param argb        pixels in ARGB, row-major, length exactly {@code width * height}
-     * @param targetWidth downscale target; a frame already narrower is left alone
-     * @param quality     JPEG quality, 0..1
-     */
     public static byte[] encode(int[] argb, int width, int height, int targetWidth, float quality)
             throws IOException {
         if (argb == null || width <= 0 || height <= 0) {
@@ -51,8 +34,6 @@ public final class JpegEncoder {
                     + " needs " + (width * height));
         }
 
-        // TYPE_INT_RGB, not ARGB: JPEG has no alpha channel, and handing an alpha
-        // raster to the JPEG writer produces either a failure or inverted colours.
         BufferedImage source = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
         source.setRGB(0, 0, width, height, argb, 0, width);
 

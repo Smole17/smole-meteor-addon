@@ -9,6 +9,7 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import ru.smole.addon.setting.BlockSelectionListSetting;
+import ru.smole.addon.setting.ChatCommandListSetting;
 import ru.smole.addon.setting.InventoryClickListSetting;
 import ru.smole.addon.setting.StringIntListSetting;
 
@@ -28,6 +29,11 @@ public abstract class DefaultSettingsWidgetFactoryMixin extends SettingsWidgetFa
         factories.put(InventoryClickListSetting.class, (table, setting) -> {
             WTable wtable = table.add(theme.table()).expandX().widget();
             InventoryClickListSetting.fillTable(theme, wtable, (InventoryClickListSetting) setting);
+        });
+
+        factories.put(ChatCommandListSetting.class, (table, setting) -> {
+            WTable wtable = table.add(theme.table()).expandX().widget();
+            ChatCommandListSetting.fillTable(theme, wtable, (ChatCommandListSetting) setting);
         });
 
         factories.put(BlockSelectionListSetting.class, (table, setting) -> {

@@ -20,6 +20,7 @@ import net.minecraft.world.level.block.Block;
 import ru.smole.addon.feature.superminer.AimCorrection;
 import ru.smole.addon.feature.superminer.ListMode;
 import ru.smole.addon.feature.superminer.MineMode;
+import ru.smole.addon.feature.superminer.RotationMode;
 import ru.smole.addon.feature.superminer.SweepPattern;
 import ru.smole.addon.feature.superminer.failsafe.FailsafeReaction;
 import ru.smole.addon.feature.superminer.failsafe.ReactionOverride;
@@ -41,6 +42,7 @@ public final class MinerSettings {
    public final Setting<Double> sweepArc;
    public final Setting<SweepPattern> sweepPattern;
    public final Setting<Double> chainDistance;
+   public final Setting<Boolean> chainOneShot;
    public final Setting<AimCorrection> sweepCorrection;
    public final Setting<Boolean> diagnostics;
    public final Setting<Boolean> debugObserveManual;
@@ -65,6 +67,7 @@ public final class MinerSettings {
    public final Setting<BlockPos> pos1;
    public final Setting<BlockPos> pos2;
    public final Setting<Boolean> rotate;
+   public final Setting<RotationMode> rotationMode;
    public final Setting<Double> rotationSpeed;
    public final Setting<Double> maxTurnSpeed;
    public final Setting<Double> minPitch;
@@ -175,6 +178,13 @@ public final class MinerSettings {
             .visible(() -> mineMode.get() == MineMode.Sweep)
             .build()
         );
+        chainOneShot = sgRotation.add(new BoolSetting.Builder()
+            .name("chain-one-shot")
+            .description("Sweep mode: the chain may only link blocks the tool takes in ONE hit. The chain is the glide-and-cross model made explicit - it names a run of blocks and flies the head through the whole polyline at sweep-speed, on the premise that vanilla takes each one down in the tick the crosshair is on it. Vanilla accumulates destroyProgress only while the crosshair stays on the SAME block, so a run flown across blocks the tool grinds pays one tick into each and throws all of them away, and does it again next tick because nothing broke and the same run is rebuilt from the same origin. Reported with no-grind off as the sweep pretending to one-shot blocks it cannot, moving the mouse hard and digging nothing, with Hold as the workaround. Off restores the pre-2026-08-22 chain, which is pure geometry and asks nothing about break time - worth alternating in-session on a mine whose one-shot rate swings, since that rate is the dominant term in this module and a between-session A/B cannot see past it. A slow block is still mined either way: with no run to fly the endpoint goes back to the tuned pass metric, which counts only crossable blocks in a corridor and therefore takes the NEAREST block on a slow face, and the aim commit holds it until it breaks.")
+            .defaultValue(true)
+            .visible(() -> mineMode.get() == MineMode.Sweep)
+            .build()
+        );
         sweepCorrection = sgRotation.add(new EnumSetting.Builder<AimCorrection>()
             .name("sweep-correction")
             .description("Sweep mode: how hard the head holds a target. Focused is what ships - a block the glide cannot take in passing (smaller than the arrival tolerance, or slower than one tick) is latched until it breaks. Free never latches: the head follows the chain and takes whatever it crosses, which is faster on a mine that one-shots and loses every slow block on one that does not. Targeted latches like Focused and additionally stills the humaniser whenever break progress is held.")
@@ -243,8 +253,8 @@ public final class MinerSettings {
         );
         breakAimCone = sgGeneral.add(new DoubleSetting.Builder()
             .name("break-aim-cone")
-            .description("How far off the crosshair packet-break may reach, in degrees. Without it the named break takes the block the PASS chose wherever it is in range, which is what makes blocks come off to the side of where the head is pointing — the aperture is the strongest throughput term there is, and that is also its cost. The head is deliberately NOT turned onto the block instead: rotating for the packet desynchronises the movement Grim simulates (that spoof was tried and removed), and snapping twenty times a second is what an aim check looks for, not what a human looks like. So the break waits for the glide. 60 is measured, not chosen: the off-axis histogram over 3264 offers reads 52.5% under 35 degrees, 31.0% from 35 to 60, 10.3% from 60 to 90 and 6.1% behind — and the screen at default FOV is about 53 degrees half-width, so a cone tighter than 60 refuses blocks that are plainly visible. 35 did exactly that and cost 29% of the breaks per mining tick; 60 cuts 16.4% of offers for an estimated 10%. 0 = off, reach anywhere in range.")
-            .defaultValue(0.0)
+            .description("How far off the crosshair packet-break may reach, in degrees. The named break takes the block the PASS chose, and without a bound it takes it wherever it is in range -- which is what makes blocks come off to the side of where the head is pointing. Measured 2026-08-23 with the gate off and break-aim-screen carrying it alone: named 5 off[<10:1 <25:0 <45:4 45+:0] look20%, four of five blocks 25 to 45 degrees off-axis. The screen gate cannot fix that on its own; at the default fov the screen is 51 degrees of horizontal half-width, so on-screen and under-the-crosshair are not the same requirement. 28 is the seat requirement stated directly: the head must be ON the block it is digging. It is deliberately no tighter, because PositionBreakPolicy refuses the crosshair block outright (sameAsVanillaTarget) -- a cone that only admitted blocks the head had ARRIVED at would refuse every named break there is and switch packet-break off in all but name. It costs throughput, knowingly, and 0 restores the old reach-anywhere behaviour.")
+            .defaultValue(28.0)
             .min(0.0)
             .max(180.0)
             .sliderRange(0.0, 90.0)
@@ -288,8 +298,9 @@ public final class MinerSettings {
         );
         breakAimSettle = sgGeneral.add(new DoubleSetting.Builder()
             .name("break-aim-settle")
-            .description("Ticks of remaining head travel the named break will tolerate. The cone above says WHETHER an off-axis block may be taken; this says whether taking it now would beat the crosshair to it. A block enters a 60-degree cone sixty degrees before the head arrives, and at the 220-310 deg/s the glide actually runs that is two to three ticks — which is why blocks below and above come off while the head is still swinging. The rate is measured from how far the head moved last tick, not configured, because the mining glide is time-based and no setting states its speed. A still head is not this gate's problem and stands it down; that is the cone's question, and asking it twice is just the expensive cone again. 0 = off, which is the default now: break-aim-screen states the requirement directly, and a block that is ON THE SCREEN is a block the player is looking at whether or not the crosshair has finished travelling to it. Measured 2026-08-20 with the screen gate in place, this gate was still refusing 0.213 named breaks per mining tick on top of it -- a second answer to a question already answered.")
-            .defaultValue(0.0)
+            .description("Ticks of remaining head travel the named break will tolerate. The cone says WHETHER an off-axis block may be taken; this says whether taking it now would beat the crosshair to it -- a block that the head is not going to reach in time is a block that should not be dug at all. The rate is measured from how far the head moved last tick, not configured, because the mining glide is time-based and no setting states its speed. That measurement got sharper with SweepRetargetPolicy: a retarget now starts slow and ends slow, so a block picked at the FOOT of a stroke reads as far away in ticks and is refused, while the same block mid-stroke is not. A still head is not this gate's problem and stands it down; that is the cone's question, and asking it twice is just the expensive cone again. 2 pairs with a 28-degree cone: at the 220-310 deg/s the glide actually runs, two ticks is 22 to 31 degrees, so the two gates state one requirement rather than two. 0 = off.")
+
+            .defaultValue(2.0)
             .min(0.0)
             .max(20.0)
             .sliderRange(0.0, 10.0)
@@ -347,6 +358,13 @@ public final class MinerSettings {
             .name("rotate")
             .description("Rotate towards blocks while mining. Walking always rotates toward the path.")
             .defaultValue(true)
+            .build()
+        );
+        rotationMode = sgRotation.add(new EnumSetting.Builder<RotationMode>()
+            .name("rotation-mode")
+            .description("Client = the miner turns the player: the camera follows and vanilla breaks whatever the crosshair is on. Silent = the aim leaves only in the movement packet, the camera stays yours, and the miner drives the break itself. Client is the default because only the server can say whether Silent's packet stream reads as human.")
+            .defaultValue(RotationMode.Client)
+            .visible(rotate::get)
             .build()
         );
         rotationSpeed = sgRotation.add(new DoubleSetting.Builder()
@@ -442,7 +460,7 @@ public final class MinerSettings {
       this.pauseMiningWhileMoving = (this.sgPathfinder).add(((BoolSetting.Builder)var30.visible((this.usePathfinder)::get)).build());
         creepIntoWall = sgPathfinder.add(new BoolSetting.Builder()
             .name("creep-into-wall")
-            .description("Sweep mode: hold forward INTO the wall while mining so the face keeps feeding new blocks at ideal reach (this is what manual mining does — hold LMB AND walk forward, ~20 BPS). Without it the bot mines the static reachable strip then hands off to a WALKING reposition every ~0.5s (the \"spins more than it digs\" churn). Only pushes when a solid mineable block is right in front (never off ledges / while digging straight down). Auto-disabled while pause-mining-while-moving is on.")
+            .description("Sweep mode: hold forward INTO the wall while mining so the face keeps feeding new blocks at ideal reach (this is what manual mining does — hold LMB AND walk forward, ~20 BPS). Without it the bot mines the static reachable strip then hands off to a WALKING reposition every ~0.5s (the \"spins more than it digs\" churn). Only pushes when a solid mineable block is right in front, and never into a drop deeper than the pathfinder itself will route (3 blocks) — the face it is walking at can be four blocks out with a hole in between, which is how the body used to fall out of a holey mass and strand. Shallow steps down stay free: refusing those was measured at a third of the throughput. Auto-disabled while pause-mining-while-moving is on.")
             .defaultValue(true)
             .visible(() -> mineMode.get() == MineMode.Sweep)
             .build()
@@ -628,5 +646,10 @@ public final class MinerSettings {
    public ChatKeywords failsafeChatKeywords() {
       this.compiledFailsafeKeywords = this.compiledFailsafeKeywords.updatedFor((List)this.failsafeChatKeywordList.get());
       return this.compiledFailsafeKeywords;
+   }
+
+   /** True while the miner owns the outgoing rotation instead of the player's. */
+   public boolean silent() {
+      return rotate.get() && rotationMode.get() == RotationMode.Silent;
    }
 }
