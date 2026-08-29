@@ -1082,7 +1082,15 @@ public final class MinerStateMachine {
         if (airborneGrind && cfg.diagnostics.get()) diag.airGrindHeldTicks++;
         boolean keyDown = !breakPaused && !keyUpForWhitelist && !keyUpForFloor && !keyUpForStep
             && !breaker.attackLatched && !rateSpent && !airborneGrind && !noGrind;
-        if (mc.options != null) {
+        // Everything above this line — whitelist, floor, step, rate limiter, airborne
+        // grind, no-grind, latch, cooling — decides WHETHER to break, and that decision
+        // is mode-independent: Silent must see exactly the same refusals a Client-mode
+        // key press would. Only HOW the decision is actuated differs below. Any new
+        // break-driving path added here must branch the same way — see BreakDriver's
+        // hold() Silent branch and driveSilent() for the sibling actuation in Hold mode.
+        if (cfg.silent()) {
+            breaker.driveSilent(keyDown);
+        } else if (mc.options != null) {
             mc.options.keyAttack.setDown(keyDown);
         }
         recordBreakGate(breakPaused, keyUpForWhitelist, keyUpForFloor, keyUpForStep, cooling);
@@ -1185,7 +1193,10 @@ public final class MinerStateMachine {
         mc.options.keyLeft.setDown(false);
         mc.options.keyRight.setDown(false);
         mc.options.keyJump.setDown(false);
-        mc.options.keyAttack.setDown(false);
+        // A Silent grind lives in MultiPlayerGameMode, not in the key: releasing keyAttack
+        // alone would leave it running. releaseAndReset() releases the real key AND aborts
+        // a Silent grind through the game mode — one path for both, not a second abort.
+        breaker.releaseAndReset();
         if (cfg.diagnostics.get()) diag.dismountTicks++;
         return true;
     }

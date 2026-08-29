@@ -67,18 +67,7 @@ public final class BreakDriver {
         }
 
         if (cfg.silent()) {
-            // Rotation Mode is a live setting: it can flip to Silent mid-grind, with no
-            // state-machine transition and no module toggle, while the real attack key is
-            // still down from the Client path above. A stranded key is not harmless here —
-            // Minecraft's own tick loop keeps calling continueAttack(keyAttack.isDown())
-            // regardless of this addon, driving continueDestroyBlock against mc.hitResult,
-            // which follows the human's camera. Left alone that races SilentBreaker's own
-            // destroy stream against the same MultiPlayerGameMode state and reintroduces
-            // exactly the exposure Silent mode exists to remove. isDown() first so the
-            // ordinary case — the key was never pressed — costs a read, not a write.
-            if (mc.options.keyAttack.isDown()) setAttackKeyPressed(false);
-            silentBreaker.drive(shouldHold);
-            attackKeyPressed = shouldHold;
+            driveSilent(shouldHold);
             return;
         }
 
@@ -118,6 +107,27 @@ public final class BreakDriver {
             isInResetPause = false;
             resetPauseTicks = 0;
         }
+    }
+
+    /**
+     * The Silent actuation, shared by the Hold-mode gate above and the Sweep-mode gate
+     * in {@code MinerStateMachine#driveBreakGate} — same decision either gate makes,
+     * driven through the game mode rather than through vanilla's attack key.
+     *
+     * <p>Rotation Mode is a live setting: it can flip to Silent mid-grind, with no
+     * state-machine transition and no module toggle, while the real attack key is still
+     * down from the Client path. A stranded key is not harmless here — Minecraft's own
+     * tick loop keeps calling continueAttack(keyAttack.isDown()) regardless of this
+     * addon, driving continueDestroyBlock against mc.hitResult, which follows the
+     * human's camera. Left alone that races SilentBreaker's own destroy stream against
+     * the same MultiPlayerGameMode state and reintroduces exactly the exposure Silent
+     * mode exists to remove. isDown() first so the ordinary case — the key was never
+     * pressed — costs a read, not a write.
+     */
+    public void driveSilent(boolean shouldBreak) {
+        if (mc.options.keyAttack.isDown()) setAttackKeyPressed(false);
+        silentBreaker.drive(shouldBreak);
+        attackKeyPressed = shouldBreak;
     }
 
     public void setAttackKeyPressed(boolean pressed) {
