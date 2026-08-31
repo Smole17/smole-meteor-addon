@@ -1093,6 +1093,10 @@ public final class MinerStateMachine {
         boolean vanillaWouldBreak = !breakPaused && !keyUpForWhitelist && !keyUpForFloor
             && !keyUpForStep && !breaker.attackLatched && !rateSpent && !airborneGrind;
         boolean keyDown = BreakerArbiterPolicy.vanillaKeyDown(namedQueued, vanillaWouldBreak);
+        if (cfg.diagnostics.get() && vanillaWouldBreak && !keyDown
+                && cross != null && scanner.wantedAt(cross)) {
+            diag.vanillaStoodDown++;
+        }
         // Everything above this line — whitelist, floor, step, rate limiter, airborne
         // grind, latch, cooling — decides WHETHER to break, and that
         // decision is mode-independent: Silent must see exactly the same refusals a Client-mode

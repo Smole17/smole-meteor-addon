@@ -77,6 +77,14 @@ public final class MinerDiagnostics {
     public int retargets = 0, retargetTicks = 0;
     public double retargetDeg = 0, retargetMs = 0;
     public int pbQueued = 0, pbFired = 0, pbLanded = 0, pbMisjudged = 0;
+    /**
+     * Ticks the arbiter handed to the named path while the crosshair had a breakable block.
+     *
+     * <p>Not simply {@code pbQueued}: on the ticks where vanilla had nothing to break there
+     * was no stand-down to count, and counting them would make the arbiter look like it was
+     * taking work away that never existed.
+     */
+    public int vanillaStoodDown = 0;
     public int rateHeldTicks = 0;
     public int airGrindHeldTicks = 0;
     /** Ticks the head was held on an open grind, and grinds aborted to release it. */
@@ -597,8 +605,9 @@ public final class MinerDiagnostics {
                     retargets > 0 ? retargetMs / retargets : 0.0,
                     retargetTicks);
         String pbStr = !cfg.packetBreak.get() ? ""
-            : String.format(" | pb %d/%d skip w%d r%d gb%d gf%d cd%d rt%d none%d mis%d key%d cone%d[%d/%d/%d/%d] set%d agr%d",
-                pbFired, pbLanded, pbSkipWanted, pbSkipReach, pbSkipGrindBlock,
+            : String.format(" | pb %d/%d/%d vsd%d skip w%d r%d gb%d gf%d cd%d rt%d none%d mis%d key%d cone%d[%d/%d/%d/%d] set%d agr%d",
+                pbQueued, pbFired, pbLanded, vanillaStoodDown,
+                pbSkipWanted, pbSkipReach, pbSkipGrindBlock,
                 pbSkipGrindInFlight, pbSkipCooling, pbSkipRate,
                 pbNoTarget, pbMisjudged, rateHeldTicks, pbSkipCone,
                 coneBuckets[0], coneBuckets[1], coneBuckets[2], coneBuckets[3],
@@ -704,6 +713,7 @@ public final class MinerDiagnostics {
         retargets = retargetTicks = 0;
         retargetDeg = retargetMs = 0;
         pbQueued = pbFired = pbLanded = pbMisjudged = 0;
+        vanillaStoodDown = 0;
         rateHeldTicks = 0;
         airGrindHeldTicks = 0;
         pbSkipCone = 0;
