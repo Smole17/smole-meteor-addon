@@ -8,6 +8,7 @@ import net.minecraft.world.InteractionHand;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
 import ru.smole.addon.feature.superminer.AimCommitPolicy;
+import ru.smole.addon.feature.superminer.AimFrame;
 import ru.smole.addon.feature.superminer.ScreenAimPolicy;
 import ru.smole.addon.feature.superminer.BreakAimConePolicy;
 import ru.smole.addon.feature.superminer.BreakFacePolicy;
@@ -198,23 +199,36 @@ public final class PositionBreaker {
         diag.coneBuckets[i]++;
     }
 
+    /**
+     * Where the head points as the SERVER has been told, not as the camera sits.
+     *
+     * <p>{@code mc.player.getViewVector} is the camera, and in Silent nothing writes the
+     * player — so it answers for the human. Both gates below decide whether a named break
+     * is plausible, which is a question about the published aim and nothing else.
+     */
+    private AimFrame.View aimView() {
+        return AimFrame.viewVector(
+            ServerAim.yaw(mc.player.getYRot()), ServerAim.pitch(mc.player.getXRot()));
+    }
+
     private double offAxisDeg(BlockPos pos) {
         if (pos == null || mc.player == null) return 180.0;
         Vec3 aim = scanner.visibleAimPoint(pos);
         if (aim == null) return 180.0;
         Vec3 eye = mc.player.getEyePosition();
-        Vec3 view = mc.player.getViewVector(1.0f);
-        return BreakAimConePolicy.offAxisDeg(view.x, view.y, view.z,
+        AimFrame.View view = aimView();
+        return BreakAimConePolicy.offAxisDeg(view.x(), view.y(), view.z(),
             aim.x - eye.x, aim.y - eye.y, aim.z - eye.z);
     }
 
     private double headTravel() {
         if (mc.player == null) return 0;
-        Vec3 view = mc.player.getViewVector(1.0f);
+        AimFrame.View view = aimView();
         double moved = prevViewValid
-            ? BreakAimConePolicy.offAxisDeg(prevViewX, prevViewY, prevViewZ, view.x, view.y, view.z)
+            ? BreakAimConePolicy.offAxisDeg(prevViewX, prevViewY, prevViewZ,
+                                            view.x(), view.y(), view.z())
             : 0;
-        prevViewX = view.x; prevViewY = view.y; prevViewZ = view.z;
+        prevViewX = view.x(); prevViewY = view.y(); prevViewZ = view.z();
         prevViewValid = true;
         return moved;
     }
