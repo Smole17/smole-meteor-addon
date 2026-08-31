@@ -66,4 +66,33 @@ class BreakerArbiterPolicyTest {
             }
         }
     }
+
+    /**
+     * The pair the per-tick arbiter above cannot see.
+     *
+     * <p>The named dig leaves from {@code SendMovementPacketsEvent.Post}, after the tick's
+     * flying packet; vanilla's leaves before it. So the window Grim's MultiBreak counts inside
+     * holds {@code named(N)} and {@code vanilla(N+1)} — two ticks, one window — and the fix is
+     * a one-tick latch, not a wider same-tick test. See {@code DigStreamTest} for the packet
+     * stream this produces.
+     */
+    @Test
+    void a_named_break_that_fired_costs_vanilla_the_following_tick() {
+        assertFalse(BreakerArbiterPolicy.vanillaMayBreak(true, true));
+        assertTrue(BreakerArbiterPolicy.vanillaMayBreak(true, false));
+        assertFalse(BreakerArbiterPolicy.vanillaMayBreak(false, false),
+            "and it never makes an ineligible tick eligible");
+    }
+
+    /**
+     * ...and it is the only pair withheld. Consecutive named breaks are separated by a flying
+     * packet, so the latch must not stand the NAMED path down after its own fire — that would
+     * halve the ceiling to one break every other window.
+     */
+    @Test
+    void the_latch_never_stands_the_named_path_down() {
+        boolean vanilla = BreakerArbiterPolicy.vanillaMayBreak(true, true);
+        assertEquals(BreakerArbiterPolicy.Breaker.NAMED,
+            BreakerArbiterPolicy.arbitrate(true, vanilla));
+    }
 }

@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test;
 import ru.smole.addon.protocol.grim.GrimBreakingChecks;
 import ru.smole.addon.protocol.grim.GrimDig;
 import ru.smole.addon.protocol.grim.GrimStateType;
+import ru.smole.addon.feature.superminer.BreakerArbiterPolicy;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -43,6 +44,9 @@ class DigStreamTest {
 
     /** Two runs of one-shot blocks, for the two apertures sharing a tick. */
     private static final long MULTI_NAMED = 400L, MULTI_CROSS = 500L;
+
+    /** The same two apertures again, for the streams the break GATE writes. */
+    private static final long GATE_NAMED = 600L, GATE_VANILLA = 700L;
 
     /** Ticks the tool spends grinding one of them. */
     private static final int GRIND_TICKS = 10;
@@ -503,5 +507,139 @@ class DigStreamTest {
         }
         grim.acceptAll(spread);
         assertEquals(List.of(), grim.flags().stream().map(Object::toString).toList());
+    }
+
+    // --- the break gate, one window at a time --------------------------------
+
+    /**
+     * The gate's answer for one client tick, as {@code MinerStateMachine.driveBreakGate}
+     * computes it.
+     *
+     * @param namedQueued     {@code PositionBreaker.offer} took the tick
+     * @param vanillaEligible everything but the arbiter says vanilla may hold the attack key
+     */
+    private record GateTick(boolean namedQueued, boolean vanillaEligible) {}
+
+    private static GateTick namedTick() {
+        return new GateTick(true, true);
+    }
+
+    /** The sweep's chosen target went out of reach; the crosshair still has a block. */
+    private static GateTick vanillaTick() {
+        return new GateTick(false, true);
+    }
+
+    /**
+     * A sweep naming three blocks, losing its target for two ticks, naming one more, losing
+     * it again, and naming a last one. Every named-to-vanilla transition in it is a pair the
+     * new packet placement drops into a single movement window.
+     */
+    private static final List<GateTick> SWEEP_LOSING_ITS_TARGET = List.of(
+        namedTick(), namedTick(), namedTick(), vanillaTick(),
+        vanillaTick(), namedTick(), vanillaTick(), namedTick());
+
+    /**
+     * The dig stream the break gate writes, in wire order, keyed by MOVEMENT WINDOW.
+     *
+     * <p>The window {@code MultiBreak} counts inside is delimited by the FLYING packet, not by
+     * the client tick — {@code GrimBreakingChecks.rollTick} is what clears
+     * {@code mbHasBroken}, and it runs on one. Since the named dig moved to
+     * {@code SendMovementPacketsEvent.Post} the two breakers sit either side of it:
+     *
+     * <pre>
+     *   TickEvent.Pre / handleKeybinds   vanilla dig for tick N   -- window N-1
+     *   LocalPlayer.tick                 &gt;&gt;&gt; FLYING PACKET N
+     *   SendMovementPacketsEvent.Post    named dig for tick N     -- window N
+     * </pre>
+     *
+     * <p>So window N holds {@code named(N)} and {@code vanilla(N+1)}, and an arbiter that only
+     * ever compares the two breakers WITHIN a tick cannot see that pair at all.
+     *
+     * <p>A queued named break is taken to fire: the aim gates in {@code drain()} can still
+     * drop it, and a dropped one costs nothing here — it is the tick where it lands that puts
+     * two breakers in one window.
+     *
+     * @param latched whether the gate consults {@code BreakerArbiterPolicy.vanillaMayBreak},
+     *                i.e. whether {@code PositionBreaker}'s read-and-clear fire latch is
+     *                folded in. False reproduces the gate as the reorder left it.
+     */
+    private static List<GrimDig> gateStream(List<GateTick> ticks, boolean latched) {
+        List<GrimDig> stream = new ArrayList<>();
+        boolean namedFired = false;                    // PositionBreaker's latch
+        for (int tick = 0; tick < ticks.size(); tick++) {
+            GateTick t = ticks.get(tick);
+            boolean firedLastTick = namedFired;        // ...read and cleared by the gate
+            namedFired = false;
+            boolean vanillaWouldBreak = latched
+                ? BreakerArbiterPolicy.vanillaMayBreak(t.vanillaEligible(), firedLastTick)
+                : t.vanillaEligible();
+            if (BreakerArbiterPolicy.vanillaKeyDown(t.namedQueued(), vanillaWouldBreak)) {
+                stream.add(GrimDig.start(tick - 1, GATE_VANILLA + tick)
+                    .withFace(GrimDig.NORTH));
+            } else if (t.namedQueued()) {
+                stream.add(GrimDig.start(tick, GATE_NAMED + tick));
+                namedFired = true;
+            }
+        }
+        return stream;
+    }
+
+    private static GrimBreakingChecks seededGate() {
+        GrimBreakingChecks grim = seeded().withExperimentalChecks();
+        for (int i = 0; i < 24; i++) {
+            grim.with(GATE_NAMED + i, GrimStateType.STONE);
+            grim.with(GATE_VANILLA + i, GrimStateType.STONE);
+        }
+        return grim;
+    }
+
+    private static List<String> gateFlags(List<GateTick> ticks, boolean latched) {
+        GrimBreakingChecks grim = seededGate();
+        grim.acceptAll(gateStream(ticks, latched));
+        return grim.flags().stream().map(Object::toString).toList();
+    }
+
+    /**
+     * The pair the per-tick arbiter cannot see: a named break and the NEXT tick's vanilla
+     * break, in one window.
+     *
+     * <p>Two named-to-vanilla transitions in the sweep, two {@code MultiBreak}s. This is the
+     * shape the removed {@code multi-break} setting used to make opt-in and default-off, and
+     * the reorder reintroduced it by moving one of the two digs across the flying packet.
+     */
+    @Test
+    void a_named_break_and_the_next_ticks_vanilla_break_share_one_window() {
+        GrimBreakingChecks grim = seededGate();
+        grim.acceptAll(gateStream(SWEEP_LOSING_ITS_TARGET, false));
+
+        assertEquals(2, grim.flagsOf("MultiBreak").size(),
+            "one per named-to-vanilla transition");
+    }
+
+    /**
+     * ...and the constraint the gate has to keep: never two block-breaks inside one movement
+     * window. A named break must therefore stand vanilla down for the tick AFTER it fired,
+     * because that is the tick whose vanilla dig lands in the window the named one is in.
+     */
+    @Test
+    void the_break_gate_never_puts_two_breakers_in_one_window() {
+        assertEquals(List.of(), gateFlags(SWEEP_LOSING_ITS_TARGET, true),
+            "the window is closed by the flying packet, not by the client tick");
+    }
+
+    /**
+     * And what the latch does NOT cost: the ceiling. Two named breaks in consecutive ticks are
+     * separated by a flying packet, so they are already in different windows and the latch has
+     * no reason to withhold the second. Naming every tick still fills every window.
+     */
+    @Test
+    void naming_every_tick_still_reaches_one_break_per_window() {
+        List<GateTick> everyTick = new ArrayList<>();
+        for (int i = 0; i < 20; i++) everyTick.add(namedTick());
+
+        assertEquals(gateStream(everyTick, false), gateStream(everyTick, true),
+            "the latch withholds nothing while the named path owns every tick");
+        assertEquals(20, gateStream(everyTick, true).size(), "one break per window");
+        assertEquals(List.of(), gateFlags(everyTick, true));
     }
 }

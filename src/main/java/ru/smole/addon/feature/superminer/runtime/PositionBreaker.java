@@ -53,6 +53,14 @@ public final class PositionBreaker {
      */
     private BlockPos queuedPos = null;
 
+    /**
+     * Whether {@link #drain()} put a dig on the wire on the tick just gone.
+     *
+     * <p>Set where the packet is SENT and not where the target is queued: a break that queues
+     * and is then refused by the aim gates writes nothing, and must not cost vanilla a tick.
+     */
+    private boolean namedFired = false;
+
     // Were settings; frozen at the values they shipped with and were measured at. All four
     // narrow the aperture a named break may fire through, and none of them is a taste: they
     // are the shapes a server-side check reads as "the head was not on the block".
@@ -75,12 +83,44 @@ public final class PositionBreaker {
         prevDestroyDelay = 0;
         prevViewValid = false;
         queuedPos = null;
+        namedFired = false;
         lastGrindFinishMs = MinerClock.nowMs();
     }
 
     public void shutdown() {
         live = false;
         queuedPos = null;
+        namedFired = false;
+    }
+
+    /**
+     * Drop whatever this tick queued, without sending it.
+     *
+     * <p>For the moments the position stops meaning what it meant when it was chosen — a
+     * teleport, a relocation. The latch is deliberately left alone: a dig already on the wire
+     * is still in its window whatever the body did afterwards.
+     */
+    public void clearQueued() {
+        queuedPos = null;
+    }
+
+    /**
+     * Whether the named path sent a dig on the previous tick — READ AND CLEAR.
+     *
+     * <p>The read consumes the flag, so exactly one break gate ever sees a given fire.
+     * {@link #drain()} sets it at {@code SendMovementPacketsEvent.Post} of tick N and
+     * {@code MinerStateMachine.driveBreakGate} reads it at {@code TickEvent.Pre} of tick N+1,
+     * which is the gate whose vanilla dig would share the window. On a tick where the gate
+     * does not run at all — walking, an unloaded chunk — the flag survives to the next one
+     * that does, which stands vanilla down later than needed and never earlier.
+     *
+     * <p>See {@code BreakerArbiterPolicy.vanillaMayBreak} for why the pair being guarded here
+     * straddles two ticks.
+     */
+    public boolean firedLastTick() {
+        boolean fired = namedFired;
+        namedFired = false;
+        return fired;
     }
 
     /**
@@ -91,6 +131,13 @@ public final class PositionBreaker {
      */
     public boolean offer(BlockPos target, boolean targetWanted, boolean breakPaused,
                          boolean attackLatched) {
+        // First, before any refusal: the one-slot invariant has to be structural. Five of the
+        // paths below return false, and drain() clearing the slot on entry only covers them
+        // while drain() runs EVERY tick — which it does not. LocalPlayer.tick() wraps
+        // sendMovementPackets in a hasChunkAt() test, and this module teleports, so a tick in
+        // an unloaded chunk runs this gate and posts no Post at all. A position queued then
+        // would outlive the move that invalidated it and fire beside vanilla's next break.
+        queuedPos = null;
         if (!cfg.packetBreak.get()) return false;
         if (mc.player == null || mc.level == null || mc.gameMode == null) return false;
 
@@ -186,6 +233,12 @@ public final class PositionBreaker {
 
         Direction face = faceOf(target);
         if (cfg.diagnostics.get()) diag.pbFired++;
+        // The window Grim's MultiBreak counts inside is closed by the FLYING packet, not by
+        // the client tick, and this dig leaves AFTER this tick's. So the NEXT tick's vanilla
+        // break — which leaves before the next flying packet — would land in this dig's
+        // window. The arbiter runs per tick and cannot see that pair, which is why this is
+        // not redundant with it; see BreakerArbiterPolicy.vanillaMayBreak.
+        namedFired = true;
         send(target, face);
     }
 

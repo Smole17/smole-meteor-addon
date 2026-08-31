@@ -487,6 +487,10 @@ public class SuperMiner extends Module {
         stateMachine.onRelocated();
         descent.onRelocated(mc.player.blockPosition().getY());
         ascent.onRelocated();
+        // The queued break names a position chosen from where the body USED to stand. Every
+        // other chooser here is reset; leaving this one holding a stale target is how a dig
+        // aimed before the move reaches Post after it.
+        positionBreaker.clearQueued();
         exclusions.reset();
         selector.reset();
         head.aimRefValid = false;

@@ -1090,8 +1090,14 @@ public final class MinerStateMachine {
         boolean namedQueued = positionBreaker.offer(
             posTarget, targetWanted, breakPaused, breaker.attackLatched);
 
-        boolean vanillaWouldBreak = !breakPaused && !keyUpForWhitelist && !keyUpForFloor
-            && !keyUpForStep && !breaker.attackLatched && !rateSpent && !airborneGrind;
+        // firedLastTick() is read-and-clear, and it is an ARGUMENT rather than a term in the
+        // && chain on purpose: the chain short-circuits, and a fire left unconsumed because
+        // some earlier refusal answered first would go on standing vanilla down on a later,
+        // unrelated tick. The gate has to spend it every time it runs.
+        boolean vanillaWouldBreak = BreakerArbiterPolicy.vanillaMayBreak(
+            !breakPaused && !keyUpForWhitelist && !keyUpForFloor
+                && !keyUpForStep && !breaker.attackLatched && !rateSpent && !airborneGrind,
+            positionBreaker.firedLastTick());
         boolean keyDown = BreakerArbiterPolicy.vanillaKeyDown(namedQueued, vanillaWouldBreak);
         if (cfg.diagnostics.get() && vanillaWouldBreak && !keyDown
                 && cross != null && scanner.wantedAt(cross)) {
