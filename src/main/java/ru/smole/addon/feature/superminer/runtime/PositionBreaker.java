@@ -73,10 +73,16 @@ public final class PositionBreaker {
         live = false;
     }
 
-    public void offer(BlockPos target, boolean targetWanted, boolean breakPaused,
-                      boolean attackLatched, BlockPos vanillaTarget) {
-        if (!cfg.packetBreak.get()) return;
-        if (mc.player == null || mc.level == null || mc.gameMode == null) return;
+    /**
+     * Whether the named break takes this tick.
+     *
+     * <p>Returns rather than sends, and takes no vanilla facts, because the caller needs this
+     * answer BEFORE it sets the vanilla attack key — see {@code BreakerArbiterPolicy}.
+     */
+    public boolean offer(BlockPos target, boolean targetWanted, boolean breakPaused,
+                         boolean attackLatched) {
+        if (!cfg.packetBreak.get()) return false;
+        if (mc.player == null || mc.level == null || mc.gameMode == null) return false;
 
         int destroyDelay = ((IMultiPlayerGameModeAccessor) mc.gameMode).getDestroyDelay();
         if (FastBreakCooldownPolicy.grindFinished(prevDestroyDelay, destroyDelay)) {
@@ -92,28 +98,12 @@ public final class PositionBreaker {
         boolean inReach = target != null && scanner.visibleAimPoint(target) != null;
         boolean oneShot = oneShot(target);
         boolean grinding = mc.gameMode.isDestroying();
-        boolean vanillaBreaksThisTick = vanillaTarget != null && oneShot(vanillaTarget);
-        boolean sameAsVanillaTarget = target != null && target.equals(vanillaTarget);
         boolean rateSpent = !rate.allowed(BreakRateLimiter.tickOf(MinerClock.nowMs()));
-        double offAxis = offAxisDeg(target);
-        double headDegPerTick = headTravel();
-        boolean inCone = target == null
-            || (BreakAimConePolicy.withinCone(offAxis, BREAK_AIM_CONE_DEG)
-                && onScreen(target));
-        boolean outruns = target != null && BreakSettlePolicy.outrunsHead(
-            offAxis, headDegPerTick, BREAK_AIM_SETTLE_DEG_PER_TICK);
-        boolean withinCone = inCone && !outruns;
-        if (cfg.diagnostics.get() && target != null) {
-            bucketOffAxis(offAxis);
-            if (!inCone) diag.pbSkipCone++;
-            else if (outruns) diag.pbSkipSettle++;
-        }
 
         PositionBreakPolicy.Facts facts = new PositionBreakPolicy.Facts(
             target == null ? PositionBreakPolicy.NO_POS : target.asLong(),
-            wanted, inReach, oneShot, breakPaused, attackLatched, grinding,
-            vanillaBreaksThisTick, grindCooling, cfg.multiBreak.get(), sameAsVanillaTarget,
-            withinCone);
+            wanted, inReach, oneShot, breakPaused, attackLatched, grinding, grindCooling,
+            true);
 
         if (cfg.diagnostics.get() && target == null) diag.pbNoTarget++;
 
@@ -126,20 +116,32 @@ public final class PositionBreaker {
                         .asItem().toString()) + "/" + heldShortId(), 1, Integer::sum);
             }
             if (grinding) diag.pbSkipGrindInFlight++;
-            if (vanillaBreaksThisTick && !cfg.multiBreak.get()) diag.pbSkipVanilla++;
             if (grindCooling) diag.pbSkipCooling++;
             if (rateSpent) diag.pbSkipRate++;
-            if (sameAsVanillaTarget) diag.pbSkipSame++;
         }
 
-        if (PositionBreakPolicy.breakAt(facts) == PositionBreakPolicy.NO_POS) return;
-        if (rateSpent) return;
+        if (PositionBreakPolicy.breakAt(facts) == PositionBreakPolicy.NO_POS) return false;
+        if (rateSpent) return false;
 
-        if (scanner.visibleAimPoint(target) == null) return;
+        if (scanner.visibleAimPoint(target) == null) return false;
+
+        double offAxis = offAxisDeg(target);
+        double headDegPerTick = headTravel();
+        boolean inCone = BreakAimConePolicy.withinCone(offAxis, BREAK_AIM_CONE_DEG)
+            && onScreen(target);
+        boolean outruns = BreakSettlePolicy.outrunsHead(
+            offAxis, headDegPerTick, BREAK_AIM_SETTLE_DEG_PER_TICK);
+        if (cfg.diagnostics.get()) {
+            bucketOffAxis(offAxis);
+            if (!inCone) diag.pbSkipCone++;
+            else if (outruns) diag.pbSkipSettle++;
+        }
+        if (!inCone || outruns) return false;
 
         Direction face = faceOf(target);
         if (cfg.diagnostics.get()) diag.pbFired++;
         send(target, face);
+        return true;
     }
 
     private Direction faceOf(BlockPos pos) {

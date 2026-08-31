@@ -99,8 +99,8 @@ public final class MinerDiagnostics {
     public final int[] coneBuckets = new int[4];
     public int dismountTicks = 0;
     public int pbSkipWanted = 0, pbSkipReach = 0, pbSkipGrindBlock = 0,
-        pbSkipGrindInFlight = 0, pbSkipVanilla = 0, pbSkipCooling = 0, pbSkipRate = 0,
-        pbSkipSame = 0, pbNoTarget = 0;
+        pbSkipGrindInFlight = 0, pbSkipCooling = 0, pbSkipRate = 0,
+        pbNoTarget = 0;
     public String steepestAimSrc = null;
     public float steepestAimPitch = -999f;
     public int cappedTicks = 0;
@@ -597,9 +597,9 @@ public final class MinerDiagnostics {
                     retargets > 0 ? retargetMs / retargets : 0.0,
                     retargetTicks);
         String pbStr = !cfg.packetBreak.get() ? ""
-            : String.format(" | pb %d/%d skip w%d r%d gb%d gf%d v%d cd%d rt%d same%d none%d mis%d key%d cone%d[%d/%d/%d/%d] set%d agr%d",
+            : String.format(" | pb %d/%d skip w%d r%d gb%d gf%d cd%d rt%d none%d mis%d key%d cone%d[%d/%d/%d/%d] set%d agr%d",
                 pbFired, pbLanded, pbSkipWanted, pbSkipReach, pbSkipGrindBlock,
-                pbSkipGrindInFlight, pbSkipVanilla, pbSkipCooling, pbSkipRate, pbSkipSame,
+                pbSkipGrindInFlight, pbSkipCooling, pbSkipRate,
                 pbNoTarget, pbMisjudged, rateHeldTicks, pbSkipCone,
                 coneBuckets[0], coneBuckets[1], coneBuckets[2], coneBuckets[3],
                 pbSkipSettle, airGrindHeldTicks)
@@ -715,8 +715,8 @@ public final class MinerDiagnostics {
         java.util.Arrays.fill(coneBuckets, 0);
         dismountTicks = 0;
         pbSkipWanted = pbSkipReach = pbSkipGrindBlock = 0;
-        pbSkipGrindInFlight = pbSkipVanilla = pbSkipCooling = pbSkipRate = 0;
-        pbSkipSame = pbNoTarget = 0;
+        pbSkipGrindInFlight = pbSkipCooling = pbSkipRate = 0;
+        pbNoTarget = 0;
         steepestAimSrc = null;
         steepestAimPitch = -999f;
         doorsBroke = doorMissTicks = 0;

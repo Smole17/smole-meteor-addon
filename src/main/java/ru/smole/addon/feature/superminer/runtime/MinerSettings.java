@@ -47,7 +47,6 @@ public final class MinerSettings {
     public final Setting<Integer> scanHeight;
     public final Setting<Boolean> autoTool;
     public final Setting<Boolean> packetBreak;
-    public final Setting<Boolean> multiBreak;
     public final Setting<Boolean> crumbStop;
     public final Setting<Boolean> onlyPickaxe;
     public final Setting<Boolean> useArea;
@@ -189,16 +188,6 @@ public final class MinerSettings {
             .visible(() -> mineMode.get() == MineMode.Sweep)
             .build()
         );
-        multiBreak = sgGeneral.add(new BoolSetting.Builder()
-            .name("multi-break")
-            .description("Needs packet-break. Let the named break share a tick with vanilla's, instead of standing down whenever the crosshair is going to take a block itself. That stand-down is the single largest refusal in the pb census — 1091 of 1604 mining ticks in a measured session — and every one of them is a tick with a second block available and nothing spending it. RISK, stated plainly: two blocks in one movement tick is what Grim's MultiBreak keys on. MultiBreak carries experimental = true, so a stock install neither alerts nor cancels on it, but a server CAN switch experimental checks on and some do — and there is no way for the client to find out which. Off unless you know the server. Total break rate stays under the server's own AntiNuker budget either way.")
-            .defaultValue(false)
-            .visible(() -> mineMode.get() == MineMode.Sweep && packetBreak.get())
-            .build()
-        );
-
-
-
         crumbStop = sgGeneral.add(new BoolSetting.Builder()
             .name("crumb-stop")
             .description("Sweep mode: stop entirely once only scattered leftovers remain in scan range, instead of picking them off. It exists on the reasoning that grinding crumbs is a tell -- a judgement, not a measurement, and standing still is a louder one. Off by default under the throughput-first policy: leftovers are blocks, and the strand escape now detects a wedged body by whether it is PRODUCING rather than by what its pool looks like, so nothing depends on this to notice trouble.")

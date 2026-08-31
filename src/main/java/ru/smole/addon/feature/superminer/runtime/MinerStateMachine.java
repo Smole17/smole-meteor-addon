@@ -12,6 +12,7 @@ import net.minecraft.util.Mth;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.phys.Vec3;
 import ru.smole.addon.feature.superminer.*;
+import ru.smole.addon.feature.superminer.BreakerArbiterPolicy;
 import ru.smole.addon.mixin.IMultiPlayerGameModeAccessor;
 import ru.smole.addon.pathfinder.ClimbProbe;
 
@@ -1082,8 +1083,16 @@ public final class MinerStateMachine {
             wasAirborne, onGroundNow, mc.gameMode != null && mc.gameMode.isDestroying());
         wasAirborne = !onGroundNow;
         if (airborneGrind && cfg.diagnostics.get()) diag.airGrindHeldTicks++;
-        boolean keyDown = !breakPaused && !keyUpForWhitelist && !keyUpForFloor && !keyUpForStep
-            && !breaker.attackLatched && !rateSpent && !airborneGrind;
+        // The named break is asked FIRST, because the answer decides whether vanilla's key
+        // goes down at all. One breaker owns a tick; two is what Grim's MultiBreak reads.
+        boolean targetWanted = posTarget != null && scanner.wantedAt(posTarget)
+            && !floorRefuses(posTarget) && !stepRefuses(posTarget);
+        boolean namedQueued = positionBreaker.offer(
+            posTarget, targetWanted, breakPaused, breaker.attackLatched);
+
+        boolean vanillaWouldBreak = !breakPaused && !keyUpForWhitelist && !keyUpForFloor
+            && !keyUpForStep && !breaker.attackLatched && !rateSpent && !airborneGrind;
+        boolean keyDown = BreakerArbiterPolicy.vanillaKeyDown(namedQueued, vanillaWouldBreak);
         // Everything above this line — whitelist, floor, step, rate limiter, airborne
         // grind, latch, cooling — decides WHETHER to break, and that
         // decision is mode-independent: Silent must see exactly the same refusals a Client-mode
@@ -1096,12 +1105,6 @@ public final class MinerStateMachine {
             mc.options.keyAttack.setDown(keyDown);
         }
         recordBreakGate(breakPaused, keyUpForWhitelist, keyUpForFloor, keyUpForStep, cooling);
-
-        boolean targetWanted = posTarget != null && scanner.wantedAt(posTarget)
-            && !floorRefuses(posTarget) && !stepRefuses(posTarget);
-        BlockPos vanillaTarget = keyDown && !cooling ? cross : null;
-        positionBreaker.offer(posTarget, targetWanted, breakPaused,
-            breaker.attackLatched, vanillaTarget);
     }
 
 
