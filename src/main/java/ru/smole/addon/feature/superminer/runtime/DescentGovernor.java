@@ -56,8 +56,14 @@ public final class DescentGovernor {
         return walkHolding.getAsBoolean();
     }
 
+    /** Was a setting. Blocks that may be left on a layer before the descent is allowed. */
+    public static final int DESCEND_LEFTOVER_MAX = 0;
+
+    /** Was a setting. Ticks a layer is held before the descent may take it. */
+    public static final int LAYER_DWELL_TICKS = 60;
+
     private int leftoverMax() {
-        return cfg.descendLeftoverMax.get();
+        return DESCEND_LEFTOVER_MAX;
     }
 
     public void reset(int feetY) {
@@ -83,7 +89,7 @@ public final class DescentGovernor {
     }
 
     private int servedDwell() {
-        return Math.max(cfg.layerDwellTicks.get(), LayerDwellPolicy.BURST_GAP_TICKS);
+        return Math.max(LAYER_DWELL_TICKS, LayerDwellPolicy.BURST_GAP_TICKS);
     }
 
     public void tick() {
@@ -267,14 +273,14 @@ public final class DescentGovernor {
     private boolean computeStepDwelling() {
         if (mc.player == null) return false;
         if (!capGoverns()) return false;
-        return StepPacePolicy.held(layerAgeTicks, cfg.layerDwellTicks.get(),
+        return StepPacePolicy.held(layerAgeTicks, LAYER_DWELL_TICKS,
             dwelling(), walkHeld());
     }
 
     private boolean computeDwelling() {
         if (mc.player == null) return false;
         if (!capGoverns()) return false;
-        int dwell = cfg.layerDwellTicks.get();
+        int dwell = LAYER_DWELL_TICKS;
         if (dwell <= 0) return false;
         return LayerDwellPolicy.held(layerAgeTicks, dwell,
             upperReachable() > leftoverMax());

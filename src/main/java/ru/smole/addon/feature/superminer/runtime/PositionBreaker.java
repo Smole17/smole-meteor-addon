@@ -7,6 +7,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
+import ru.smole.addon.feature.superminer.AimCommitPolicy;
 import ru.smole.addon.feature.superminer.ScreenAimPolicy;
 import ru.smole.addon.feature.superminer.BreakAimConePolicy;
 import ru.smole.addon.feature.superminer.BreakFacePolicy;
@@ -43,6 +44,18 @@ public final class PositionBreaker {
 
     private boolean live = false;
 
+    // Were settings; frozen at the values they shipped with and were measured at. All four
+    // narrow the aperture a named break may fire through, and none of them is a taste: they
+    // are the shapes a server-side check reads as "the head was not on the block".
+    /** How far off-axis the target may sit and still be plausibly under the crosshair. */
+    private static final double BREAK_AIM_CONE_DEG = 28.0;
+    /** Screen margin, in half-FOV units, the target must sit inside. 0 disables the test. */
+    private static final double BREAK_AIM_SCREEN_MARGIN = 1.0;
+    /** Degrees per tick of head travel above which the head outruns its own break. */
+    private static final double BREAK_AIM_SETTLE_DEG_PER_TICK = 2.0;
+    /** Stand-off after a vanilla grind finishes, in ms, before a named break may follow. */
+    private static final int FAST_BREAK_STANDOFF_MS = 300;
+
     private int prevDestroyDelay = 0;
     private double prevViewX, prevViewY, prevViewZ;
     private boolean prevViewValid = false;
@@ -71,7 +84,7 @@ public final class PositionBreaker {
         prevDestroyDelay = destroyDelay;
         boolean grindCooling =
             FastBreakCooldownPolicy.cooling(MinerClock.nowMs(), lastGrindFinishMs,
-                cfg.fastBreakStandoff.get());
+                FAST_BREAK_STANDOFF_MS);
 
         boolean wanted = targetWanted
             && (target == null || !exclusions.stuckExcluded(target.asLong()));
@@ -84,10 +97,10 @@ public final class PositionBreaker {
         double offAxis = offAxisDeg(target);
         double headDegPerTick = headTravel();
         boolean inCone = target == null
-            || (BreakAimConePolicy.withinCone(offAxis, cfg.breakAimCone.get())
+            || (BreakAimConePolicy.withinCone(offAxis, BREAK_AIM_CONE_DEG)
                 && onScreen(target));
         boolean outruns = target != null && BreakSettlePolicy.outrunsHead(
-            offAxis, headDegPerTick, cfg.breakAimSettle.get());
+            offAxis, headDegPerTick, BREAK_AIM_SETTLE_DEG_PER_TICK);
         boolean withinCone = inCone && !outruns;
         if (cfg.diagnostics.get() && target != null) {
             bucketOffAxis(offAxis);
@@ -147,16 +160,27 @@ public final class PositionBreaker {
             .getKey(mc.player.getMainHandItem().getItem()).toString());
     }
 
+    /**
+     * Whether a named break at this position lands in the tick it is sent.
+     *
+     * <p>Two ways that can be true and the tool's is only the first. Where the client can
+     * take the block itself in one tick, it will. Where the SERVER takes it off the start
+     * packet — which is what {@link BreakGrantWatch} learns from the breaks — a named break
+     * lands just as well, and refusing on the tool's word alone is what kept {@code pb 0/0}
+     * on a mine running at 6.5 BPS with a fifth of its ticks spent aimed at nothing.
+     */
     private boolean oneShot(BlockPos pos) {
         if (pos == null || mc.level == null || mc.player == null) return false;
         BlockState state = mc.level.getBlockState(pos);
         if (state.isAir()) return false;
-        return state.getDestroyProgress(mc.player, mc.player.level(), pos) >= 1.0f;
+        if (state.getDestroyProgress(mc.player, mc.player.level(), pos) >= 1.0f) return true;
+        return AimCommitPolicy.crossable(scanner.grantedBreakTicks(
+            scanner.evalAt(mc.player.blockPosition(), pos)));
     }
 
     private boolean onScreen(BlockPos pos) {
         if (mc.player == null || mc.options == null) return true;
-        double margin = cfg.breakAimScreen.get();
+        double margin = BREAK_AIM_SCREEN_MARGIN;
         if (margin <= 0) return true;
         Vec3 eye = mc.player.getEyePosition();
         double aspect = 16.0 / 9.0;

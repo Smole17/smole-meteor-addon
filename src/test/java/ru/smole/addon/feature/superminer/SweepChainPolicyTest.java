@@ -346,7 +346,7 @@ class SweepChainPolicyTest {
     // block: vanilla accumulates destroyProgress only while the crosshair stays on the
     // SAME block, so a polyline across four grind blocks pays one tick into each and
     // throws all four away, forever. Reported from the seat as sweep "делает вид что их
-    // ваншотает и активно двигает мышкой" with `no-grind` off, and answered by switching
+    // ваншотает и активно двигает мышкой" from the field, and answered by switching
     // to Hold — which aims at one block and rests on it, which is what a multi-tick break
     // needs.
     //

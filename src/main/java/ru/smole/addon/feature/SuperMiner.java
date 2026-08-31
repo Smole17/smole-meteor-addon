@@ -29,6 +29,7 @@ import ru.smole.addon.SmoleAddon;
 import ru.smole.addon.event.inventory.InventoryOpenEvent;
 import ru.smole.addon.event.network.DisconnectEvent;
 import ru.smole.addon.feature.superminer.AimStallPolicy;
+import ru.smole.addon.feature.superminer.BlockEval;
 import ru.smole.addon.feature.superminer.BlockReachPolicy;
 import ru.smole.addon.feature.superminer.BreakAimConePolicy;
 import ru.smole.addon.feature.superminer.BreakRateLimiter;
@@ -39,7 +40,6 @@ import ru.smole.addon.feature.superminer.RelocationWatch;
 import ru.smole.addon.feature.superminer.failsafe.FailsafeCommandRunner;
 import ru.smole.addon.feature.superminer.failsafe.FailsafeReaction;
 import ru.smole.addon.feature.superminer.failsafe.FailsafeType;
-import ru.smole.addon.feature.superminer.failsafe.ReactionOverride;
 import ru.smole.addon.feature.superminer.failsafe.SuperMinerFailsafe;
 import ru.smole.addon.feature.superminer.notify.ChatWatch;
 import ru.smole.addon.feature.superminer.notify.NotifyEvent;
@@ -89,6 +89,10 @@ public class SuperMiner extends Module {
 
     private final ToolSwapper tools = new ToolSwapper(cfg, diag);
     private long bpsWatchId = Long.MIN_VALUE;
+    /** The block type under the watch, kept because by the time it breaks it is air. */
+    private int bpsWatchType = -1;
+    /** What the tool said that block would take, to weigh the break against. */
+    private int bpsWatchPredicted = 0;
     private double bpsWatchOffAxis = 0;
     private boolean bpsWatchDoor = false;
     private String bpsWatchDoorId = null;
@@ -349,6 +353,12 @@ public class SuperMiner extends Module {
             BlockPos w = BlockPos.of(bpsWatchId);
             if (mc.level.getBlockState(w).isAir()) {
                 brokeThisTick = true;
+                // The break itself, against what the tool claimed: on a mine that takes the
+                // block off the start packet these disagree by an order of magnitude, and
+                // every policy keyed on break time needs to hear it. See BreakGrantWatch.
+                if (bpsWatchType >= 0 && bpsWatchPredicted > 0) {
+                    scanner.grants().onBreak(bpsWatchType, stuckWatchTicks + 1, bpsWatchPredicted);
+                }
                 notifications.recordBreak(nowMs());
                 breakRate.record(BreakRateLimiter.tickOf(nowMs()));
                 if (cfg.diagnostics.get()) diag.recordBreakAim(bpsWatchOffAxis, false);
@@ -383,8 +393,14 @@ public class SuperMiner extends Module {
         if (newWatchId != Long.MIN_VALUE && newWatchId == bpsWatchId && !brokeThisTick) {
             BlockPos wp = BlockPos.of(newWatchId);
             boolean belowFeet = wp.getY() < mc.player.blockPosition().getY();
-            int stuckLimit = Math.max(STUCK_BREAK_TICKS, scanner.evalAt(mc.player.blockPosition(), wp).breakTicks * STUCK_BREAK_SLACK);
+            BlockEval held = scanner.evalAt(mc.player.blockPosition(), wp);
+            int stuckLimit = Math.max(STUCK_BREAK_TICKS, held.breakTicks * STUCK_BREAK_SLACK);
             if (++stuckWatchTicks >= stuckLimit && !belowFeet) {
+                // Held twice as long as the tool asks for and still solid: whatever this
+                // mine was granting, it is not granting this.
+                if (held.state != null && held.breakTicks > 0) {
+                    scanner.grants().onRefusal(BlockScanner.typeKey(held.state), held.breakTicks);
+                }
                 exclusions.excludeStuck(newWatchId);
                 stuckWatchTicks = 0;
                 stateMachine.onBlockExcluded();
@@ -409,8 +425,12 @@ public class SuperMiner extends Module {
         }
         aimWatchId = newAimId;
 
-        if (newWatchId != bpsWatchId && newWatchId != Long.MIN_VALUE && cfg.diagnostics.get()) {
-            bpsWatchOffAxis = breakOffAxisDeg(BlockPos.of(newWatchId));
+        if (newWatchId != bpsWatchId && newWatchId != Long.MIN_VALUE) {
+            BlockPos opened = BlockPos.of(newWatchId);
+            BlockEval e = scanner.evalAt(mc.player.blockPosition(), opened);
+            bpsWatchType = e.state == null ? -1 : BlockScanner.typeKey(e.state);
+            bpsWatchPredicted = e.breakTicks;
+            if (cfg.diagnostics.get()) bpsWatchOffAxis = breakOffAxisDeg(opened);
         }
         bpsWatchId = newWatchId;
         bpsWatchDoor = newWatchDoor;
@@ -510,15 +530,12 @@ public class SuperMiner extends Module {
     }
 
     private Map<FailsafeType, FailsafeReaction> failsafeReactions() {
+        // Every check used to carry its own reaction override, and every one of them was
+        // left on Default — which resolves to exactly this fallback. The per-type map stays
+        // because the failsafe layer is built around it and reads a reaction per trip.
         FailsafeReaction fallback = cfg.failsafeReaction.get();
         EnumMap<FailsafeType, FailsafeReaction> m = new EnumMap<>(FailsafeType.class);
-        m.put(FailsafeType.FORCED_ROTATION, cfg.failsafeRotationReaction.get().resolve(fallback));
-        m.put(FailsafeType.TELEPORT, cfg.failsafeTeleportReaction.get().resolve(fallback));
-        m.put(FailsafeType.PLAYER_NEARBY, cfg.failsafeProximityReaction.get().resolve(fallback));
-        m.put(FailsafeType.WORLD_CHANGE, cfg.failsafeWorldChangeReaction.get().resolve(fallback));
-        m.put(FailsafeType.SERVER_SCREEN, cfg.failsafeServerScreenReaction.get().resolve(fallback));
-        m.put(FailsafeType.CHAT_MENTION, cfg.failsafeChatReaction.get().resolve(fallback));
-        m.put(FailsafeType.MINING_FATIGUE, cfg.failsafeMiningFatigueReaction.get().resolve(fallback));
+        for (FailsafeType type : FailsafeType.values()) m.put(type, fallback);
         return m;
     }
 

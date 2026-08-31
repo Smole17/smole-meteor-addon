@@ -71,7 +71,7 @@ public final class SweepChainPolicy {
      * stays on the SAME block, so a polyline across four grind blocks pays one tick into
      * each and throws all four away — and does it again next tick, because nothing broke
      * and the same run is rebuilt from the same origin. Reported from the seat with
-     * {@code no-grind} off as the sweep «делает вид что их ваншотает и активно двигает
+     * from the field as the sweep «делает вид что их ваншотает и активно двигает
      * мышкой», worked around by switching to {@code Hold} — which aims at one block and
      * rests on it, which is precisely what a multi-tick break needs.
      *

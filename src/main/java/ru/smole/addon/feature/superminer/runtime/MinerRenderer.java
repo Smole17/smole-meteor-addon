@@ -33,11 +33,11 @@ public final class MinerRenderer {
 
         if (!cfg.render.get()) return;
 
-        if (cfg.renderCurrentTarget.get() && targetBlock != null) {
+        if (targetBlock != null) {
             event.renderer.box(targetBlock, TARGET_SIDE_COLOR, TARGET_LINE_COLOR, cfg.shapeMode.get(), 0);
         }
 
-        if (cfg.renderNextTarget.get() && nextTarget != null && !nextTarget.equals(targetBlock)) {
+        if (nextTarget != null && !nextTarget.equals(targetBlock)) {
             event.renderer.box(nextTarget, NEXT_SIDE_COLOR, NEXT_LINE_COLOR, cfg.shapeMode.get(), 0);
             if (targetBlock != null) {
                 event.renderer.line(
@@ -57,7 +57,7 @@ public final class MinerRenderer {
             }
         }
 
-        if (cfg.useArea.get() && cfg.renderArea.get()) {
+        if (cfg.useArea.get()) {
             int minX = Math.min(cfg.pos1.get().getX(), cfg.pos2.get().getX());
             int minY = Math.min(cfg.pos1.get().getY(), cfg.pos2.get().getY());
             int minZ = Math.min(cfg.pos1.get().getZ(), cfg.pos2.get().getZ());

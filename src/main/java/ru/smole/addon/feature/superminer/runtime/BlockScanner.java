@@ -8,6 +8,7 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.Direction;
 import net.minecraft.util.Mth;
 import net.minecraft.world.phys.Vec3;
@@ -51,12 +52,39 @@ public final class BlockScanner {
 
     public BlockPos evalBreakWatch;
 
+    /**
+     * What the breaks say, where the tool is wrong. {@link BlockEval#breakTicks} is the
+     * client's own grind model, and a mine plugin that takes the block off the start packet
+     * makes it fiction; every policy keyed on break time reads through this instead.
+     */
+    private final BreakGrantWatch grants = new BreakGrantWatch();
+
     public BlockScanner(MinerSettings cfg, MiningArea area) {
         this.cfg = cfg;
         this.area = area;
     }
 
+    public BreakGrantWatch grants() {
+        return grants;
+    }
+
+    /** The registry id of a block, the key {@link #grants} learns per block type. */
+    public static int typeKey(BlockState state) {
+        return BuiltInRegistries.BLOCK.getId(state.getBlock());
+    }
+
+    /**
+     * Ticks to plan for on this block: the tool's answer, or the shorter one the breaks
+     * themselves have proven. Left alone when the tool cannot touch the block at all —
+     * a zero there means "no", not "instantly".
+     */
+    public int grantedBreakTicks(BlockEval e) {
+        if (e == null || e.state == null || e.breakTicks <= 0) return e == null ? 0 : e.breakTicks;
+        return grants.effective(typeKey(e.state), e.breakTicks);
+    }
+
     public void reset() {
+        grants.reset();
         blocks.clear();
         blockSet.clear();
         scanTicks = SCAN_INTERVAL;

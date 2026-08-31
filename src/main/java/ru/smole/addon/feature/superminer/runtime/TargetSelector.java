@@ -17,8 +17,13 @@ public final class TargetSelector {
     private static final int DOOR_PROBE_LIMIT = 12;
     private static final int WALK_TARGET_CACHE_TICKS = 40;
     private static final double WALK_TARGET_RESCAN_DISTSQ = 4.0;
-    private static final float MINING_COEF = 3.0f;
-    private static final float DISTANCE_COEF = 0.3f;
+    /**
+     * Degrees added to a candidate for each level it sits below the feet. In the same unit
+     * as everything else the selector scores in, so it reads as "worth this much of a turn
+     * to avoid" — the body has to stand somewhere, and a floor mined out from under it
+     * costs more than the block was worth.
+     */
+    private static final float BELOW_FEET_DEG = 10.0f;
 
     private final Minecraft mc = Minecraft.getInstance();
     private final MinerSettings cfg;
@@ -126,7 +131,7 @@ public final class TargetSelector {
         BlockPos playerPos = mc.player.blockPosition();
         double rangeSq = cfg.range.get() * cfg.range.get();
 
-        int cap = cfg.descendLeftoverMax.get();
+        int cap = DescentGovernor.DESCEND_LEFTOVER_MAX;
         int n = 0;
         for (BlockPos pos : scanner.blocks) {
             if (pos.getY() < playerPos.getY()) continue;
@@ -146,9 +151,19 @@ public final class TargetSelector {
         return walkTargetViable;
     }
 
+    /**
+     * Was a setting. How wide a group of blocks may be spread and still count as one mass
+     * worth sweeping in place, in degrees — measured 2026-08-20, when a plain count held the
+     * module in place at 265 degrees of head travel per block.
+     */
+    private static final double LOCAL_MASS_CONE_DEG = 60.0;
+
+    /** Was a setting. How near a walk target must be before the floor stops holding. */
+    private static final double WALK_BEFORE_DESCEND = 8.0;
+
     public boolean walkMassHoldsFloor() {
         if (mc.player == null) return false;
-        double hold = cfg.walkBeforeDescend.get();
+        double hold = WALK_BEFORE_DESCEND;
         if (hold <= 0) return false;
         BlockPos target = findWalkTarget();
         double distSq = target == null ? 0.0
@@ -191,7 +206,7 @@ public final class TargetSelector {
             pitches.add((float) (-Math.toDegrees(Math.atan2(dy, horiz))));
         }
         return LocalMassPolicy.densestCluster(yaws.toArray(), pitches.toArray(),
-            cfg.localMassCone.get()) >= LOCAL_MASS_MIN;
+            LOCAL_MASS_CONE_DEG) >= LOCAL_MASS_MIN;
     }
 
     private static final class FloatList {
@@ -345,10 +360,16 @@ public final class TargetSelector {
             Vec3 aimPoint = scanner.visibleAimPoint(pos);
             if (aimPoint == null) { cxVis++; continue; }
 
-            int breakTicks = e.breakTicks;
-            float costBias = breakTicks * MINING_COEF + (float) distSq * DISTANCE_COEF;
+            // NOT e.breakTicks: that is the tool's grind model, and on a mine that takes
+            // the block off the start packet it describes nothing. See BreakGrantWatch.
+            int breakTicks = scanner.grantedBreakTicks(e);
+            // Degrees, the same unit SweepAimController#selectBest adds the turn in, so the
+            // score it minimises is the predicted ticks-per-block times the head's rate.
+            // See AimCostPolicy for the measurement this is drawn from.
+            float costBias = (float) AimCostPolicy.costDeg(
+                breakTicks, Math.sqrt(distSq), cfg.range.get(), sweepDegPerTick());
             if (pos.getY() < playerPos.getY()) {
-                costBias += (playerPos.getY() - pos.getY()) * 10f;
+                costBias += (playerPos.getY() - pos.getY()) * BELOW_FEET_DEG;
             }
             candidates.add(new SweepAimController.Candidate(
                 pos.asLong(), head.yawTo(aimPoint, pos), head.pitchTo(aimPoint), costBias, breakTicks));
@@ -360,7 +381,8 @@ public final class TargetSelector {
                 if (doorAim != null) {
                     candidates.add(new SweepAimController.Candidate(
                         door.asLong(), head.yawTo(doorAim, door), head.pitchTo(doorAim),
-                        0f, scanner.evalAt(mc.player.blockPosition(), door).breakTicks));
+                        0f, scanner.grantedBreakTicks(
+                            scanner.evalAt(mc.player.blockPosition(), door))));
                 }
             }
         }
@@ -835,6 +857,17 @@ public final class TargetSelector {
         // question: breakDelta >= 1 is the same one-shot test PositionBreaker applies before
         // it will name anything.
         return !cfg.packetBreak.get() || scanner.evalAt(playerPos, pos).breakDelta < 1.0f;
+    }
+
+    /**
+     * What one tick of the mining glide is worth, in degrees — the price of a tick.
+     *
+     * <p>Not {@code sweep-speed / 20}: {@code max-turn-speed} caps the cruise and a stroke
+     * is a bell, so the head delivers a third of the setting. Pricing a tick at 45 degrees
+     * when it buys 10 makes every candidate look equally close.
+     */
+    private double sweepDegPerTick() {
+        return AimCostPolicy.headDegPerTick(cfg.sweepSpeed.get(), cfg.maxTurnSpeed.get());
     }
 
     private double reachDistSq(Vec3 eye, BlockPos pos) {
