@@ -157,13 +157,22 @@ public final class PositionBreaker {
     public void drain() {
         BlockPos target = queuedPos;
         queuedPos = null;
-        if (target == null) return;
         if (!live) return;
+        if (!cfg.packetBreak.get()) return;
         if (mc.player == null || mc.level == null || mc.gameMode == null) return;
+
+        // headTravel() reports the angle moved since its OWN last call, not a fixed-period
+        // rate — so it must run every tick this method is live, target or not. Skipping it on
+        // a tick with no candidate (walking, grinding, nothing queued) folds that gap into the
+        // next call's delta, and an inflated degPerTick makes BreakSettlePolicy.outrunsHead
+        // MORE permissive right when the aim is least likely to be settled. Keep this above
+        // the target check.
+        double headDegPerTick = headTravel();
+
+        if (target == null) return;
         if (scanner.visibleAimPoint(target) == null) return;
 
         double offAxis = offAxisDeg(target);
-        double headDegPerTick = headTravel();
         boolean inCone = BreakAimConePolicy.withinCone(offAxis, BREAK_AIM_CONE_DEG)
             && onScreen(target);
         boolean outruns = BreakSettlePolicy.outrunsHead(
