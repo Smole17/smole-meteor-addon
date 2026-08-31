@@ -17,9 +17,6 @@ public final class BreakDriver {
     public boolean attackKeyPressed = false;
     public boolean attackLatched = false;
 
-    private int holdResetTimer = 0;
-    private boolean isInResetPause = false;
-    private int resetPauseTicks = 0;
 
     public BreakDriver(MinerSettings cfg, BlockScanner scanner) {
         this.cfg = cfg;
@@ -30,9 +27,6 @@ public final class BreakDriver {
     public void reset() {
         attackKeyPressed = false;
         attackLatched = false;
-        holdResetTimer = 0;
-        isInResetPause = false;
-        resetPauseTicks = 0;
     }
 
     public void sampleLatch() {
@@ -45,9 +39,6 @@ public final class BreakDriver {
         silentBreaker.abort();
         setAttackKeyPressed(false);
         attackKeyPressed = false;
-        holdResetTimer = 0;
-        isInResetPause = false;
-        resetPauseTicks = 0;
     }
 
     private boolean crosshairOnWantedBlock() {
@@ -72,40 +63,11 @@ public final class BreakDriver {
         }
 
         if (shouldHold) {
-            if (cfg.holdReset.get() && cfg.mineMode.get() == MineMode.Hold) {
-                holdResetTimer++;
-                int resetIntervalTicks = (int) (cfg.holdResetInterval.get() * 20);
-
-                if (isInResetPause) {
-                    resetPauseTicks++;
-                    if (resetPauseTicks >= 2) {
-                        isInResetPause = false;
-                        resetPauseTicks = 0;
-                        setAttackKeyPressed(true);
-                        attackKeyPressed = true;
-                    }
-                    return;
-                }
-
-                if (holdResetTimer >= resetIntervalTicks) {
-                    holdResetTimer = 0;
-                    isInResetPause = true;
-                    setAttackKeyPressed(false);
-                    attackKeyPressed = false;
-                    return;
-                }
-            }
-
             mc.options.keyAttack.setDown(true);
             attackKeyPressed = true;
-        } else {
-            if (attackKeyPressed) {
-                setAttackKeyPressed(false);
-                attackKeyPressed = false;
-            }
-            holdResetTimer = 0;
-            isInResetPause = false;
-            resetPauseTicks = 0;
+        } else if (attackKeyPressed) {
+            setAttackKeyPressed(false);
+            attackKeyPressed = false;
         }
     }
 

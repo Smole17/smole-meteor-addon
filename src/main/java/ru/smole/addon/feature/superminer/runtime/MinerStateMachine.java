@@ -689,7 +689,7 @@ public final class MinerStateMachine {
 
         targetBlock = sweep.targetId() == SweepAimController.NO_TARGET
             ? null : BlockPos.of(sweep.targetId());
-        if (cfg.renderNextTarget.get()) nextTarget = selector.findNextTarget(targetBlock); else nextTarget = null;
+        nextTarget = selector.findNextTarget(targetBlock);
 
         if (breakPaused) {
             breaker.hold(false);
@@ -962,12 +962,17 @@ public final class MinerStateMachine {
         }
         targetBlock = BlockPos.of(aim.id());
         recordAim(targetBlock);
-        if (cfg.diagnostics.get()) diag.recordAimSource(aimSrc, aim.pitch());
+        if (cfg.diagnostics.get()) {
+            diag.recordAimSource(aimSrc, aim.pitch());
+            diag.recordAimFloor(AimCostPolicy.floorTicksPerBlock(
+                aim.breakTicks(), Math.sqrt(distSqOf(aim)),
+                AimCostPolicy.headDegPerTick(cfg.sweepSpeed.get(), cfg.maxTurnSpeed.get())),
+                scanner.evalAt(mc.player.blockPosition(), aimPos).breakTicks);
+        }
         crosshairOnTarget = true;
         head.driveRotation = true;
         if (head.miningRot != null) head.miningRot.clear();
 
-        if (!cfg.renderNextTarget.get()) nextTarget = null;
         else if (sweepChain.length >= 2) nextTarget = BlockPos.of(sweepChain[1]);
         else nextTarget = selector.findNextTarget(targetBlock);
 
@@ -1076,15 +1081,30 @@ public final class MinerStateMachine {
         boolean airborneGrind = AirborneGrindPolicy.dropsGrind(
             wasAirborne, onGroundNow, mc.gameMode != null && mc.gameMode.isDestroying());
         wasAirborne = !onGroundNow;
-        boolean noGrind = cfg.noGrind.get() && !holdThrough
-            && cross != null && !crosshairOneShot(cross);
-        if (noGrind && cfg.diagnostics.get()) diag.noGrindHeldTicks++;
         if (airborneGrind && cfg.diagnostics.get()) diag.airGrindHeldTicks++;
-        boolean keyDown = !breakPaused && !keyUpForWhitelist && !keyUpForFloor && !keyUpForStep
-            && !breaker.attackLatched && !rateSpent && !airborneGrind && !noGrind;
+        // The named break is asked FIRST, because the answer decides whether vanilla's key
+        // goes down at all. One breaker owns a tick; two is what Grim's MultiBreak reads.
+        boolean targetWanted = posTarget != null && scanner.wantedAt(posTarget)
+            && !floorRefuses(posTarget) && !stepRefuses(posTarget);
+        boolean namedQueued = positionBreaker.offer(
+            posTarget, targetWanted, breakPaused, breaker.attackLatched);
+
+        // firedLastTick() is read-and-clear, and it is an ARGUMENT rather than a term in the
+        // && chain on purpose: the chain short-circuits, and a fire left unconsumed because
+        // some earlier refusal answered first would go on standing vanilla down on a later,
+        // unrelated tick. The gate has to spend it every time it runs.
+        boolean vanillaWouldBreak = BreakerArbiterPolicy.vanillaMayBreak(
+            !breakPaused && !keyUpForWhitelist && !keyUpForFloor
+                && !keyUpForStep && !breaker.attackLatched && !rateSpent && !airborneGrind,
+            positionBreaker.firedLastTick());
+        boolean keyDown = BreakerArbiterPolicy.vanillaKeyDown(namedQueued, vanillaWouldBreak);
+        if (cfg.diagnostics.get() && vanillaWouldBreak && !keyDown
+                && cross != null && scanner.wantedAt(cross)) {
+            diag.vanillaStoodDown++;
+        }
         // Everything above this line — whitelist, floor, step, rate limiter, airborne
-        // grind, no-grind, latch, cooling — decides WHETHER to break, and that decision
-        // is mode-independent: Silent must see exactly the same refusals a Client-mode
+        // grind, latch, cooling — decides WHETHER to break, and that
+        // decision is mode-independent: Silent must see exactly the same refusals a Client-mode
         // key press would. Only HOW the decision is actuated differs below. Any new
         // break-driving path added here must branch the same way — see BreakDriver's
         // hold() Silent branch and driveSilent() for the sibling actuation in Hold mode.
@@ -1094,20 +1114,8 @@ public final class MinerStateMachine {
             mc.options.keyAttack.setDown(keyDown);
         }
         recordBreakGate(breakPaused, keyUpForWhitelist, keyUpForFloor, keyUpForStep, cooling);
-
-        boolean targetWanted = posTarget != null && scanner.wantedAt(posTarget)
-            && !floorRefuses(posTarget) && !stepRefuses(posTarget);
-        BlockPos vanillaTarget = keyDown && !cooling ? cross : null;
-        positionBreaker.offer(posTarget, targetWanted, breakPaused,
-            breaker.attackLatched, vanillaTarget);
     }
 
-    private boolean crosshairOneShot(BlockPos pos) {
-        if (pos == null || mc.player == null || mc.level == null) return false;
-        var state = mc.level.getBlockState(pos);
-        if (state.isAir()) return false;
-        return state.getDestroyProgress(mc.player, mc.player.level(), pos) >= 1.0f;
-    }
 
     private int vanillaDestroyDelay() {
         return mc.gameMode == null ? 0
@@ -1478,11 +1486,22 @@ public final class MinerStateMachine {
             && blocksTheBody(cell.below());
     }
 
+    // Were settings, frozen at the values they shipped with. The chain terms describe one
+    // stroke of the head across a face; the arc describes the face itself.
+    /** Half-width of the sweep face, in degrees. */
+    private static final float SWEEP_ARC_DEG = 45.0f;
+    /** Greatest gap, in blocks, two candidates may have and still chain into one stroke. */
+    private static final double CHAIN_DISTANCE = 2.5;
+    /** Whether a chain may only link blocks the tool takes off in a single hit. */
+    private static final boolean CHAIN_ONE_SHOT = true;
+    /** Greatest screen angle, in degrees, one chained stroke may cover. */
+    private static final double CHAIN_MAX_STROKE_DEG = 90.0;
+
     private boolean inSweepSector(double dx, double dz) {
         float bearing = WalkSteerPolicy.bearingOf(dx, dz);
         if (!Float.isFinite(bearing)) return true;
         return Math.abs(SweepAimController.wrapDegrees(bearing - sweepFaceYaw))
-            <= cfg.sweepArc.get().floatValue();
+            <= SWEEP_ARC_DEG;
     }
 
     private boolean tickStepHop() {
@@ -1821,7 +1840,7 @@ public final class MinerStateMachine {
         // back to SweepPassPolicy.pick, whose harvest already counts only crossable
         // corridor blocks and therefore takes the NEAREST block on a slow face, and the
         // aim commit holds it until it breaks. See SweepChainPolicy#chain.
-        boolean oneShotOnly = cfg.chainOneShot.get();
+        boolean oneShotOnly = CHAIN_ONE_SHOT;
         int[] xs = new int[n], ys = new int[n], zs = new int[n], ticks = new int[n];
         int origin = -1, originAnywhere = -1, crossable = 0;
         float nearestBody = Float.MAX_VALUE, nearestAny = Float.MAX_VALUE;
@@ -1854,7 +1873,7 @@ public final class MinerStateMachine {
         }
 
         int[] chain = SweepChainPolicy.chain(xs, ys, zs, oneShotOnly ? ticks : null,
-            origin, step, cfg.chainDistance.get());
+            origin, step, CHAIN_DISTANCE);
         if (chain.length < 2) {
             if (cfg.diagnostics.get()) diag.chainNoRun++;
             return null;
@@ -1864,7 +1883,7 @@ public final class MinerStateMachine {
         for (int i = chain.length - 1; i >= 1; i--) {
             SweepAimController.Candidate c = pool.get(chain[i]);
             if (AimConditioningPolicy.screenAngle(head.serverYaw, head.serverPitch,
-                    c.yaw(), c.pitch()) <= cfg.chainMaxStroke.get()) {
+                    c.yaw(), c.pitch()) <= CHAIN_MAX_STROKE_DEG) {
                 end = i;
                 break;
             }
@@ -1932,7 +1951,7 @@ public final class MinerStateMachine {
         }
         if (target < 0 || target == origin) return;
 
-        int[] route = SweepChainPolicy.chainTo(xs, ys, zs, origin, target, cfg.chainDistance.get());
+        int[] route = SweepChainPolicy.chainTo(xs, ys, zs, origin, target, CHAIN_DISTANCE);
         if (route.length < 2) return;
 
         long[] ids = new long[route.length];
@@ -1971,7 +1990,7 @@ public final class MinerStateMachine {
 
     private boolean inSweepCone(SweepAimController.Candidate c) {
         return Math.abs(SweepAimController.wrapDegrees(c.yaw() - sweepFaceYaw))
-            <= cfg.sweepArc.get().floatValue();
+            <= SWEEP_ARC_DEG;
     }
 
     private static boolean isBodyLevel(long id, int feetY) {

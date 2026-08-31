@@ -4,7 +4,7 @@
 
 **Goal:** Make SuperMiner's named break fire once per tick, judged in the aim frame, sent after the rotation packet it should be judged against — so a one-shot mine holds 20 BPS instead of standing down on two thirds of its mining ticks.
 
-**Architecture:** Four independent changes to the Sweep break path. The two aim gates move from the player's camera to `ServerAim`'s published angle. The vanilla crosshair breaker and the named breaker are arbitrated before either fires, so exactly one runs per tick. The named break stops sending inside `TickEvent.Pre` and instead queues a single `(pos, face)` that drains on `SendMovementPacketsEvent.Post`, after `sendPosition` has put the rotation on the wire. The body holds still across a retarget stroke.
+**Architecture:** Three independent changes to the Sweep break path, plus the counters that measure them. The two aim gates move from the player's camera to `ServerAim`'s published angle. The vanilla crosshair breaker and the named breaker are arbitrated before either fires, so exactly one runs per tick. The named break stops sending inside `TickEvent.Pre` and instead queues a single `(pos, face)` that drains on `SendMovementPacketsEvent.Post`, after `sendPosition` has put the rotation on the wire. Nothing here touches the body — Task 4 was dropped before dispatch; see its heading for why.
 
 **Tech Stack:** Java 21, Fabric, Minecraft 26.2 (official mappings, no refmap), Meteor Client `1.21.11-SNAPSHOT`, JUnit 5 (`org.junit.jupiter:junit-jupiter:5.10.2`), Gradle.
 
@@ -14,7 +14,7 @@
 
 - **Never two breaks in one movement tick.** Grim's `MultiBreak` keys on exactly that. One breaker per tick, always.
 - **Blocks the tool does not one-shot stay on the crosshair.** The named path only ever takes `targetOneShot` blocks.
-- **Nothing stops the body by zeroing velocity.** `ServerboundPlayerInputPacket` ships keys separately from position; a stop must be a released key so both packets agree.
+- **Nothing in this plan touches the body.** Movement, gait and route are out of scope; a separate piece of work owns them.
 - **No copied vanilla method bodies.** `LocalPlayer.sendPosition` stays `@Redirect`-ed. No new mixin is added by this plan.
 - **Scope is `mineMode == Sweep && packetBreak`.** `Client` rotation mode, `Hold` mine mode and `packet-break` off must behave byte-identically to today.
 - **Mixin `@Shadow`/`@At` targets use official 26.2 names.** This project builds without a refmap; a wrong name compiles fine and fails on world join.
@@ -27,18 +27,15 @@
 **Created:**
 - `src/main/java/ru/smole/addon/feature/superminer/AimFrame.java` — turns an angle pair into a view vector. Pure.
 - `src/main/java/ru/smole/addon/feature/superminer/BreakerArbiterPolicy.java` — which breaker owns this tick. Pure.
-- `src/main/java/ru/smole/addon/feature/superminer/BodyFreezePolicy.java` — whether the body is held this tick. Pure.
-- `src/main/java/ru/smole/addon/feature/superminer/runtime/BodyFreeze.java` — applies the hold to keys and body angle.
-- Three matching test files under `src/test/java/ru/smole/addon/feature/superminer/`.
+- Two matching test files under `src/test/java/ru/smole/addon/feature/superminer/`.
 
 **Modified:**
 - `runtime/PositionBreaker.java` — aim frame, queue/drain split, `offer` returns `boolean`.
 - `PositionBreakPolicy.java` — three facts removed.
 - `runtime/MinerStateMachine.java:1064-1105` — arbitration in `driveBreakGate`.
 - `runtime/MinerSettings.java` — `multi-break` removed.
-- `runtime/HeadDriver.java` — `strokeActive(now)` accessor.
 - `runtime/MinerDiagnostics.java` — counters removed and added.
-- `feature/SuperMiner.java` — `SendMovementPacketsEvent.Post` handler, `BodyFreeze` wiring.
+- `feature/SuperMiner.java` — `SendMovementPacketsEvent.Post` handler.
 - `PositionBreakPolicyTest.java` — updated for the removed facts.
 
 **Do not touch:** `src/test/java/ru/smole/addon/protocol/grim/GrimBreakingChecks.java`. Its `multiBreak(dig)` models *Grim's* check and is unrelated to the `multi-break` setting being removed.
@@ -914,259 +911,26 @@ git commit -m "fix(superminer): send the named break after the rotation it is ju
 
 ---
 
-### Task 4: The body holds still across a retarget stroke
+### Task 4: The body holds still across a retarget stroke — DROPPED 2026-08-31
 
-`HeadDriver` already distinguishes a stroke to a *new* target from following a chain of adjacent ones: `beginRetarget` opens `strokeStartMs`/`strokeEndMs` only when `SweepRetargetPolicy.retargets(strokeDeg)`, i.e. at 35° or more. Chains of neighbouring blocks never open one, so the body keeps moving through ordinary sweeping and stops only for the long crossings — the ones where the eye's own travel moves the aim point out from under the head.
+**Do not implement this task.** It is kept here, empty, so Task 5 keeps its number and the
+ledger's task references stay stable.
 
-The hold is applied once, at the end of `SuperMiner.onTick`, after all twelve of the movement-key writes in `Walker` and `MinerStateMachine`.
+**Why it was dropped.** Mid-execution the operator added a requirement the spec did not have:
+movement must be chaotic and unpredictable. This task is the one piece of the plan that pushes
+the other way — it gives the body a hard, repeatable signature (stop, turn, break, resume) on a
+fixed 35° threshold, fired identically every time. It is also the only task in the plan that
+buys no throughput: Tasks 1, 2, 3 and 5 are the 20 BPS work and none of them touches the body.
 
-**Files:**
-- Create: `src/main/java/ru/smole/addon/feature/superminer/BodyFreezePolicy.java`
-- Create: `src/test/java/ru/smole/addon/feature/superminer/BodyFreezePolicyTest.java`
-- Create: `src/main/java/ru/smole/addon/feature/superminer/runtime/BodyFreeze.java`
-- Modify: `src/main/java/ru/smole/addon/feature/superminer/runtime/HeadDriver.java`
-- Modify: `src/main/java/ru/smole/addon/feature/SuperMiner.java:465`, `:236`
+The spec section it implements, *Body freeze on the retarget stroke*, is marked superseded in
+`docs/superpowers/specs/2026-08-31-superminer-named-break-ordering-design.md`.
 
-**Interfaces:**
-- Consumes: `MinerState`, `MineMode`, `HeadDriver.strokeActive(long)`.
-- Produces:
-  - `BodyFreezePolicy.holdsBody(boolean strokeActive, MinerState state, MineMode mode) -> boolean`
-  - `HeadDriver.strokeActive(long nowMs) -> boolean`
-  - `BodyFreeze.apply(boolean hold)`, `BodyFreeze.reset()`
-
-- [ ] **Step 1: Write the failing test**
-
-Create `src/test/java/ru/smole/addon/feature/superminer/BodyFreezePolicyTest.java`:
-
-```java
-package ru.smole.addon.feature.superminer;
-
-import org.junit.jupiter.api.Test;
-
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertTrue;
-
-/**
- * Whether the body holds still this tick.
- *
- * <p>The aim point MOVES while a stroke runs — the eye travels with the body, so the block's
- * yaw and pitch are re-derived every tick and a long crossing chases a target that is
- * sliding. Holding the body for the crossing makes the angle deterministic.
- *
- * <p>The window is the RETARGET stroke and nothing wider. A hold on every breaking tick
- * would be a permanent hold, because a mine at 20 BPS breaks every tick — and a miner that
- * never moves runs out of blocks in reach. Chains of adjacent blocks never open a stroke
- * ({@code SweepRetargetPolicy.MIN_STROKE_DEG} is 35 degrees), so ordinary sweeping still
- * walks.
- */
-class BodyFreezePolicyTest {
-
-    @Test
-    void a_stroke_while_sweep_mining_holds_the_body() {
-        assertTrue(BodyFreezePolicy.holdsBody(true, MinerState.MINING, MineMode.Sweep));
-    }
-
-    @Test
-    void no_stroke_means_no_hold() {
-        assertFalse(BodyFreezePolicy.holdsBody(false, MinerState.MINING, MineMode.Sweep));
-    }
-
-    @Test
-    void walking_is_never_held_even_mid_stroke() {
-        // Holding here would stall the walk to the next area, which no stroke should do.
-        assertFalse(BodyFreezePolicy.holdsBody(true, MinerState.WALKING, MineMode.Sweep));
-        assertFalse(BodyFreezePolicy.holdsBody(true, MinerState.RETURNING, MineMode.Sweep));
-        assertFalse(BodyFreezePolicy.holdsBody(true, MinerState.IDLE, MineMode.Sweep));
-    }
-
-    @Test
-    void hold_mode_is_never_held() {
-        // Hold mode has no sweep and no retarget strokes; the window would be meaningless.
-        assertFalse(BodyFreezePolicy.holdsBody(true, MinerState.MINING, MineMode.Hold));
-    }
-
-    @Test
-    void every_state_and_mode_is_free_when_no_stroke_is_running() {
-        for (MinerState s : MinerState.values()) {
-            for (MineMode m : MineMode.values()) {
-                assertFalse(BodyFreezePolicy.holdsBody(false, s, m), s + "/" + m);
-            }
-        }
-    }
-}
-```
-
-- [ ] **Step 2: Run test to verify it fails**
-
-Run: `./gradlew test --tests 'ru.smole.addon.feature.superminer.BodyFreezePolicyTest'`
-Expected: FAIL — compilation error, `cannot find symbol: class BodyFreezePolicy`.
-
-- [ ] **Step 3: Write minimal implementation**
-
-Create `src/main/java/ru/smole/addon/feature/superminer/BodyFreezePolicy.java`:
-
-```java
-package ru.smole.addon.feature.superminer;
-
-/**
- * Whether the body holds still this tick so a long head stroke lands where it aimed.
- *
- * <p>The window is deliberately narrow. {@code SweepRetargetPolicy} opens a stroke only at
- * {@link SweepRetargetPolicy#MIN_STROKE_DEG} or more, which is the head LEAVING a face rather
- * than working across one, so a dense sweep never triggers this and keeps walking. A hold
- * keyed on "is a break happening" instead would be permanent at 20 BPS, and a miner that
- * never moves exhausts its reach.
- *
- * <p>Pure; no Minecraft types.
- */
-public final class BodyFreezePolicy {
-
-    private BodyFreezePolicy() {}
-
-    public static boolean holdsBody(boolean strokeActive, MinerState state, MineMode mode) {
-        if (state != MinerState.MINING) return false;
-        if (mode != MineMode.Sweep) return false;
-        return strokeActive;
-    }
-}
-```
-
-- [ ] **Step 4: Run test to verify it passes**
-
-Run: `./gradlew test --tests 'ru.smole.addon.feature.superminer.BodyFreezePolicyTest'`
-Expected: PASS, 5 tests.
-
-- [ ] **Step 5: Expose the stroke window from `HeadDriver`**
-
-In `src/main/java/ru/smole/addon/feature/superminer/runtime/HeadDriver.java`, add beside `livePhase` (around `:397`):
-
-```java
-    /**
-     * Whether a retarget stroke is in flight.
-     *
-     * <p>Read on the client tick thread while {@code applyFrame} writes the window on the
-     * render thread. A stale read costs at most one tick of hold either way, which is why
-     * this is a plain read rather than a lock — the stroke is 90 ms at its shortest.
-     */
-    public boolean strokeActive(long now) {
-        return strokeStartMs != Long.MIN_VALUE && now < strokeEndMs;
-    }
-```
-
-- [ ] **Step 6: Add the actuator**
-
-Create `src/main/java/ru/smole/addon/feature/superminer/runtime/BodyFreeze.java`:
-
-```java
-package ru.smole.addon.feature.superminer.runtime;
-
-import net.minecraft.client.Minecraft;
-
-/**
- * Holds the body still while the head crosses to a new target.
- *
- * <p><b>Position: by releasing the keys, never by zeroing velocity.</b>
- * {@code ServerboundPlayerInputPacket} ships the raw key presses separately from the
- * positions, so a client that zeroed {@code deltaMovement} under a still-pressed key would
- * tell the server "walking forward" while sending positions that do not move — which is
- * exactly the reconstruction mismatch {@code LocalPlayerMixin}'s MoveFix exists to avoid. A
- * released key is honest in both packets; the body coasts down on friction in two or three
- * ticks.
- *
- * <p><b>Body angle: cosmetic, and said so plainly.</b> {@code yBodyRot} is set in
- * {@code LivingEntity.tickHeadTurn} for rendering and never reaches the server, which
- * receives head yaw and pitch in {@code ServerboundMovePlayerPacket} and keys in
- * {@code ServerboundPlayerInputPacket}. The decoupling that IS on the wire is MoveFix. This
- * is here because it is nearly free and a body that snaps with the head is worth not having
- * in third person.
- *
- * <p>Applied at the END of the miner's tick, after every one of the twelve movement-key
- * writes in {@code Walker} and {@code MinerStateMachine} — one choke point rather than
- * twelve conditions.
- */
-public final class BodyFreeze {
-
-    private final Minecraft mc = Minecraft.getInstance();
-
-    private boolean held = false;
-    private float bodyYaw;
-
-    public void apply(boolean hold) {
-        if (mc.player == null || mc.options == null || !hold) {
-            held = false;
-            return;
-        }
-
-        if (!held) {
-            bodyYaw = mc.player.yBodyRot;
-            held = true;
-        }
-
-        mc.options.keyUp.setDown(false);
-        mc.options.keyDown.setDown(false);
-        mc.options.keyLeft.setDown(false);
-        mc.options.keyRight.setDown(false);
-        mc.options.keySprint.setDown(false);
-
-        mc.player.yBodyRot = bodyYaw;
-        mc.player.yBodyRotO = bodyYaw;
-    }
-
-    /** Forget the held angle — module off, or stood down. */
-    public void reset() {
-        held = false;
-    }
-}
-```
-
-- [ ] **Step 7: Wire it into the tick**
-
-In `src/main/java/ru/smole/addon/feature/SuperMiner.java`, add the imports beside the other superminer imports:
-
-```java
-import ru.smole.addon.feature.superminer.BodyFreezePolicy;
-import ru.smole.addon.feature.superminer.runtime.BodyFreeze;
-```
-
-Add the field beside `final BreakRateLimiter breakRate = new BreakRateLimiter();` (around `:135`):
-
-```java
-    private final BodyFreeze bodyFreeze = new BodyFreeze();
-```
-
-Replace the last statement of `onTick` at `:465`:
-
-```java
-        stateMachine.tick();
-        // After every movement-key write of the tick, never before one.
-        bodyFreeze.apply(BodyFreezePolicy.holdsBody(
-            head.strokeActive(nowMs()), stateMachine.state(), cfg.mineMode.get()));
-    }
-```
-
-Add the release in `onDeactivate()`, beside `walker.releaseAllKeys();` (around `:249`):
-
-```java
-        bodyFreeze.reset();
-```
-
-- [ ] **Step 8: Run the full suite and build**
-
-Run: `./gradlew build`
-Expected: BUILD SUCCESSFUL, 5 new tests green.
-
-- [ ] **Step 9: Commit**
-
-```bash
-git add src/main/java/ru/smole/addon/feature/superminer/BodyFreezePolicy.java \
-        src/test/java/ru/smole/addon/feature/superminer/BodyFreezePolicyTest.java \
-        src/main/java/ru/smole/addon/feature/superminer/runtime/BodyFreeze.java \
-        src/main/java/ru/smole/addon/feature/superminer/runtime/HeadDriver.java \
-        src/main/java/ru/smole/addon/feature/SuperMiner.java
-git commit -m "feat(superminer): hold the body still while the head crosses to a new target"
-```
-
----
+**What replaces it.** Nothing in this plan. Chaotic movement is its own piece of work, scoped
+by the operator to the body (route and gait — `Walker`, `PathPilot`, `TravelGaitPolicy`,
+`StepPacePolicy`, which today contain no randomness at all) and to block selection
+(`TargetSelector`'s strict cost ordering). Explicitly out of that scope: the head, which already
+has wobble, jitter and stroke variation; and the hit tempo, where randomness subtracts directly
+from 20 BPS. It gets its own brainstorm, spec and plan after this one lands.
 
 ### Task 5: Measure what the split cost
 
@@ -1263,7 +1027,7 @@ Per `docs/` house practice, record the session's numbers before and after in the
 
 **Placeholder scan.** No TBD/TODO. Every code step carries the actual code. Every test step carries the actual assertions.
 
-**Type consistency.** `AimFrame.View` is used with accessor calls (`v.x()`) everywhere, matching the record. `PositionBreakPolicy.Facts` is nine components in Task 2 and is constructed with nine arguments in both `PositionBreaker.offer` and the test's `clear()`. `offer` is four parameters returning `boolean` in its definition (Task 2 Step 8), its call site (Task 2 Step 9) and its interface block. `diag.pbQueued` is declared in Task 3 Step 2 before Task 5 Step 2 formats it. `head.strokeActive(long)` is declared in Task 4 Step 5 and called in Step 7.
+**Type consistency.** `AimFrame.View` is used with accessor calls (`v.x()`) everywhere, matching the record. `PositionBreakPolicy.Facts` is nine components in Task 2 and is constructed with nine arguments in both `PositionBreaker.offer` and the test's `clear()`. `offer` is four parameters returning `boolean` in its definition (Task 2 Step 8), its call site (Task 2 Step 9) and its interface block. `diag.pbQueued` is declared in Task 3 Step 2 before Task 5 Step 2 formats it. (Task 4's `strokeActive`/`BodyFreezePolicy` chain is moot — the task was dropped before dispatch.)
 
 One ordering note carried into Task 3 deliberately: Task 2 Step 8 passes `withinAimCone = true` into `Facts` and keeps the aim check in `offer`, so the tree is green at the end of Task 2; Task 3 Step 1 then moves that block into `drain`. Reviewers gating Task 2 alone should expect the aim check still to be in `offer` at that point.
 

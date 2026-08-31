@@ -24,6 +24,17 @@ public final class MinerDiagnostics {
     private MinerState lastState = null;
 
     public int brokeDown = 0, brokeFlat = 0;
+    // What the tool could do on the blocks actually aimed at, so a low BPS can be read as
+    // either "the module is wasting ticks" or "nothing about this tool, this block and this
+    // stand-off can go faster". Vanilla breaks at most one block per tick, so the ceiling is
+    // 20 / ticks-per-block, and two separate floors sit under ticks-per-block: the ticks
+    // the tool needs on the block, and the ticks the head needs to reach the next one. The
+    // block pays the higher of the two. See AimCostPolicy#floorTicksPerBlock.
+    private double aimFloorSum = 0;
+    private int aimFloorN = 0;
+    private double aimFloorMin = Double.MAX_VALUE;
+    private double aimToolSum = 0;
+    private int aimToolN = 0;
     public final Set<Long> shapeColumns = new HashSet<>();
     public final int[] shapeDy = new int[4];
     public int ceilingBreaks = 0;
@@ -65,10 +76,34 @@ public final class MinerDiagnostics {
      */
     public int retargets = 0, retargetTicks = 0;
     public double retargetDeg = 0, retargetMs = 0;
-    public int pbFired = 0, pbLanded = 0, pbMisjudged = 0;
+    public int pbQueued = 0, pbFired = 0, pbLanded = 0, pbMisjudged = 0;
+    /**
+     * Ticks the arbiter handed to the named path while the crosshair had a WANTED block.
+     *
+     * <p>Not simply {@code pbQueued}: on the ticks where vanilla had nothing to break there
+     * was no stand-down to count, and counting them would make the arbiter look like it was
+     * taking work away that never existed.
+     *
+     * <p>"Wanted" is {@code BlockScanner.wantedAt}, which is membership of the mine set and
+     * not breakability. A block the floor or step brakes are sparing, one the tool only
+     * grinds, or one inside vanilla's own post-break delay all still count here — so read
+     * this as an upper bound on the work the arbiter moved, not as blocks forgone.
+     */
+    public int vanillaStoodDown = 0;
     public int rateHeldTicks = 0;
     public int airGrindHeldTicks = 0;
-    public int noGrindHeldTicks = 0;
+    /**
+     * The named break's aim refusals — {@code cone%d[%d/%d/%d/%d]} and {@code set%d}.
+     *
+     * <p><b>Their denominator changed with the Post split and logs do not compare across
+     * it.</b> All three of {@code coneBuckets}, {@code pbSkipCone} and {@code pbSkipSettle}
+     * used to be evaluated for every tick that had a target, ahead of every other refusal.
+     * The aim gates now live in {@code PositionBreaker.drain()}, which runs only after full
+     * eligibility AND queueing, so these are per-QUEUED-tick: both counters fall by roughly
+     * the refusal rate, and the histogram's population is the off-axis angle of the breaks
+     * that got as far as the aim, not of every candidate. Do not read them against a log
+     * taken before this branch.
+     */
     public int pbSkipCone = 0;
     public int pbSkipSettle = 0;
     public final int[] brokeAim = new int[4];
@@ -88,8 +123,8 @@ public final class MinerDiagnostics {
     public final int[] coneBuckets = new int[4];
     public int dismountTicks = 0;
     public int pbSkipWanted = 0, pbSkipReach = 0, pbSkipGrindBlock = 0,
-        pbSkipGrindInFlight = 0, pbSkipVanilla = 0, pbSkipCooling = 0, pbSkipRate = 0,
-        pbSkipSame = 0, pbNoTarget = 0;
+        pbSkipGrindInFlight = 0, pbSkipCooling = 0, pbSkipRate = 0,
+        pbNoTarget = 0;
     public String steepestAimSrc = null;
     public float steepestAimPitch = -999f;
     public int cappedTicks = 0;
@@ -263,22 +298,47 @@ public final class MinerDiagnostics {
     public void logConfig() {
         String line = String.format(
             "[SM cfg] mode %s | area %s | range %.1f near %.1f | "
-                + "maxDepth %d dwell %d | rotate %s pitch %.0f..%.0f | "
+                + "maxDepth %d | rotate %s pitch %.0f..%.0f | "
                 + "path %s autoWalk %s jump %s sprint %s | pauseWhileMoving %s creep %s sneak %s | "
                 + "list %s (wl %d bl %d) | autoTool %s onlyPickaxe %s | returnToArea %s "
-                + "| pattern %s chain %.1f correction %s | sweepSpd %.0f maxTurn %.0f packetBreak %s | gcd %.3f",
+                + "| pattern %s correction %s | sweepSpd %.0f maxTurn %.0f packetBreak %s | gcd %.3f",
             cfg.mineMode.get(), cfg.useArea.get(), cfg.range.get(), cfg.nearMassGate(),
-            cfg.maxDescentDepth.get(), cfg.layerDwellTicks.get(),
+            cfg.maxDescentDepth.get(),
             cfg.rotate.get(), cfg.minPitch.get(), cfg.maxPitch.get(),
             cfg.usePathfinder.get(), cfg.autoWalk.get(), cfg.allowJump.get(), cfg.allowSprint.get(),
             cfg.pauseMiningWhileMoving.get(), cfg.creepIntoWall.get(), cfg.useSneak.get(),
             cfg.listMode.get(), cfg.whitelist.get().size(), cfg.blacklist.get().size(),
             cfg.autoTool.get(), cfg.onlyPickaxe.get(), cfg.returnToArea.get(),
-            cfg.sweepPattern.get(), cfg.chainDistance.get(), cfg.sweepCorrection.get(),
+            cfg.sweepPattern.get(), cfg.sweepCorrection.get(),
             cfg.sweepSpeed.get(), cfg.maxTurnSpeed.get(), cfg.packetBreak.get(),
             mouseQuantum());
         SmoleAddon.LOG.info(line);
 
+    }
+
+    /**
+     * Fewest ticks this tick's aim could have cost — break time, stand-off and head speed.
+     *
+     * @param toolTicks what the TOOL claimed, before {@link BreakGrantWatch} weighed it
+     *                  against the breaks. The two diverging is the whole reason the cap
+     *                  used to read 1254%: on a mine that takes the block off the start
+     *                  packet the tool's figure describes nothing that happens.
+     */
+    public void recordAimFloor(double ticksPerBlock, int toolTicks) {
+        if (!(ticksPerBlock > 0)) return;
+        aimFloorSum += ticksPerBlock;
+        aimFloorN++;
+        if (ticksPerBlock < aimFloorMin) aimFloorMin = ticksPerBlock;
+        if (toolTicks > 0) {
+            aimToolSum += toolTicks;
+            aimToolN++;
+        }
+    }
+
+    /** Best BPS the blocks aimed at this window allow, or 0 when nothing was aimed. */
+    private double ceilingBps() {
+        if (aimFloorN == 0) return 0.0;
+        return 20.0 * aimFloorN / aimFloorSum;
     }
 
     public void onBlockBroke(int dx, int dy, int dz) {
@@ -445,12 +505,12 @@ public final class MinerDiagnostics {
             ? (descent.cycleTopY() - mc.player.blockPosition().getY()) + "/" + cfg.maxDescentDepth.get()
                 + " c" + capPct + "%"
             : offReason(bandGoverns, cfg.maxDescentDepth.get());
-        int dwellSet = cfg.layerDwellTicks.get();
+        int dwellSet = DescentGovernor.LAYER_DWELL_TICKS;
         String dwellStr = (bandGoverns && dwellSet > 0)
             ? Math.min(descent.layerAgeTicks(), dwellSet) + "/" + dwellSet
                 + " dw" + (winTicks > 0 ? dwellTicks * 100 / winTicks : 0) + "%"
             : offReason(bandGoverns, dwellSet);
-        if (bandGoverns && cfg.walkBeforeDescend.get() > 0) {
+        if (bandGoverns) {
             dwellStr += " wh" + (winTicks > 0 ? walkHoldTicks * 100 / winTicks : 0) + "%";
         }
         // The body's own pace, appended to the same token because it is the fourth brake on
@@ -498,7 +558,7 @@ public final class MinerDiagnostics {
                 : "")
             + (descUpper >= 0
                 ? String.format(" dsc u%d/%d now%d lvl%d",
-                    descUpper, cfg.descendLeftoverMax.get(), descNowTicks, descLevel)
+                    descUpper, DescentGovernor.DESCEND_LEFTOVER_MAX, descNowTicks, descLevel)
                 : "")
             + (aimxTicks > 0
                 ? " aimx" + aimxTicks + "/" + aimxSeen
@@ -561,12 +621,13 @@ public final class MinerDiagnostics {
                     retargets > 0 ? retargetMs / retargets : 0.0,
                     retargetTicks);
         String pbStr = !cfg.packetBreak.get() ? ""
-            : String.format(" | pb %d/%d skip w%d r%d gb%d gf%d v%d cd%d rt%d same%d none%d mis%d key%d cone%d[%d/%d/%d/%d] set%d agr%d ng%d",
-                pbFired, pbLanded, pbSkipWanted, pbSkipReach, pbSkipGrindBlock,
-                pbSkipGrindInFlight, pbSkipVanilla, pbSkipCooling, pbSkipRate, pbSkipSame,
+            : String.format(" | pb %d/%d/%d vsd%d skip w%d r%d gb%d gf%d cd%d rt%d none%d mis%d key%d cone%d[%d/%d/%d/%d] set%d agr%d",
+                pbQueued, pbFired, pbLanded, vanillaStoodDown,
+                pbSkipWanted, pbSkipReach, pbSkipGrindBlock,
+                pbSkipGrindInFlight, pbSkipCooling, pbSkipRate,
                 pbNoTarget, pbMisjudged, rateHeldTicks, pbSkipCone,
                 coneBuckets[0], coneBuckets[1], coneBuckets[2], coneBuckets[3],
-                pbSkipSettle, airGrindHeldTicks, noGrindHeldTicks)
+                pbSkipSettle, airGrindHeldTicks)
                 + BreakGatePolicy.typeTally(gbTypes)
                 + fastBreakTag();
         int brokeAimN = brokeAim[0] + brokeAim[1] + brokeAim[2] + brokeAim[3];
@@ -582,14 +643,23 @@ public final class MinerDiagnostics {
         String doorStr = doorsBroke + "/" + BreakthroughPolicy.DOOR_BUDGET
             + " miss " + doorMissTicks
             + BreakGatePolicy.offenderTag(doorBlockId, doorDx, doorDy, doorDz);
-        SmoleAddon.LOG.info(String.format("[SM diag %.1fs] %.1f BPS (down %d / flat %d) | eases/blk %.1f snap %d/%d | "
+        // BPS alone cannot say whether the module or the ground truth is the limit. The cap
+        // is what the blocks aimed at this window allow at all; the percentage is how much of
+        // it was taken. 100% of a cap of 5 is not a module problem — it is a tool that grinds
+        // or a face worked too close to swing the head across. 50% of a cap of 20 is.
+        double cap = ceilingBps();
+        String capStr = cap <= 0 ? ""
+            : String.format(" of %.1f cap (%.0f%%, best %.2f ticks/blk, tool %.0f)",
+                cap, 100.0 * bps / cap, aimFloorMin,
+                aimToolN == 0 ? 0.0 : aimToolSum / aimToolN);
+        SmoleAddon.LOG.info(String.format("[SM diag %.1fs] %.1f BPS%s (down %d / flat %d) | eases/blk %.1f snap %d/%d | "
                 + "head %.0f deg/s | "
                 + "stall %d | state M%d W%d I%d flips %d | shape %s | fwd %d%% close %d%% ledge %d hole %d roof %d%% %s front %d%% cmt %d reseed %d turn %s depth %s "
                 + "| dwell %s | scan %s cand~%.1f | stuck %d/%d%s | latch %d xtgt %d "
                 + "| dead %s | hd %s | yaw %.0f pitch %.0f..%.0f%s | spd %.1f b/s | dist %.1f "
                 + "| air %d%% jmp %d takeoff %d dis%d dY %+.1f Yrng %.1f "
                 + "%s| blk %s | aim %s | wpr %d appr %d door %s | wlk %s | froze %d | why %s | pin %s | hop %s | asc %s%s%s%s%s | fs %s",
-            elapsed / 1000.0, bps, brokeDown, brokeFlat, easesPerBlock,
+            elapsed / 1000.0, bps, capStr, brokeDown, brokeFlat, easesPerBlock,
             snaps, transitions, headDegPerSec,
             stallTicks, miningTicks, walkingTicks, idleTicks,
             stateFlips, shapeStr + idleStr + wtStr, fwdPct, closePct, ledgeHolds, deepDropHolds,
@@ -631,6 +701,11 @@ public final class MinerDiagnostics {
 
     private void clearWindow() {
         brokeDown = brokeFlat = 0;
+        aimFloorSum = 0;
+        aimFloorN = 0;
+        aimFloorMin = Double.MAX_VALUE;
+        aimToolSum = 0;
+        aimToolN = 0;
         shapeColumns.clear();
         Arrays.fill(shapeDy, 0);
         ceilingBreaks = 0;
@@ -653,10 +728,10 @@ public final class MinerDiagnostics {
         glideLinks = glideDry = glidePathSum = glidePathN = 0;
         retargets = retargetTicks = 0;
         retargetDeg = retargetMs = 0;
-        pbFired = pbLanded = pbMisjudged = 0;
+        pbQueued = pbFired = pbLanded = pbMisjudged = 0;
+        vanillaStoodDown = 0;
         rateHeldTicks = 0;
         airGrindHeldTicks = 0;
-        noGrindHeldTicks = 0;
         pbSkipCone = 0;
         pbSkipSettle = 0;
         java.util.Arrays.fill(brokeAim, 0);
@@ -666,8 +741,8 @@ public final class MinerDiagnostics {
         java.util.Arrays.fill(coneBuckets, 0);
         dismountTicks = 0;
         pbSkipWanted = pbSkipReach = pbSkipGrindBlock = 0;
-        pbSkipGrindInFlight = pbSkipVanilla = pbSkipCooling = pbSkipRate = 0;
-        pbSkipSame = pbNoTarget = 0;
+        pbSkipGrindInFlight = pbSkipCooling = pbSkipRate = 0;
+        pbNoTarget = 0;
         steepestAimSrc = null;
         steepestAimPitch = -999f;
         doorsBroke = doorMissTicks = 0;

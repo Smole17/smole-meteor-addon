@@ -18,9 +18,9 @@ break lands in* and *what the server believes the head was doing when it did*:
 | two breakers fight for one tick | the vanilla crosshair break and the named break both run; the named one stands down — 1091 refusals in 1604 mining ticks | one breaker per tick, arbitrated before either fires |
 | the dig packet precedes the rotation | the break drives on `TickEvent.Pre`, `sendPosition` runs later in the same tick | the break drains on `SendMovementPacketsEvent.Post`, after the rotation is on the wire |
 
-Plus a fourth change that is not about throughput but was asked for alongside:
-the body holds still while the head crosses to a new target, so the aim point
-does not travel out from under a long stroke.
+A fourth change was specified here and then dropped before implementation — the
+body holding still across a retarget stroke. See *Body freeze on the retarget
+stroke*, below, for what it was and why it is superseded.
 
 ## Constraints
 
@@ -155,7 +155,15 @@ check at drain time leaves the tick empty, because vanilla has already stood
 down. With the frame fixed this should be rare, and `pbSkipCone`/`pbSkipSettle`
 measure exactly how rare.
 
-## Body freeze on the retarget stroke
+## Body freeze on the retarget stroke — SUPERSEDED 2026-08-31
+
+> **This section is no longer implemented.** After the spec was approved, the operator added a
+> requirement it does not contain: movement must be chaotic and unpredictable. A body that stops
+> on a fixed 35° threshold, every time, in the same way, is the most repeatable signature in the
+> module — the opposite of that requirement. Task 4 of the plan was dropped before dispatch and
+> nothing here was built. The section stands as written below so the reasoning survives; chaotic
+> movement gets its own spec, scoped to the body's route and gait and to block selection.
+
 
 `HeadDriver` already knows when the head is crossing to a *new* target rather
 than following a chain of adjacent ones: `strokeStartMs`/`strokeEndMs`
@@ -197,8 +205,6 @@ New pure classes, each unit-tested in `src/test/java/ru/smole/addon/feature/supe
   vector follows the published aim, not the player.
 - **`BreakerArbiterPolicyTest`** — named wins when eligible; vanilla takes what
   the named path declines; never both; neither when neither is eligible.
-- **`BodyFreezePolicyTest`** — held during a stroke in Sweep mining; free when the
-  stroke closes; free in every other state and mode.
 
 Regression on existing suites, which must stay green with the removed fields
 gone: `PositionBreakPolicyTest`, `BreakAimConePolicyTest`, `BreakSettlePolicyTest`,

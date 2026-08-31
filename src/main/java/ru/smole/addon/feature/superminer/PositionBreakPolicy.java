@@ -6,6 +6,21 @@ public final class PositionBreakPolicy {
 
     public static final long NO_POS = Long.MIN_VALUE;
 
+    /**
+     * Whether the committed target may be broken by NAMING it this tick.
+     *
+     * <p>Three facts used to live here and no longer do — {@code vanillaBreaksThisTick},
+     * {@code sameAsVanillaTarget} and {@code multiBreak}. All three asked "is vanilla also
+     * going to break something", which stopped being a question once
+     * {@link BreakerArbiterPolicy} started running exactly one breaker per tick. Their
+     * removal is also what lets this decision be taken BEFORE the vanilla key is set, which
+     * is what the arbiter needs.
+     *
+     * <p>A fourth, {@code withinAimCone}, has gone for a different reason: the aim gates
+     * moved into {@code PositionBreaker.drain()}, which runs after the movement packet and so
+     * measures from the eye position that packet published. Asking here as well only ever got
+     * the literal {@code true}.
+     */
     public record Facts(long targetId,
                         boolean targetWanted,
                         boolean targetInReach,
@@ -13,73 +28,46 @@ public final class PositionBreakPolicy {
                         boolean breakPaused,
                         boolean attackLatched,
                         boolean grindInFlight,
-                        boolean vanillaBreaksThisTick,
-                        boolean grindCooling,
-                        boolean multiBreak,
-                        boolean sameAsVanillaTarget,
-                        boolean withinAimCone) {
+                        boolean grindCooling) {
 
         public Facts withTargetId(long v) {
             return new Facts(v, targetWanted, targetInReach, targetOneShot, breakPaused,
-                attackLatched, grindInFlight, vanillaBreaksThisTick, grindCooling, multiBreak, sameAsVanillaTarget, withinAimCone);
+                attackLatched, grindInFlight, grindCooling);
         }
 
         public Facts withTargetWanted(boolean v) {
             return new Facts(targetId, v, targetInReach, targetOneShot, breakPaused,
-                attackLatched, grindInFlight, vanillaBreaksThisTick, grindCooling, multiBreak, sameAsVanillaTarget, withinAimCone);
+                attackLatched, grindInFlight, grindCooling);
         }
 
         public Facts withTargetInReach(boolean v) {
             return new Facts(targetId, targetWanted, v, targetOneShot, breakPaused,
-                attackLatched, grindInFlight, vanillaBreaksThisTick, grindCooling, multiBreak, sameAsVanillaTarget, withinAimCone);
+                attackLatched, grindInFlight, grindCooling);
         }
 
         public Facts withTargetOneShot(boolean v) {
             return new Facts(targetId, targetWanted, targetInReach, v, breakPaused,
-                attackLatched, grindInFlight, vanillaBreaksThisTick, grindCooling, multiBreak, sameAsVanillaTarget, withinAimCone);
+                attackLatched, grindInFlight, grindCooling);
         }
 
         public Facts withBreakPaused(boolean v) {
             return new Facts(targetId, targetWanted, targetInReach, targetOneShot, v,
-                attackLatched, grindInFlight, vanillaBreaksThisTick, grindCooling, multiBreak, sameAsVanillaTarget, withinAimCone);
+                attackLatched, grindInFlight, grindCooling);
         }
 
         public Facts withAttackLatched(boolean v) {
             return new Facts(targetId, targetWanted, targetInReach, targetOneShot, breakPaused,
-                v, grindInFlight, vanillaBreaksThisTick, grindCooling, multiBreak, sameAsVanillaTarget, withinAimCone);
+                v, grindInFlight, grindCooling);
         }
 
         public Facts withGrindInFlight(boolean v) {
             return new Facts(targetId, targetWanted, targetInReach, targetOneShot, breakPaused,
-                attackLatched, v, vanillaBreaksThisTick, grindCooling, multiBreak, sameAsVanillaTarget, withinAimCone);
-        }
-
-        public Facts withVanillaBreaksThisTick(boolean v) {
-            return new Facts(targetId, targetWanted, targetInReach, targetOneShot, breakPaused,
-                attackLatched, grindInFlight, v, grindCooling, multiBreak, sameAsVanillaTarget, withinAimCone);
-        }
-
-        public Facts withMultiBreak(boolean v) {
-            return new Facts(targetId, targetWanted, targetInReach, targetOneShot, breakPaused,
-                attackLatched, grindInFlight, vanillaBreaksThisTick, grindCooling, v,
-                sameAsVanillaTarget, withinAimCone);
-        }
-
-        public Facts withSameAsVanillaTarget(boolean v) {
-            return new Facts(targetId, targetWanted, targetInReach, targetOneShot, breakPaused,
-                attackLatched, grindInFlight, vanillaBreaksThisTick, grindCooling, multiBreak, v, withinAimCone);
-        }
-
-        public Facts withWithinAimCone(boolean v) {
-            return new Facts(targetId, targetWanted, targetInReach, targetOneShot, breakPaused,
-                attackLatched, grindInFlight, vanillaBreaksThisTick, grindCooling, multiBreak,
-                sameAsVanillaTarget, v);
+                attackLatched, v, grindCooling);
         }
 
         public Facts withGrindCooling(boolean v) {
             return new Facts(targetId, targetWanted, targetInReach, targetOneShot, breakPaused,
-                attackLatched, grindInFlight, vanillaBreaksThisTick, v, multiBreak,
-                sameAsVanillaTarget, withinAimCone);
+                attackLatched, grindInFlight, v);
         }
     }
 
@@ -90,10 +78,7 @@ public final class PositionBreakPolicy {
         if (!f.targetWanted()) return NO_POS;
         if (!f.targetInReach()) return NO_POS;
         if (!f.targetOneShot()) return NO_POS;
-        if (!f.withinAimCone()) return NO_POS;
         if (f.grindInFlight()) return NO_POS;
-        if (f.sameAsVanillaTarget()) return NO_POS;
-        if (!f.multiBreak() && f.vanillaBreaksThisTick()) return NO_POS;
         if (f.grindCooling()) return NO_POS;
         return f.targetId();
     }

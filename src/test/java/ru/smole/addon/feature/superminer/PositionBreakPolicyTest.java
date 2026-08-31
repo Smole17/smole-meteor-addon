@@ -29,9 +29,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  *   <li><b>A grind already in flight.</b> {@code startDestroyBlock} on a different position
  *       opens with {@code ABORT_DESTROY_BLOCK} at {@code destroyBlockPos}, discarding every
  *       tick already paid into it.</li>
- *   <li><b>A tick vanilla will break on anyway.</b> Two breaks in one tick is what Grim's
- *       {@code MultiBreak} keys on, and the second buys nothing: 1 per tick already IS 20
- *       BPS.</li>
  *   <li><b>The vanilla attack latch.</b> A screen is open or {@code attackCooldown} is
  *       pending — states in which no client breaks a block at all.</li>
  * </ul>
@@ -46,21 +43,7 @@ class PositionBreakPolicyTest {
     /** Everything permitting: a wanted, reachable, one-shot target and a quiet vanilla. */
     private static PositionBreakPolicy.Facts clear() {
         return new PositionBreakPolicy.Facts(
-            TARGET, true, true, true, false, false, false, false, false, false, false, true);
-    }
-
-    @Test
-    void a_target_outside_the_aim_cone_is_not_named() {
-        // The complaint from the seat: blocks coming off to the side of where the head is
-        // pointing. The break waits for the glide; the glide is never bent onto the break.
-        assertEquals(PositionBreakPolicy.NO_POS,
-            PositionBreakPolicy.breakAt(clear().withWithinAimCone(false)));
-    }
-
-    @Test
-    void the_aim_cone_is_not_answerable_by_multi_break() {
-        assertEquals(PositionBreakPolicy.NO_POS,
-            PositionBreakPolicy.breakAt(clear().withWithinAimCone(false).withMultiBreak(true)));
+            TARGET, true, true, true, false, false, false, false);
     }
 
     @Test
@@ -116,12 +99,6 @@ class PositionBreakPolicyTest {
     }
 
     @Test
-    void the_tick_vanilla_will_break_on_is_left_alone() {
-        assertEquals(PositionBreakPolicy.NO_POS,
-            PositionBreakPolicy.breakAt(clear().withVanillaBreaksThisTick(true)));
-    }
-
-    @Test
     void the_post_break_window_does_not_stop_it() {
         // The 22.0% of MINING ticks that read `dly` are vanilla's destroyDelay counting
         // down inside continueDestroyBlock. startDestroyBlock never reads that field, so
@@ -138,7 +115,7 @@ class PositionBreakPolicyTest {
         assertEquals(PositionBreakPolicy.NO_POS, PositionBreakPolicy.breakAt(
             clear().withBreakPaused(true).withTargetOneShot(false).withGrindInFlight(true)));
         assertEquals(PositionBreakPolicy.NO_POS, PositionBreakPolicy.breakAt(
-            clear().withTargetWanted(false).withVanillaBreaksThisTick(true)));
+            clear().withTargetWanted(false).withGrindCooling(true)));
     }
 
     @Test
@@ -158,61 +135,14 @@ class PositionBreakPolicyTest {
         assertEquals(TARGET, PositionBreakPolicy.breakAt(clear().withGrindCooling(false)));
     }
 
-    // --- sharing a tick with vanilla ----------------------------------------
-
-    /**
-     * The mutual exclusion is what {@code v} in the census counts, and it was the largest
-     * refusal by far: 1091 of 1604 mining ticks over a measured session. Vanilla takes at
-     * most one block a tick, so those are ticks with a second block available and nothing
-     * spending it. {@code multi-break} is the operator saying to spend it.
-     */
     @Test
-    void multi_break_lets_the_named_break_share_a_tick_with_vanilla() {
-        PositionBreakPolicy.Facts f = clear()
-            .withVanillaBreaksThisTick(true)
-            .withMultiBreak(true);
-        assertEquals(TARGET, PositionBreakPolicy.breakAt(f));
-    }
-
-    @Test
-    void without_the_setting_it_still_stands_down() {
-        PositionBreakPolicy.Facts f = clear()
-            .withVanillaBreaksThisTick(true)
-            .withMultiBreak(false);
-        assertEquals(PositionBreakPolicy.NO_POS, PositionBreakPolicy.breakAt(f));
-    }
-
-    /**
-     * The one refusal {@code multi-break} may never override. Naming the block vanilla is
-     * about to take means a START for a position Grim has already emptied in its world copy,
-     * which is {@code AirLiquidBreak} — armed in a stock install, and the alert that started
-     * this whole line of work.
-     */
-    @Test
-    void the_block_vanilla_is_taking_is_refused_however_the_setting_stands() {
-        for (boolean multi : new boolean[]{false, true}) {
-            PositionBreakPolicy.Facts f = clear()
-                .withVanillaBreaksThisTick(true)
-                .withSameAsVanillaTarget(true)
-                .withMultiBreak(multi);
-            assertEquals(PositionBreakPolicy.NO_POS, PositionBreakPolicy.breakAt(f),
-                "multi-break=" + multi);
-        }
-    }
-
-    /** Every other refusal survives the setting; it buys one term, not a bypass. */
-    @Test
-    void multi_break_overrides_nothing_else() {
-        PositionBreakPolicy.Facts on = clear().withMultiBreak(true);
-        assertEquals(PositionBreakPolicy.NO_POS,
-            PositionBreakPolicy.breakAt(on.withTargetOneShot(false)));
-        assertEquals(PositionBreakPolicy.NO_POS,
-            PositionBreakPolicy.breakAt(on.withGrindInFlight(true)));
-        assertEquals(PositionBreakPolicy.NO_POS,
-            PositionBreakPolicy.breakAt(on.withGrindCooling(true)));
-        assertEquals(PositionBreakPolicy.NO_POS,
-            PositionBreakPolicy.breakAt(on.withAttackLatched(true)));
-        assertEquals(PositionBreakPolicy.NO_POS,
-            PositionBreakPolicy.breakAt(on.withTargetWanted(false)));
+    void nothing_here_asks_what_vanilla_is_doing() {
+        // The three facts that did - vanillaBreaksThisTick, sameAsVanillaTarget, multiBreak -
+        // are BreakerArbiterPolicy's business now, and their absence is what lets this
+        // decision be taken before the vanilla attack key is set. The fourth gone since,
+        // withinAimCone, is PositionBreaker.drain()'s: the gates that answer it want the eye
+        // position the movement packet published, which this decision is taken too early to
+        // have.
+        assertEquals(8, PositionBreakPolicy.Facts.class.getRecordComponents().length);
     }
 }

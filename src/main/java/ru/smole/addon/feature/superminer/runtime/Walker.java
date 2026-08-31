@@ -128,7 +128,7 @@ public final class Walker {
         boolean onGround = mc.player.onGround();
         ClimbProbe.Ahead ahead = ClimbProbe.probe(mc.level, mc.player.blockPosition(),
             Direction.fromYRot(ServerAim.yaw(mc.player.getYRot()) + steerErrDeg));
-        double hopDist = cfg.sprintJumpDistance.get();
+        double hopDist = SPRINT_JUMP_DISTANCE;
         if (onGround && hopDist > 0 && distToDestination > hopDist) travelHopIndex++;
         return TravelGaitPolicy.decide(distToDestination, steerErrDeg, onGround,
             ahead.headroomClear(), mc.player.horizontalCollision, ahead.tooTall(), false,
@@ -158,6 +158,9 @@ public final class Walker {
         mc.options.keyJump.setDown(false);
         mc.options.keySprint.setDown(false);
     }
+
+    /** Was a setting. Distance from the target at which a sprint may become a jump. */
+    private static final double SPRINT_JUMP_DISTANCE = 6.0;
 
     public void releaseAllKeys() {
         if (mc.options == null) return;

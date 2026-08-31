@@ -22,6 +22,9 @@ public final class HeadDriver {
 
     private static final float SWEEP_WOBBLE_DEG = 3.0f;
     private static final float SWEEP_JITTER_DEG = 0.6f;
+    /** Was a setting. Degrees per tick the head turns when it is not sweeping. */
+    private static final float ROTATION_SPEED_DEG = 25.0f;
+
     public static final float SWEEP_EXCURSION_DEG = SWEEP_WOBBLE_DEG + SWEEP_JITTER_DEG;
     private static final float HEAD_SMOOTHING_MS = 40f;
     private static final float SMALL_TURN_SNAP_DEG = 30f;
@@ -426,7 +429,7 @@ public final class HeadDriver {
 
     private float headSpeedCeiling() {
         float walkCruise = RotationController.cappedCruise(
-            cfg.rotationSpeed.get().floatValue() * 20f * WALK_TURN_MULTIPLIER, cfg.maxTurnSpeed.get());
+            ROTATION_SPEED_DEG * 20f * WALK_TURN_MULTIPLIER, cfg.maxTurnSpeed.get());
         float fastest = Math.max(walkCruise, cfg.sweepSpeed.get().floatValue());
         return Math.max(fastest, SLEW_MIN_CEILING) * SLEW_SPEED_HEADROOM;
     }
@@ -434,7 +437,7 @@ public final class HeadDriver {
     public void turnTowardWalk(float desiredYaw, double targetTopY, double horizDist,
                                double distToEnd) {
         float cruise = RotationController.cappedCruise(
-            cfg.rotationSpeed.get().floatValue() * 20f * WALK_TURN_MULTIPLIER, cfg.maxTurnSpeed.get());
+            ROTATION_SPEED_DEG * 20f * WALK_TURN_MULTIPLIER, cfg.maxTurnSpeed.get());
 
         double refEyeY = gazeHolding ? gazeEyeY : mc.player.getEyeY();
         float desiredPitch = WalkMath.computeWalkPitch(refEyeY, targetTopY, horizDist);
