@@ -78,16 +78,32 @@ public final class MinerDiagnostics {
     public double retargetDeg = 0, retargetMs = 0;
     public int pbQueued = 0, pbFired = 0, pbLanded = 0, pbMisjudged = 0;
     /**
-     * Ticks the arbiter handed to the named path while the crosshair had a breakable block.
+     * Ticks the arbiter handed to the named path while the crosshair had a WANTED block.
      *
      * <p>Not simply {@code pbQueued}: on the ticks where vanilla had nothing to break there
      * was no stand-down to count, and counting them would make the arbiter look like it was
      * taking work away that never existed.
+     *
+     * <p>"Wanted" is {@code BlockScanner.wantedAt}, which is membership of the mine set and
+     * not breakability. A block the floor or step brakes are sparing, one the tool only
+     * grinds, or one inside vanilla's own post-break delay all still count here — so read
+     * this as an upper bound on the work the arbiter moved, not as blocks forgone.
      */
     public int vanillaStoodDown = 0;
     public int rateHeldTicks = 0;
     public int airGrindHeldTicks = 0;
-    /** Ticks the head was held on an open grind, and grinds aborted to release it. */
+    /**
+     * The named break's aim refusals — {@code cone%d[%d/%d/%d/%d]} and {@code set%d}.
+     *
+     * <p><b>Their denominator changed with the Post split and logs do not compare across
+     * it.</b> All three of {@code coneBuckets}, {@code pbSkipCone} and {@code pbSkipSettle}
+     * used to be evaluated for every tick that had a target, ahead of every other refusal.
+     * The aim gates now live in {@code PositionBreaker.drain()}, which runs only after full
+     * eligibility AND queueing, so these are per-QUEUED-tick: both counters fall by roughly
+     * the refusal rate, and the histogram's population is the off-axis angle of the breaks
+     * that got as far as the aim, not of every candidate. Do not read them against a log
+     * taken before this branch.
+     */
     public int pbSkipCone = 0;
     public int pbSkipSettle = 0;
     public final int[] brokeAim = new int[4];

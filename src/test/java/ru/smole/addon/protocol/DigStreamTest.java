@@ -203,13 +203,18 @@ class DigStreamTest {
     }
 
     /**
-     * SuperMiner with {@code multi-break}: the named break sharing a tick with vanilla's.
+     * Two breakers inside one movement window: the named break beside vanilla's.
      *
-     * <p>Both are one-shot blocks and both therefore carry a START and nothing else. The
-     * named one goes first — it leaves from {@code TickEvent.Pre}, ahead of
-     * {@code handleKeybinds} — and vanilla's crosshair break follows in the same movement
-     * tick. Distinct positions always: {@code PositionBreakPolicy} refuses the block vanilla
-     * is taking, and naming it would be a START at a position Grim has already emptied.
+     * <p>Both are one-shot blocks and both therefore carry a START and nothing else, and the
+     * positions are always distinct — {@code PositionBreakPolicy} refuses the block vanilla is
+     * taking, and naming it would be a START at a position Grim has already emptied.
+     *
+     * <p>Written as two digs in ONE tick, which is where the pair sat while the named break
+     * left from {@code TickEvent.Pre}, ahead of {@code handleKeybinds}. It leaves from
+     * {@code SendMovementPacketsEvent.Post} now, so the same collision reaches the wire as
+     * {@code named(N)} beside {@code vanilla(N+1)} instead — two ticks, still one window; see
+     * {@link #gateStream}. What Grim counts is the window, so this stream is still the shape
+     * of the cost.
      */
     private static List<Sent> superMinerMultiBreak() {
         List<Sent> stream = new ArrayList<>();
@@ -464,10 +469,10 @@ class DigStreamTest {
         assertEquals(List.of(), namedFlags(6, backToBack(6)));
     }
 
-    // --- multi-break --------------------------------------------------------
+    // --- two breakers, one window -------------------------------------------
 
     /**
-     * What {@code multi-break} costs on a stock server: nothing that prints. Every check
+     * What two breakers in one window cost on a stock server: nothing that prints. Every check
      * armed by default is satisfied — the positions are distinct and solid
      * ({@code AirLiquidBreak}), only STARTs are sent so {@code WrongBreak} and
      * {@code PositionBreakB} never reach their branches, no FINISH is emitted so
@@ -482,7 +487,7 @@ class DigStreamTest {
 
     /**
      * ...and what it DOES cost, so the trade stays deliberate rather than a surprise: one
-     * {@code MultiBreak} per shared tick. The check carries {@code experimental = true}, so
+     * {@code MultiBreak} per shared window. The check carries {@code experimental = true}, so
      * {@code Check.flag()} returns false on a stock install and it neither alerts nor cancels
      * — but a server can switch experimental checks on, and this is the whole of what such a
      * server would see.

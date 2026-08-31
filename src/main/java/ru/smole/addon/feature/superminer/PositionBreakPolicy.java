@@ -15,6 +15,11 @@ public final class PositionBreakPolicy {
      * {@link BreakerArbiterPolicy} started running exactly one breaker per tick. Their
      * removal is also what lets this decision be taken BEFORE the vanilla key is set, which
      * is what the arbiter needs.
+     *
+     * <p>A fourth, {@code withinAimCone}, has gone for a different reason: the aim gates
+     * moved into {@code PositionBreaker.drain()}, which runs after the movement packet and so
+     * measures from the eye position that packet published. Asking here as well only ever got
+     * the literal {@code true}.
      */
     public record Facts(long targetId,
                         boolean targetWanted,
@@ -23,52 +28,46 @@ public final class PositionBreakPolicy {
                         boolean breakPaused,
                         boolean attackLatched,
                         boolean grindInFlight,
-                        boolean grindCooling,
-                        boolean withinAimCone) {
+                        boolean grindCooling) {
 
         public Facts withTargetId(long v) {
             return new Facts(v, targetWanted, targetInReach, targetOneShot, breakPaused,
-                attackLatched, grindInFlight, grindCooling, withinAimCone);
+                attackLatched, grindInFlight, grindCooling);
         }
 
         public Facts withTargetWanted(boolean v) {
             return new Facts(targetId, v, targetInReach, targetOneShot, breakPaused,
-                attackLatched, grindInFlight, grindCooling, withinAimCone);
+                attackLatched, grindInFlight, grindCooling);
         }
 
         public Facts withTargetInReach(boolean v) {
             return new Facts(targetId, targetWanted, v, targetOneShot, breakPaused,
-                attackLatched, grindInFlight, grindCooling, withinAimCone);
+                attackLatched, grindInFlight, grindCooling);
         }
 
         public Facts withTargetOneShot(boolean v) {
             return new Facts(targetId, targetWanted, targetInReach, v, breakPaused,
-                attackLatched, grindInFlight, grindCooling, withinAimCone);
+                attackLatched, grindInFlight, grindCooling);
         }
 
         public Facts withBreakPaused(boolean v) {
             return new Facts(targetId, targetWanted, targetInReach, targetOneShot, v,
-                attackLatched, grindInFlight, grindCooling, withinAimCone);
+                attackLatched, grindInFlight, grindCooling);
         }
 
         public Facts withAttackLatched(boolean v) {
             return new Facts(targetId, targetWanted, targetInReach, targetOneShot, breakPaused,
-                v, grindInFlight, grindCooling, withinAimCone);
+                v, grindInFlight, grindCooling);
         }
 
         public Facts withGrindInFlight(boolean v) {
             return new Facts(targetId, targetWanted, targetInReach, targetOneShot, breakPaused,
-                attackLatched, v, grindCooling, withinAimCone);
+                attackLatched, v, grindCooling);
         }
 
         public Facts withGrindCooling(boolean v) {
             return new Facts(targetId, targetWanted, targetInReach, targetOneShot, breakPaused,
-                attackLatched, grindInFlight, v, withinAimCone);
-        }
-
-        public Facts withWithinAimCone(boolean v) {
-            return new Facts(targetId, targetWanted, targetInReach, targetOneShot, breakPaused,
-                attackLatched, grindInFlight, grindCooling, v);
+                attackLatched, grindInFlight, v);
         }
     }
 
@@ -79,7 +78,6 @@ public final class PositionBreakPolicy {
         if (!f.targetWanted()) return NO_POS;
         if (!f.targetInReach()) return NO_POS;
         if (!f.targetOneShot()) return NO_POS;
-        if (!f.withinAimCone()) return NO_POS;
         if (f.grindInFlight()) return NO_POS;
         if (f.grindCooling()) return NO_POS;
         return f.targetId();

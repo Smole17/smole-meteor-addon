@@ -159,8 +159,7 @@ public final class PositionBreaker {
 
         PositionBreakPolicy.Facts facts = new PositionBreakPolicy.Facts(
             target == null ? PositionBreakPolicy.NO_POS : target.asLong(),
-            wanted, inReach, oneShot, breakPaused, attackLatched, grinding, grindCooling,
-            true);
+            wanted, inReach, oneShot, breakPaused, attackLatched, grinding, grindCooling);
 
         if (cfg.diagnostics.get() && target == null) diag.pbNoTarget++;
 
@@ -180,8 +179,6 @@ public final class PositionBreaker {
         if (PositionBreakPolicy.breakAt(facts) == PositionBreakPolicy.NO_POS) return false;
         if (rateSpent) return false;
 
-        if (scanner.visibleAimPoint(target) == null) return false;
-
         queuedPos = target;
         if (cfg.diagnostics.get()) diag.pbQueued++;
         return true;
@@ -195,9 +192,12 @@ public final class PositionBreaker {
      * packet went out on {@code TickEvent.Pre} — ahead of the rotation — so the server judged
      * every named break against the previous tick's angle.
      *
-     * <p>The aim gates live here rather than in {@code offer} for the same reason: the angle
-     * they measure is now the angle that was actually sent, so the check and the thing being
-     * checked are the same. A target that clears eligibility but fails the aim leaves the tick
+     * <p>What the move bought is the ORDERING and a post-move eye position, not a different
+     * angle: {@code HeadDriver.applyFrame} writes the rotation on {@code Render3DEvent} only,
+     * and no render runs between {@code TickEvent.Pre} and this event of the same tick, so
+     * {@code ServerAim} reads the same at both points. The aim gates live here rather than in
+     * {@code offer} because the eye position they measure from is the one the movement packet
+     * just published. A target that clears eligibility but fails the aim leaves the tick
      * empty, because vanilla has already stood down — {@code pbQueued} against {@code pbFired}
      * is what that costs.
      */
@@ -205,7 +205,15 @@ public final class PositionBreaker {
         BlockPos target = queuedPos;
         queuedPos = null;
         if (!live) return;
-        if (!cfg.packetBreak.get()) return;
+        if (!cfg.packetBreak.get()) {
+            // headTravel() is not sampled while the setting is off, so the stored view would
+            // be whatever it was when the setting was last on. Re-enabling mid-session would
+            // then measure that whole gap as ONE tick of travel, and
+            // BreakSettlePolicy.outrunsHead reads a bigger degPerTick as MORE permissive —
+            // one free settle check, exactly where the aim is least likely to be settled.
+            prevViewValid = false;
+            return;
+        }
         if (mc.player == null || mc.level == null || mc.gameMode == null) return;
 
         // headTravel() reports the angle moved since its OWN last call, not a fixed-period
@@ -217,6 +225,11 @@ public final class PositionBreaker {
         double headDegPerTick = headTravel();
 
         if (target == null) return;
+        // A memo hit, not a second raycast: BlockScanner.visibleAimPoint caches per position
+        // and the cache is only dropped from invalidateStale()/tickScan(), both of which run
+        // at TickEvent.Pre — so inside one tick this returns exactly what offer() computed.
+        // Kept anyway, at the price of a map lookup: it is what makes "nothing is ever named
+        // without a visible aim point" true of this method rather than of its caller.
         if (scanner.visibleAimPoint(target) == null) return;
 
         double offAxis = offAxisDeg(target);

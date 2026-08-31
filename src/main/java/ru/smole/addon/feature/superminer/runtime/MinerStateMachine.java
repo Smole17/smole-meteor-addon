@@ -12,7 +12,6 @@ import net.minecraft.util.Mth;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.phys.Vec3;
 import ru.smole.addon.feature.superminer.*;
-import ru.smole.addon.feature.superminer.BreakerArbiterPolicy;
 import ru.smole.addon.mixin.IMultiPlayerGameModeAccessor;
 import ru.smole.addon.pathfinder.ClimbProbe;
 

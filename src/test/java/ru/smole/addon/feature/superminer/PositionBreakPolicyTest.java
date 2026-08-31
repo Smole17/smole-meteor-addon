@@ -43,15 +43,7 @@ class PositionBreakPolicyTest {
     /** Everything permitting: a wanted, reachable, one-shot target and a quiet vanilla. */
     private static PositionBreakPolicy.Facts clear() {
         return new PositionBreakPolicy.Facts(
-            TARGET, true, true, true, false, false, false, false, true);
-    }
-
-    @Test
-    void a_target_outside_the_aim_cone_is_not_named() {
-        // The complaint from the seat: blocks coming off to the side of where the head is
-        // pointing. The break waits for the glide; the glide is never bent onto the break.
-        assertEquals(PositionBreakPolicy.NO_POS,
-            PositionBreakPolicy.breakAt(clear().withWithinAimCone(false)));
+            TARGET, true, true, true, false, false, false, false);
     }
 
     @Test
@@ -147,7 +139,10 @@ class PositionBreakPolicyTest {
     void nothing_here_asks_what_vanilla_is_doing() {
         // The three facts that did - vanillaBreaksThisTick, sameAsVanillaTarget, multiBreak -
         // are BreakerArbiterPolicy's business now, and their absence is what lets this
-        // decision be taken before the vanilla attack key is set.
-        assertEquals(9, PositionBreakPolicy.Facts.class.getRecordComponents().length);
+        // decision be taken before the vanilla attack key is set. The fourth gone since,
+        // withinAimCone, is PositionBreaker.drain()'s: the gates that answer it want the eye
+        // position the movement packet published, which this decision is taken too early to
+        // have.
+        assertEquals(8, PositionBreakPolicy.Facts.class.getRecordComponents().length);
     }
 }

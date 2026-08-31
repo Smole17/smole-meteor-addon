@@ -110,7 +110,7 @@ class BreakRateLimiterTest {
         BreakRateLimiter limiter = new BreakRateLimiter();
         int[] perTick = new int[400];
         for (int t = 0; t < 400; t++) {
-            for (int attempt = 0; attempt < 2; attempt++) {   // two a tick, as multi-break does
+            for (int attempt = 0; attempt < 2; attempt++) {   // two a tick, both breakers live
                 if (limiter.allowed(t)) {
                     limiter.record(t);
                     perTick[t]++;
@@ -130,7 +130,7 @@ class BreakRateLimiterTest {
      *
      * <p>A budget is only a bound if EVERY producer asks before spending it. The named break
      * asked; vanilla's crosshair break did not, because it happens by itself whenever the
-     * attack key is down. Measured live on 2026-08-20 with {@code multi-break} on: a peak of
+     * attack key is down. Measured live on 2026-08-20 with both breakers running: a peak of
      * 55 breaks in a rolling two seconds against {@code AntiNuker}'s limit of 55, and windows
      * reading 33.8 BPS against the 27.5 that limit allows — the named path stood down at the
      * budget and vanilla carried on past it.
