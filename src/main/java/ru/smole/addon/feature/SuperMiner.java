@@ -1,5 +1,6 @@
 package ru.smole.addon.feature;
 
+import meteordevelopment.meteorclient.events.entity.player.SendMovementPacketsEvent;
 import meteordevelopment.meteorclient.events.game.GameJoinedEvent;
 import meteordevelopment.meteorclient.events.game.GameLeftEvent;
 import meteordevelopment.meteorclient.events.game.ReceiveMessageEvent;
@@ -463,6 +464,19 @@ public class SuperMiner extends Module {
         }
 
         stateMachine.tick();
+    }
+
+    /**
+     * Send the named break, now that this tick's rotation is on the wire.
+     *
+     * <p>Meteor posts this at the TAIL of the method that ships the movement packets, which
+     * is the only point in the tick after the rotation and before the next one. The break
+     * used to go out on {@code TickEvent.Pre}, ahead of the rotation, so the server judged it
+     * against the previous tick's angle.
+     */
+    @EventHandler
+    private void onSendMovementPackets(SendMovementPacketsEvent.Post event) {
+        positionBreaker.drain();
     }
 
     static long nowMs() {

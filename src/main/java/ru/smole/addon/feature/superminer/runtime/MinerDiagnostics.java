@@ -76,7 +76,7 @@ public final class MinerDiagnostics {
      */
     public int retargets = 0, retargetTicks = 0;
     public double retargetDeg = 0, retargetMs = 0;
-    public int pbFired = 0, pbLanded = 0, pbMisjudged = 0;
+    public int pbQueued = 0, pbFired = 0, pbLanded = 0, pbMisjudged = 0;
     public int rateHeldTicks = 0;
     public int airGrindHeldTicks = 0;
     /** Ticks the head was held on an open grind, and grinds aborted to release it. */
@@ -703,7 +703,7 @@ public final class MinerDiagnostics {
         glideLinks = glideDry = glidePathSum = glidePathN = 0;
         retargets = retargetTicks = 0;
         retargetDeg = retargetMs = 0;
-        pbFired = pbLanded = pbMisjudged = 0;
+        pbQueued = pbFired = pbLanded = pbMisjudged = 0;
         rateHeldTicks = 0;
         airGrindHeldTicks = 0;
         pbSkipCone = 0;

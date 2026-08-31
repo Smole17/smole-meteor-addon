@@ -45,6 +45,14 @@ public final class PositionBreaker {
 
     private boolean live = false;
 
+    /**
+     * The break this tick decided on, held until the rotation packet has gone out.
+     *
+     * <p>A single slot, not a list: one breaker per tick means at most one named break per
+     * tick, and a queue that could hold two would be a queue that could send two.
+     */
+    private BlockPos queuedPos = null;
+
     // Were settings; frozen at the values they shipped with and were measured at. All four
     // narrow the aperture a named break may fire through, and none of them is a taste: they
     // are the shapes a server-side check reads as "the head was not on the block".
@@ -66,11 +74,13 @@ public final class PositionBreaker {
         live = true;
         prevDestroyDelay = 0;
         prevViewValid = false;
+        queuedPos = null;
         lastGrindFinishMs = MinerClock.nowMs();
     }
 
     public void shutdown() {
         live = false;
+        queuedPos = null;
     }
 
     /**
@@ -125,6 +135,33 @@ public final class PositionBreaker {
 
         if (scanner.visibleAimPoint(target) == null) return false;
 
+        queuedPos = target;
+        if (cfg.diagnostics.get()) diag.pbQueued++;
+        return true;
+    }
+
+    /**
+     * Send the break this tick queued, now that the rotation packet has left.
+     *
+     * <p>Called from {@code SendMovementPacketsEvent.Post}, which Meteor posts at the TAIL of
+     * the method that ships {@code ServerboundMovePlayerPacket}. Before this split the dig
+     * packet went out on {@code TickEvent.Pre} — ahead of the rotation — so the server judged
+     * every named break against the previous tick's angle.
+     *
+     * <p>The aim gates live here rather than in {@code offer} for the same reason: the angle
+     * they measure is now the angle that was actually sent, so the check and the thing being
+     * checked are the same. A target that clears eligibility but fails the aim leaves the tick
+     * empty, because vanilla has already stood down — {@code pbQueued} against {@code pbFired}
+     * is what that costs.
+     */
+    public void drain() {
+        BlockPos target = queuedPos;
+        queuedPos = null;
+        if (target == null) return;
+        if (!live) return;
+        if (mc.player == null || mc.level == null || mc.gameMode == null) return;
+        if (scanner.visibleAimPoint(target) == null) return;
+
         double offAxis = offAxisDeg(target);
         double headDegPerTick = headTravel();
         boolean inCone = BreakAimConePolicy.withinCone(offAxis, BREAK_AIM_CONE_DEG)
@@ -136,12 +173,11 @@ public final class PositionBreaker {
             if (!inCone) diag.pbSkipCone++;
             else if (outruns) diag.pbSkipSettle++;
         }
-        if (!inCone || outruns) return false;
+        if (!inCone || outruns) return;
 
         Direction face = faceOf(target);
         if (cfg.diagnostics.get()) diag.pbFired++;
         send(target, face);
-        return true;
     }
 
     private Direction faceOf(BlockPos pos) {
