@@ -35,6 +35,7 @@ import ru.smole.addon.feature.superminer.BlockReachPolicy;
 import ru.smole.addon.feature.superminer.BreakAimConePolicy;
 import ru.smole.addon.feature.superminer.BreakRateLimiter;
 import ru.smole.addon.feature.superminer.CursorGrabPolicy;
+import ru.smole.addon.feature.superminer.DriftField;
 import ru.smole.addon.feature.superminer.ListMode;
 import ru.smole.addon.feature.superminer.MinerState;
 import ru.smole.addon.feature.superminer.RelocationWatch;
@@ -80,6 +81,13 @@ public class SuperMiner extends Module {
     final MiningArea area = new MiningArea(cfg);
     final BlockScanner scanner = new BlockScanner(cfg, area);
 
+    /**
+     * One noise source, two consumers: the selector's tiebreak and the descent threshold.
+     * Shared deliberately — two independent fields would let the heading and the layer
+     * order drift out of sympathy with each other, which reads as two machines, not one.
+     */
+    final DriftField drift = new DriftField(new Random());
+
     final DescentGovernor descent = new DescentGovernor(cfg, scanner,
         () -> this.stateMachine.state() == MinerState.MINING);
 
@@ -120,7 +128,7 @@ public class SuperMiner extends Module {
 
     final Walker walker = new Walker(cfg, head, diag);
 
-    final TargetSelector selector = new TargetSelector(cfg, scanner, descent, exclusions, head, diag, ascent);
+    final TargetSelector selector = new TargetSelector(cfg, scanner, descent, exclusions, head, diag, ascent, drift);
 
     final PathPilot path = new PathPilot(cfg, scanner, walker, head, diag);
 
@@ -189,6 +197,7 @@ public class SuperMiner extends Module {
     public void onActivate() {
         stateMachine.reset();
         scanner.reset();
+        drift.reset();
 
         diag.reset();
         bpsWatchId = Long.MIN_VALUE;
@@ -463,6 +472,7 @@ public class SuperMiner extends Module {
             }
         }
 
+        drift.advance(0.05);
         stateMachine.tick();
     }
 

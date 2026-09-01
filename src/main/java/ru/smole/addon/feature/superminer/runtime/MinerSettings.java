@@ -18,6 +18,7 @@ import meteordevelopment.meteorclient.utils.misc.Keybind;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.Block;
 import ru.smole.addon.feature.superminer.AimCorrection;
+import ru.smole.addon.feature.superminer.DriftField;
 import ru.smole.addon.feature.superminer.ListMode;
 import ru.smole.addon.feature.superminer.MineMode;
 import ru.smole.addon.feature.superminer.RotationMode;
@@ -44,6 +45,7 @@ public final class MinerSettings {
     public final Setting<Boolean> debugObserveManual;
     public final Setting<Double> range;
     public final Setting<Double> searchRange;
+    public final Setting<Double> driftBias;
     public final Setting<Integer> scanHeight;
     public final Setting<Boolean> autoTool;
     public final Setting<Boolean> packetBreak;
@@ -186,6 +188,15 @@ public final class MinerSettings {
             .description("Sweep only. Break the block the sweep CHOSE, by naming it, instead of waiting for the crosshair to glide onto it. Vanilla breaks only what the crosshair rests on, so throughput is capped by crosshair arrivals — measured at 0.39 blocks per mining tick against a ceiling of 1.0, with the missing 61% spent inside vanilla's post-break window, on air, on protected geometry, or in flight between blocks. Naming the block skips all four AND vanilla's five-tick post-break window, which startDestroyBlock does not read. Applies only to blocks the tool breaks in one hit; anything it grinds stays on the crosshair, because raising THAT cadence is what an anticheat's fast-break check is for. The head keeps gliding exactly as before, so this buys throughput without making the rotation any less human.")
             .defaultValue(false)
             .visible(() -> mineMode.get() == MineMode.Sweep)
+            .build()
+        );
+        driftBias = sgGeneral.add(new DoubleSetting.Builder()
+            .name("drift-bias")
+            .description("Degrees of extra head travel per block the miner may spend on picking a block that is not strictly the cheapest. It buys variation over MINUTES: a preference direction drifts on a three-minute time constant, so the face advances on a heading that wanders instead of an axis, layers come out ragged instead of planed, and two sessions on the same geometry do not dig the same hole. It is free until it is not, and the line is exact: the ceiling is one tick per block while the head's angular step stays inside one tick of travel, so the budget costs nothing while `hop + drift-bias <= deg/tick`. At the shipped sweep-speed of 500 deg/s that is 25 deg/tick, and at a three-block stand-off the hop is 16.3 degrees — so 8.7 degrees are free and 6.0 ships. Past the headroom each degree costs a twenty-fifth of a tick per block. Standing closer shrinks the headroom fast, because a nearer block subtends a wider angle: at two blocks only 2.4 degrees are free, and at one block the hop alone already exceeds the budget and the ceiling is 13.6 BPS before any drift. Zero turns the drift off entirely.")
+            .defaultValue(DriftField.DEFAULT_BIAS_DEG)
+            .min(0.0)
+            .max(20.0)
+            .sliderRange(0.0, 20.0)
             .build()
         );
         crumbStop = sgGeneral.add(new BoolSetting.Builder()

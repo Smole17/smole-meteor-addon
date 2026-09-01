@@ -33,6 +33,7 @@ public final class TargetSelector {
     private final MinerExclusions exclusions;
     private final HeadDriver head;
     private final MinerDiagnostics diag;
+    private final DriftField drift;
 
     private BlockPos walkTargetTick = null;
     private boolean walkTargetTickValid = false;
@@ -56,7 +57,7 @@ public final class TargetSelector {
 
     public TargetSelector(MinerSettings cfg, BlockScanner scanner, DescentGovernor descent,
                           MinerExclusions exclusions, HeadDriver head, MinerDiagnostics diag,
-                          AscentGovernor ascent) {
+                          AscentGovernor ascent, DriftField drift) {
         this.cfg = cfg;
         this.scanner = scanner;
         this.descent = descent;
@@ -64,6 +65,7 @@ public final class TargetSelector {
         this.head = head;
         this.diag = diag;
         this.ascent = ascent;
+        this.drift = drift;
     }
 
     public void reset() {
@@ -371,6 +373,16 @@ public final class TargetSelector {
             if (pos.getY() < playerPos.getY()) {
                 costBias += (playerPos.getY() - pos.getY()) * BELOW_FEET_DEG;
             }
+            // Long-horizon drift. A one-sided penalty in the same degrees selectBest already
+            // scores in, bounded by drift-bias — so it can only reorder candidates that were
+            // already within one budget of each other, and the ceiling arithmetic holds. The
+            // direction is horizontal from the FEET, not the eye: this bends where the face
+            // advances, which is a ground-plane question, and mixing the eye's height into it
+            // would make the bias flap as the head pitches.
+            costBias += (float) drift.biasDeg(
+                pos.getX() + 0.5 - (playerPos.getX() + 0.5),
+                pos.getZ() + 0.5 - (playerPos.getZ() + 0.5),
+                cfg.driftBias.get());
             candidates.add(new SweepAimController.Candidate(
                 pos.asLong(), head.yawTo(aimPoint, pos), head.pitchTo(aimPoint), costBias, breakTicks));
         }

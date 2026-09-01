@@ -250,4 +250,41 @@ class AimCostPolicyTest {
             assertTrue(Double.isFinite(c), "range " + range);
         }
     }
+
+    // --- the drift budget against the ceiling ------------------------------
+
+    /**
+     * The inequality the whole long-horizon-drift design rests on.
+     *
+     * <p>{@code floorTicksPerBlock} is {@code max(breakTicks, hopDeg / degPerTick)}, so a
+     * one-shot mine sits at exactly one tick per block — 20 BPS — while the head's angular
+     * step stays inside one tick of travel. The drift adds at most one budget to that step,
+     * so the budget is free precisely while {@code hop + budget <= degPerTick}.
+     *
+     * <p>Shipped values: sweep-speed 500 deg/s is 25 deg/tick, and the working stand-off is
+     * three blocks.
+     */
+    @Test
+    void the_shipped_drift_budget_is_free_at_the_working_stand_off() {
+        double degPerTick = 25.0;
+        double hop = AimCostPolicy.hopDeg(3.0);
+
+        assertTrue(hop + DriftField.DEFAULT_BIAS_DEG <= degPerTick,
+            "drift budget " + DriftField.DEFAULT_BIAS_DEG + " on top of a " + hop
+                + " degree hop exceeds the head's " + degPerTick + " deg/tick");
+
+        assertEquals(1.0, AimCostPolicy.floorTicksPerBlock(1, 3.0, degPerTick), 1e-9,
+            "the undrifted ceiling was not 20 BPS to begin with");
+    }
+
+    /**
+     * And the headroom it is spending, stated so a change to either constant fails loudly
+     * rather than quietly eating throughput.
+     */
+    @Test
+    void the_free_headroom_at_the_working_stand_off_is_what_the_spec_claims() {
+        double degPerTick = 25.0;
+        double headroom = degPerTick - AimCostPolicy.hopDeg(3.0);
+        assertEquals(8.7, headroom, 0.05);
+    }
 }
