@@ -254,37 +254,44 @@ class AimCostPolicyTest {
     // --- the drift budget against the ceiling ------------------------------
 
     /**
-     * The inequality the whole long-horizon-drift design rests on.
-     *
-     * <p>{@code floorTicksPerBlock} is {@code max(breakTicks, hopDeg / degPerTick)}, so a
-     * one-shot mine sits at exactly one tick per block — 20 BPS — while the head's angular
-     * step stays inside one tick of travel. The drift adds at most one budget to that step,
-     * so the budget is free precisely while {@code hop + budget <= degPerTick}.
-     *
-     * <p>Shipped values: sweep-speed 500 deg/s is 25 deg/tick, and the working stand-off is
-     * three blocks.
+     * The number this pair replaces: the design first shipped on the claim that the head
+     * travels 25 deg/tick at the shipped {@code sweep-speed} of 500 deg/s, computed as
+     * {@code 500/20} — no cap, no stroke shape. That is not what the code computes.
+     * {@code TargetSelector#sweepDegPerTick} feeds {@link AimCostPolicy#headDegPerTick},
+     * which caps the cruise at {@code max-turn-speed} (320 shipped) and prices a stroke as a
+     * BELL, not a step, delivering only {@code 2/pi} of the peak — {@code min(500, 320) *
+     * (2/pi) / 20} is about 10.2 deg/tick, not 25. Both tests below derive the rate from
+     * {@link AimCostPolicy#headDegPerTick} at the real shipped settings rather than a
+     * literal, so a change to either default fails them loudly instead of quietly going
+     * stale the way the 25 did.
      */
     @Test
-    void the_shipped_drift_budget_is_free_at_the_working_stand_off() {
-        double degPerTick = 25.0;
+    void at_the_shipped_defaults_the_hop_alone_already_exceeds_the_heads_reach() {
+        double degPerTick = AimCostPolicy.headDegPerTick(500.0, 320.0);
         double hop = AimCostPolicy.hopDeg(3.0);
 
-        assertTrue(hop + DriftField.DEFAULT_BIAS_DEG <= degPerTick,
-            "drift budget " + DriftField.DEFAULT_BIAS_DEG + " on top of a " + hop
-                + " degree hop exceeds the head's " + degPerTick + " deg/tick");
+        assertTrue(hop > degPerTick,
+            "hop " + hop + " no longer exceeds the head's " + degPerTick
+                + " deg/tick per tick -- the free-headroom design may be back on the table");
 
-        assertEquals(1.0, AimCostPolicy.floorTicksPerBlock(1, 3.0, degPerTick), 1e-9,
-            "the undrifted ceiling was not 20 BPS to begin with");
+        assertTrue(AimCostPolicy.floorTicksPerBlock(1, 3.0, degPerTick) > 1.0,
+            "the head should already be the binding term at the working stand-off, before "
+                + "any drift is added");
     }
 
-    /**
-     * And the headroom it is spending, stated so a change to either constant fails loudly
-     * rather than quietly eating throughput.
-     */
     @Test
-    void the_free_headroom_at_the_working_stand_off_is_what_the_spec_claims() {
-        double degPerTick = 25.0;
-        double headroom = degPerTick - AimCostPolicy.hopDeg(3.0);
-        assertEquals(8.7, headroom, 0.05);
+    void the_shipped_drift_default_adds_nothing_to_the_ceiling() {
+        // True precisely because DEFAULT_BIAS_DEG is 0: there is no free band at the
+        // shipped defaults (see the previous test), so any positive default would have
+        // spent real throughput rather than costing nothing.
+        double degPerTick = AimCostPolicy.headDegPerTick(500.0, 320.0);
+        double hop = AimCostPolicy.hopDeg(3.0);
+        double undrifted = AimCostPolicy.floorTicksPerBlock(1, 3.0, degPerTick);
+        double withShippedDrift = Math.max(1.0, (hop + DriftField.DEFAULT_BIAS_DEG) / degPerTick);
+
+        assertEquals(0.0, DriftField.DEFAULT_BIAS_DEG, 0.0,
+            "this test only holds because the shipped default is zero");
+        assertEquals(undrifted, withShippedDrift, 1e-9,
+            "the shipped drift-bias default changed the ceiling");
     }
 }

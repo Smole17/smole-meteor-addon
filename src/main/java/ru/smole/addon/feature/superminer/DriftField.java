@@ -33,12 +33,24 @@ public final class DriftField {
     public static final double TAU_SEC = 180.0;
 
     /**
-     * The shipped {@code drift-bias}, in degrees. Lives here rather than in {@code
-     * MinerSettings} so the pure ceiling test can assert against the value that actually
-     * ships — {@code MinerSettings} carries Meteor types and cannot be reached from a
-     * unit test.
+     * The shipped {@code drift-bias}, in degrees — ZERO. An earlier draft of this design
+     * shipped 6.0, computed against a claim that the head travels 25 deg/tick at the shipped
+     * {@code sweep-speed} of 500 deg/s ({@code 500/20}, no cap, no stroke shape). That
+     * arithmetic was wrong: {@link AimCostPolicy#headDegPerTick} caps the cruise at {@code
+     * max-turn-speed} (320 shipped) and prices a stroke as a BELL, not a step, so it only
+     * delivers {@code 2/pi} of the peak — {@code min(500, 320) * (2/pi) / 20} is about 10.2
+     * deg/tick. A three-block stand-off's {@link AimCostPolicy#hopDeg} is about 16.3 degrees
+     * on its own, so the head is already the binding term before any drift, with roughly
+     * −6.1 degrees of headroom rather than the +8.7 the wrong arithmetic claimed. There is
+     * no free band at the shipped defaults to spend a budget from, so any positive value
+     * trades throughput for variation rather than costing nothing. The feature therefore
+     * ships inert, and an operator opts in after reading BPS against the computed ceiling —
+     * not by being opted in by a spec whose arithmetic had the sign wrong. Lives here rather
+     * than in {@code MinerSettings} so the pure ceiling test can assert against the value
+     * that actually ships — {@code MinerSettings} carries Meteor types and cannot be reached
+     * from a unit test.
      */
-    public static final double DEFAULT_BIAS_DEG = 6.0;
+    public static final double DEFAULT_BIAS_DEG = 0.0;
 
     private static final double NOISE = Math.sqrt(0.5 / TAU_SEC);
 

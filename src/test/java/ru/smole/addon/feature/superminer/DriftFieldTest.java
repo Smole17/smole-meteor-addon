@@ -169,7 +169,10 @@ class DriftFieldTest {
 
     @Test
     void the_shipped_default_is_the_one_the_settings_use() {
-        assertEquals(6.0, DriftField.DEFAULT_BIAS_DEG, 0.0);
+        // Zero, not the 6.0 an earlier draft shipped: the free-headroom arithmetic that
+        // picked 6.0 was wrong (see AimCostPolicyTest), so the feature ships inert until an
+        // operator opts in with the real ceiling in front of them.
+        assertEquals(0.0, DriftField.DEFAULT_BIAS_DEG, 0.0);
         assertEquals(180.0, DriftField.TAU_SEC, 0.0);
     }
 }
