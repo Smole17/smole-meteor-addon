@@ -39,6 +39,8 @@ public final class DescentGovernor {
     private boolean stepDwellingTick = false, stepDwellingValid = false;
     private int upperReachableTick = 0;
     private boolean upperReachableValid = false;
+    private int leftoverMaxTick = 0;
+    private boolean leftoverMaxValid = false;
 
     public DescentGovernor(MinerSettings cfg, BlockScanner scanner, BooleanSupplier mining,
                            DriftField drift) {
@@ -81,13 +83,26 @@ public final class DescentGovernor {
      * While it was a constant, three copies of a literal were harmless; now that it moves,
      * a second copy is a bug — the selector would call a layer unclear on the same tick this
      * governor called it done.
+     *
+     * <p>Memoized per tick like its five siblings below, and for the same reason plus one:
+     * {@code drift.leftover(...)} tracks {@code DriftField}'s own clock, which moves inside
+     * {@code drift.advance(...)} — and in {@code SuperMiner.onTick}, that advance sits between
+     * the diagnostics block's read of this method and {@code TargetSelector.computeUpperClear}'s
+     * read of it later the same tick. An unmemoized pass-through would let the clock cross a
+     * bucket boundary in between, so this governor's own {@link #descendNow} and the selector's
+     * {@code upperClear} would decide against two different caps within one tick — exactly the
+     * contradiction this field exists to prevent, reintroduced through call-site timing instead
+     * of the duplicate constant. Invalidated everywhere {@link #upperReachableValid} is.
      */
     public int leftoverMax() {
-        return drift.leftover(DESCEND_LEFTOVER_DRIFT_MAX);
+        if (leftoverMaxValid) return leftoverMaxTick;
+        leftoverMaxValid = true;
+        leftoverMaxTick = drift.leftover(DESCEND_LEFTOVER_DRIFT_MAX);
+        return leftoverMaxTick;
     }
 
     public void reset(int feetY) {
-        descendNowValid = cappedValid = dwellingValid = upperReachableValid = false;
+        descendNowValid = cappedValid = dwellingValid = upperReachableValid = leftoverMaxValid = false;
         stepDwellingValid = false;
         commitTicks = 0;
         commitFeetY = Integer.MIN_VALUE;
@@ -98,7 +113,7 @@ public final class DescentGovernor {
     }
 
     public void onRelocated(int feetY) {
-        descendNowValid = cappedValid = dwellingValid = upperReachableValid = false;
+        descendNowValid = cappedValid = dwellingValid = upperReachableValid = leftoverMaxValid = false;
         stepDwellingValid = false;
         commitTicks = 0;
         commitFeetY = feetY;
@@ -113,7 +128,7 @@ public final class DescentGovernor {
     }
 
     public void tick() {
-        descendNowValid = cappedValid = dwellingValid = upperReachableValid = false;
+        descendNowValid = cappedValid = dwellingValid = upperReachableValid = leftoverMaxValid = false;
         stepDwellingValid = false;
         if (mc.player == null) return;
 

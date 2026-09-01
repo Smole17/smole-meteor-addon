@@ -112,9 +112,13 @@ public final class TargetSelector {
      * and ascent-spared blocks are therefore not work, which is also what keeps this from
      * wedging the miner in a pocket it has already given up on.
      *
-     * <p>Compared against {@code descend-leftover-max} rather than against zero: that setting
-     * already says how many still-reachable blocks at or above the feet may be written off
-     * before digging down, and its default of 0 is exactly the reported rule.
+     * <p>Compared against {@link DescentGovernor#leftoverMax()} rather than against zero: that
+     * threshold drifts 0..3 with the shared drift field, and reading it here — the same
+     * accessor {@code descent}'s own descent decision reads — is what keeps this call and that
+     * decision agreeing on how many still-reachable blocks at or above the feet may be written
+     * off before digging down. At its floor of 0 this still reproduces the reported rule
+     * exactly; above it, a leftover the miner would otherwise walk back for is one the governor
+     * is already willing to go down past.
      *
      * <p>Memoized per tick — {@link #stanceAllows} is asked once per scanned block, so this
      * must be one pass over the scan set per tick, not one per candidate.
