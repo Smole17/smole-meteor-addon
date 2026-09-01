@@ -89,7 +89,7 @@ public class SuperMiner extends Module {
     final DriftField drift = new DriftField(new Random());
 
     final DescentGovernor descent = new DescentGovernor(cfg, scanner,
-        () -> this.stateMachine.state() == MinerState.MINING);
+        () -> this.stateMachine.state() == MinerState.MINING, drift);
 
     final MinerExclusions exclusions = new MinerExclusions();
 
@@ -459,6 +459,7 @@ public class SuperMiner extends Module {
 
         if (cfg.diagnostics.get() && mc.player != null) {
             diag.descUpper = descent.upperReachableCount();
+            diag.descLeftoverCap = descent.leftoverMax();
             if (descent.descendNow()) diag.descNowTicks++;
             int feetY = mc.player.blockPosition().getY();
             int atLevel = 0;

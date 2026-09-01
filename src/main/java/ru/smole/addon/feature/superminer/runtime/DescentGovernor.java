@@ -6,6 +6,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.world.phys.Vec3;
 import ru.smole.addon.feature.superminer.BlockReachPolicy;
 import ru.smole.addon.feature.superminer.*;
+import ru.smole.addon.feature.superminer.DriftField;
 
 import java.util.function.BooleanSupplier;
 
@@ -18,6 +19,7 @@ public final class DescentGovernor {
     private final MinerSettings cfg;
     private final BlockScanner scanner;
     private final BooleanSupplier mining;
+    private final DriftField drift;
     private BooleanSupplier ascending = () -> false;
     private BooleanSupplier walkHolding = () -> false;
 
@@ -38,10 +40,12 @@ public final class DescentGovernor {
     private int upperReachableTick = 0;
     private boolean upperReachableValid = false;
 
-    public DescentGovernor(MinerSettings cfg, BlockScanner scanner, BooleanSupplier mining) {
+    public DescentGovernor(MinerSettings cfg, BlockScanner scanner, BooleanSupplier mining,
+                           DriftField drift) {
         this.cfg = cfg;
         this.scanner = scanner;
         this.mining = mining;
+        this.drift = drift;
     }
 
     public void bindAscent(BooleanSupplier ascending) {
@@ -56,14 +60,30 @@ public final class DescentGovernor {
         return walkHolding.getAsBoolean();
     }
 
-    /** Was a setting. Blocks that may be left on a layer before the descent is allowed. */
-    public static final int DESCEND_LEFTOVER_MAX = 0;
-
     /** Was a setting. Ticks a layer is held before the descent may take it. */
     public static final int LAYER_DWELL_TICKS = 60;
 
-    private int leftoverMax() {
-        return DESCEND_LEFTOVER_MAX;
+    /**
+     * The most reachable blocks the miner may leave above it before going down.
+     *
+     * <p>This was the constant 0, and 0 is why every layer came out planed flat — the miner
+     * descended only when nothing reachable remained. A drifting threshold is what makes the
+     * excavation stop looking machined, and three is the ceiling because a leftover the miner
+     * can still see from the layer below is one it collects on the way past; a larger one is
+     * not variation, it is a second pass, and the walk back is the one cost in this design
+     * the angular budget does not cover.
+     */
+    public static final int DESCEND_LEFTOVER_DRIFT_MAX = 3;
+
+    /**
+     * Public because it is read in three places and they must agree: this governor's own
+     * descent decision, {@code TargetSelector.computeUpperClear}, and the diagnostics census.
+     * While it was a constant, three copies of a literal were harmless; now that it moves,
+     * a second copy is a bug — the selector would call a layer unclear on the same tick this
+     * governor called it done.
+     */
+    public int leftoverMax() {
+        return drift.leftover(DESCEND_LEFTOVER_DRIFT_MAX);
     }
 
     public void reset(int feetY) {

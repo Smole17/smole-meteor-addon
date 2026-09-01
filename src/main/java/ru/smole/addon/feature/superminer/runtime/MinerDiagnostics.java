@@ -213,7 +213,7 @@ public final class MinerDiagnostics {
     public boolean strandDestScan = false;
     public int paceHolds = 0, paceHoldTicks = 0;
     public String volProfile = null;
-    public int descUpper = -1, descLevel = 0, descNowTicks = 0;
+    public int descUpper = -1, descLevel = 0, descNowTicks = 0, descLeftoverCap = 0;
     public double strandAnchorDist = -1;
     public boolean strandStalled = false;
     public int aimxSeen = 0, aimxStuck = 0, aimxStance = 0, aimxStep = 0, aimxRange = 0,
@@ -558,7 +558,7 @@ public final class MinerDiagnostics {
                 : "")
             + (descUpper >= 0
                 ? String.format(" dsc u%d/%d now%d lvl%d",
-                    descUpper, DescentGovernor.DESCEND_LEFTOVER_MAX, descNowTicks, descLevel)
+                    descUpper, descLeftoverCap, descNowTicks, descLevel)
                 : "")
             + (aimxTicks > 0
                 ? " aimx" + aimxTicks + "/" + aimxSeen
@@ -768,6 +768,7 @@ public final class MinerDiagnostics {
         paceHolds = paceHoldTicks = 0;
         strandAnchorDist = -1;
         descUpper = -1;
+        descLeftoverCap = 0;
         descLevel = 0;
         descNowTicks = 0;
         strandStalled = false;

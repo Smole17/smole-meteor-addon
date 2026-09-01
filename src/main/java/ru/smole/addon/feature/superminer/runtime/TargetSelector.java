@@ -133,7 +133,7 @@ public final class TargetSelector {
         BlockPos playerPos = mc.player.blockPosition();
         double rangeSq = cfg.range.get() * cfg.range.get();
 
-        int cap = DescentGovernor.DESCEND_LEFTOVER_MAX;
+        int cap = descent.leftoverMax();
         int n = 0;
         for (BlockPos pos : scanner.blocks) {
             if (pos.getY() < playerPos.getY()) continue;
