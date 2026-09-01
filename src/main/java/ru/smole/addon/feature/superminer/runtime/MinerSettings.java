@@ -18,6 +18,7 @@ import meteordevelopment.meteorclient.utils.misc.Keybind;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.block.Block;
 import ru.smole.addon.feature.superminer.AimCorrection;
+import ru.smole.addon.feature.superminer.DriftField;
 import ru.smole.addon.feature.superminer.ListMode;
 import ru.smole.addon.feature.superminer.MineMode;
 import ru.smole.addon.feature.superminer.RotationMode;
@@ -44,6 +45,8 @@ public final class MinerSettings {
     public final Setting<Boolean> debugObserveManual;
     public final Setting<Double> range;
     public final Setting<Double> searchRange;
+    public final Setting<Double> driftBias;
+    public final Setting<Integer> driftLeftover;
     public final Setting<Integer> scanHeight;
     public final Setting<Boolean> autoTool;
     public final Setting<Boolean> packetBreak;
@@ -133,6 +136,26 @@ public final class MinerSettings {
             .name("sweep-correction")
             .description("Sweep mode: how hard the head holds a target. Focused is what ships - a block the glide cannot take in passing (smaller than the arrival tolerance, or slower than one tick) is latched until it breaks. Free never latches: the head follows the chain and takes whatever it crosses, which is faster on a mine that one-shots and loses every slow block on one that does not. Targeted latches like Focused and additionally stills the humaniser whenever break progress is held.")
             .defaultValue(AimCorrection.Focused)
+            .visible(() -> mineMode.get() == MineMode.Sweep)
+            .build()
+        );
+        driftBias = sgRotation.add(new DoubleSetting.Builder()
+            .name("drift-bias")
+            .description("Degrees of extra head travel per block the miner may spend on picking a block that is not strictly the cheapest. It buys variation over MINUTES: a preference direction drifts on a three-minute time constant, so the face advances on a heading that wanders instead of an axis, layers come out ragged instead of planed, and two sessions on the same geometry do not dig the same hole. There IS a free band to spend it from, and it is worth knowing where the edges are. A hop from one block to the next on the same face is small -- 16.3 degrees at a three-block stand-off -- and a turn that small opens no eased stroke and hits no cap, so the head crosses it at the flat sweep-speed, 25 degrees a tick at the shipped 500 (this is the same fact sweep-speed states as \"Not limited by max-turn-speed\"). That leaves about 8.7 degrees before the turn costs a whole extra tick per block, and about 18.7 before it would cross the 35-degree threshold where a stroke starts easing and the head slows down instead. Standing closer eats the band fast, because a nearer block subtends a wider angle: at two blocks only 2.4 degrees are free, and at one block the hop alone is already over budget. It defaults to 0 anyway, and not because the band is imaginary -- because nobody has MEASURED it in the field, and the arithmetic behind it has been got wrong twice on paper. Raise it with the diagnostics on: read BPS against their own computed ceiling at 0, raise it, read again. Zero turns the drift off entirely and reproduces the old block ordering exactly.")
+            .defaultValue(DriftField.DEFAULT_BIAS_DEG)
+            .min(0.0)
+            .max(20.0)
+            .sliderRange(0.0, 20.0)
+            .visible(() -> mineMode.get() == MineMode.Sweep)
+            .build()
+        );
+        driftLeftover = sgRotation.add(new IntSetting.Builder()
+            .name("drift-leftover")
+            .description("How many still-reachable blocks above the miner it may leave behind before it digs down. 0 is the old behaviour exactly -- the miner descends only once nothing reachable remains above it, so every layer comes out planed flat, and that is why an excavation reads as machined from the surface down. Above 0 the threshold itself drifts, on the same three-minute clock as drift-bias: a stretch of mining leaves a couple of blocks standing, the next clears the layer completely, and the shape stops repeating. What it costs is the one cost the angular budget does NOT cover -- a leftover is collected on a later pass, and the walk back up is real travel that no ceiling arithmetic pays for. Three is the ceiling because a block still visible from the layer below is one the miner picks up on the way past; more than that is not variation, it is a second excavation. Defaults to 0 so the walk-back cost is opted into deliberately, after watching what it does to blocks per second, rather than shipped on by a guess.")
+            .defaultValue(0)
+            .min(0)
+            .max(DescentGovernor.DESCEND_LEFTOVER_DRIFT_MAX)
+            .sliderRange(0, DescentGovernor.DESCEND_LEFTOVER_DRIFT_MAX)
             .visible(() -> mineMode.get() == MineMode.Sweep)
             .build()
         );

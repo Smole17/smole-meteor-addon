@@ -250,4 +250,99 @@ class AimCostPolicyTest {
             assertTrue(Double.isFinite(c), "range " + range);
         }
     }
+
+    // --- the drift budget against the ceiling ------------------------------
+
+    /**
+     * What the drift budget is actually spent on, and why it is NOT priced by
+     * {@link AimCostPolicy#headDegPerTick}.
+     *
+     * <p>The budget buys ordinary block-to-block hops across a mining face, and a hop at the
+     * working stand-off is 16.3 degrees. Three gates decide the head's rate at that size, and
+     * all three were read to settle this:
+     *
+     * <ul>
+     *   <li>{@code SweepRetargetPolicy.MIN_STROKE_DEG = 35} ({@code :43}).
+     *       {@code HeadDriver.beginRetarget} ({@code :369}) returns early unless
+     *       {@code retargets(strokeDeg)}, so below 35 degrees NO bell profile is opened and
+     *       the {@code 2/PI} factor never applies.</li>
+     *   <li>{@code MinerStateMachine.SWEEP_MAX_STROKE_DEG = 50} ({@code :30}).
+     *       {@code sweepStepSpeed} ({@code :944}) takes
+     *       {@code min(sweep-speed, max-turn-speed)} only when the turn EXCEEDS 50; below it
+     *       the cruise is {@code sweep-speed}, uncapped — which is what that setting's own
+     *       description means by "Not limited by max-turn-speed."</li>
+     *   <li>{@code HeadDriver.retargetStep} ({@code :408-411}) with no stroke in flight
+     *       returns {@code cruiseDegPerSec * dtSec} — the flat rate, nothing else.</li>
+     * </ul>
+     *
+     * <p>16.26 &lt; 35 &lt; 50, so the head crosses a face hop at {@code sweep-speed / 20} =
+     * 25 deg/tick and the free band is 8.7 degrees. {@link AimCostPolicy#headDegPerTick}
+     * prices a RETARGET STROKE — a crossing of 35 degrees or more, where the bell and the cap
+     * both bite — and returns 10.19 at the same settings. Two drafts of this design got the
+     * number wrong: the first asserted 25 with no reason given, the second "corrected" it to
+     * 10.19 by reaching for the wrong function. The field data discriminates, and these tests
+     * pin the inequalities the band actually rests on rather than a rate.
+     */
+    @Test
+    @DisplayName("a hop across the face is too small to open a retarget stroke")
+    void theFaceHopNeverOpensABell() {
+        // The inequality the whole free band rests on. If anyone lowers MIN_STROKE_DEG under
+        // the hop, every block-to-block step starts easing and the head loses the 2/PI the
+        // budget was computed without.
+        double hop = AimCostPolicy.hopDeg(3.0);
+        assertEquals(16.26, hop, 0.01, "a block one step away at three blocks");
+        assertTrue(hop < SweepRetargetPolicy.MIN_STROKE_DEG,
+            "hop " + hop + " now reaches MIN_STROKE_DEG " + SweepRetargetPolicy.MIN_STROKE_DEG
+                + " -- face hops would open a bell, and the drift budget's arithmetic changes");
+        // And still under the cap's own, higher threshold, so the cruise stays sweep-speed's.
+        assertTrue(hop < 50.0, "hop " + hop + " now reaches SWEEP_MAX_STROKE_DEG");
+    }
+
+    /**
+     * The shipped {@code sweep-speed}, mirrored. A pure test cannot reach {@code MinerSettings}
+     * — it carries Meteor types — so this literal has to track the {@code .defaultValue(500.0)}
+     * beside {@code .name("sweep-speed")} by hand.
+     */
+    private static final double SHIPPED_SWEEP_SPEED = 500.0;
+
+    @Test
+    @DisplayName("the free band at the working stand-off is about nine degrees")
+    void theFreeBandIsAboutNineDegrees() {
+        double flatDegPerTick = SHIPPED_SWEEP_SPEED / 20.0;
+        assertEquals(25.0, flatDegPerTick, 1e-9,
+            "sweep-speed's default moved; the free band below is no longer 8.7 degrees");
+
+        double band = flatDegPerTick - AimCostPolicy.hopDeg(3.0);
+        assertEquals(8.7, band, 0.05, "degrees of turn free before a hop costs a second tick");
+
+        // Which is the same statement as: the head is NOT the binding term at the working
+        // stand-off. A one-shot block there costs one tick, so the ceiling is 20 BPS.
+        assertEquals(1.0, AimCostPolicy.floorTicksPerBlock(1, 3.0, flatDegPerTick), 1e-9);
+        assertEquals(20.0, 20.0 / AimCostPolicy.floorTicksPerBlock(1, 3.0, flatDegPerTick), 1e-9);
+
+        // The other, looser bound: past this the turn opens a bell and SLOWS the head, which
+        // is the cost that actually matters. It is not the binding one at three blocks.
+        double bellBand = SweepRetargetPolicy.MIN_STROKE_DEG - AimCostPolicy.hopDeg(3.0);
+        assertEquals(18.7, bellBand, 0.05);
+        assertTrue(band < bellBand, "the one-tick bound is the binding one at three blocks");
+    }
+
+    @Test
+    @DisplayName("the shipped drift default sits inside the free band")
+    void theShippedDriftDefaultIsInsideTheBand() {
+        double band = SHIPPED_SWEEP_SPEED / 20.0 - AimCostPolicy.hopDeg(3.0);
+        assertTrue(DriftField.DEFAULT_BIAS_DEG >= 0.0,
+            "the bias is one-sided; a negative default would be a discount");
+        assertTrue(DriftField.DEFAULT_BIAS_DEG <= band,
+            "the shipped drift-bias of " + DriftField.DEFAULT_BIAS_DEG
+                + " spends past the " + band + " degree free band and would cost throughput");
+
+        // It ships at 0, so the ceiling is untouched -- not because there is no band, but
+        // because the band has never been measured in the field. See DriftField.
+        assertEquals(0.0, DriftField.DEFAULT_BIAS_DEG, 0.0);
+        double degPerTick = SHIPPED_SWEEP_SPEED / 20.0;
+        assertEquals(AimCostPolicy.floorTicksPerBlock(1, 3.0, degPerTick),
+            Math.max(1.0, (AimCostPolicy.hopDeg(3.0) + DriftField.DEFAULT_BIAS_DEG) / degPerTick),
+            1e-9, "the shipped drift-bias default changed the ceiling");
+    }
 }

@@ -33,6 +33,7 @@ public final class TargetSelector {
     private final MinerExclusions exclusions;
     private final HeadDriver head;
     private final MinerDiagnostics diag;
+    private final DriftField drift;
 
     private BlockPos walkTargetTick = null;
     private boolean walkTargetTickValid = false;
@@ -56,7 +57,7 @@ public final class TargetSelector {
 
     public TargetSelector(MinerSettings cfg, BlockScanner scanner, DescentGovernor descent,
                           MinerExclusions exclusions, HeadDriver head, MinerDiagnostics diag,
-                          AscentGovernor ascent) {
+                          AscentGovernor ascent, DriftField drift) {
         this.cfg = cfg;
         this.scanner = scanner;
         this.descent = descent;
@@ -64,6 +65,7 @@ public final class TargetSelector {
         this.head = head;
         this.diag = diag;
         this.ascent = ascent;
+        this.drift = drift;
     }
 
     public void reset() {
@@ -110,9 +112,13 @@ public final class TargetSelector {
      * and ascent-spared blocks are therefore not work, which is also what keeps this from
      * wedging the miner in a pocket it has already given up on.
      *
-     * <p>Compared against {@code descend-leftover-max} rather than against zero: that setting
-     * already says how many still-reachable blocks at or above the feet may be written off
-     * before digging down, and its default of 0 is exactly the reported rule.
+     * <p>Compared against {@link DescentGovernor#leftoverMax()} rather than against zero: that
+     * threshold drifts 0..3 with the shared drift field, and reading it here — the same
+     * accessor {@code descent}'s own descent decision reads — is what keeps this call and that
+     * decision agreeing on how many still-reachable blocks at or above the feet may be written
+     * off before digging down. At its floor of 0 this still reproduces the reported rule
+     * exactly; above it, a leftover the miner would otherwise walk back for is one the governor
+     * is already willing to go down past.
      *
      * <p>Memoized per tick — {@link #stanceAllows} is asked once per scanned block, so this
      * must be one pass over the scan set per tick, not one per candidate.
@@ -131,7 +137,7 @@ public final class TargetSelector {
         BlockPos playerPos = mc.player.blockPosition();
         double rangeSq = cfg.range.get() * cfg.range.get();
 
-        int cap = DescentGovernor.DESCEND_LEFTOVER_MAX;
+        int cap = descent.leftoverMax();
         int n = 0;
         for (BlockPos pos : scanner.blocks) {
             if (pos.getY() < playerPos.getY()) continue;
@@ -371,6 +377,16 @@ public final class TargetSelector {
             if (pos.getY() < playerPos.getY()) {
                 costBias += (playerPos.getY() - pos.getY()) * BELOW_FEET_DEG;
             }
+            // Long-horizon drift. A one-sided penalty in the same degrees selectBest already
+            // scores in, bounded by drift-bias — so it can only reorder candidates that were
+            // already within one budget of each other, and the ceiling arithmetic holds. The
+            // direction is horizontal from the FEET, not the eye: this bends where the face
+            // advances, which is a ground-plane question, and mixing the eye's height into it
+            // would make the bias flap as the head pitches.
+            costBias += (float) drift.biasDeg(
+                pos.getX() - playerPos.getX(),
+                pos.getZ() - playerPos.getZ(),
+                cfg.driftBias.get());
             candidates.add(new SweepAimController.Candidate(
                 pos.asLong(), head.yawTo(aimPoint, pos), head.pitchTo(aimPoint), costBias, breakTicks));
         }

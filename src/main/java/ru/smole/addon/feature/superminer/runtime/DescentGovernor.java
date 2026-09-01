@@ -6,6 +6,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.world.phys.Vec3;
 import ru.smole.addon.feature.superminer.BlockReachPolicy;
 import ru.smole.addon.feature.superminer.*;
+import ru.smole.addon.feature.superminer.DriftField;
 
 import java.util.function.BooleanSupplier;
 
@@ -18,6 +19,7 @@ public final class DescentGovernor {
     private final MinerSettings cfg;
     private final BlockScanner scanner;
     private final BooleanSupplier mining;
+    private final DriftField drift;
     private BooleanSupplier ascending = () -> false;
     private BooleanSupplier walkHolding = () -> false;
 
@@ -37,11 +39,15 @@ public final class DescentGovernor {
     private boolean stepDwellingTick = false, stepDwellingValid = false;
     private int upperReachableTick = 0;
     private boolean upperReachableValid = false;
+    private int leftoverMaxTick = 0;
+    private boolean leftoverMaxValid = false;
 
-    public DescentGovernor(MinerSettings cfg, BlockScanner scanner, BooleanSupplier mining) {
+    public DescentGovernor(MinerSettings cfg, BlockScanner scanner, BooleanSupplier mining,
+                           DriftField drift) {
         this.cfg = cfg;
         this.scanner = scanner;
         this.mining = mining;
+        this.drift = drift;
     }
 
     public void bindAscent(BooleanSupplier ascending) {
@@ -56,18 +62,47 @@ public final class DescentGovernor {
         return walkHolding.getAsBoolean();
     }
 
-    /** Was a setting. Blocks that may be left on a layer before the descent is allowed. */
-    public static final int DESCEND_LEFTOVER_MAX = 0;
-
     /** Was a setting. Ticks a layer is held before the descent may take it. */
     public static final int LAYER_DWELL_TICKS = 60;
 
-    private int leftoverMax() {
-        return DESCEND_LEFTOVER_MAX;
+    /**
+     * The ceiling on {@code drift-leftover}, and the only thing this constant is now — the
+     * live value is the setting, which defaults to 0.
+     *
+     * <p>Three, because a leftover the miner can still see from the layer below is one it
+     * collects on the way past; a larger one is not variation, it is a second pass, and the
+     * walk back is the one cost in this design the angular budget does not cover. That cost
+     * is why the setting ships at 0 rather than at this bound: 0 is the old behaviour, where
+     * the miner descends only when nothing reachable remains above and every layer comes out
+     * planed flat.
+     */
+    public static final int DESCEND_LEFTOVER_DRIFT_MAX = 3;
+
+    /**
+     * Public because it is read in three places and they must agree: this governor's own
+     * descent decision, {@code TargetSelector.computeUpperClear}, and the diagnostics census.
+     * While it was a constant, three copies of a literal were harmless; now that it moves,
+     * a second copy is a bug — the selector would call a layer unclear on the same tick this
+     * governor called it done.
+     *
+     * <p>Memoized per tick like its five siblings below. It used to be memoized for a second
+     * and stronger reason — {@code drift.leftover(...)} reads {@code DriftField}'s clock, and
+     * that clock's {@code advance} once sat in the MIDDLE of {@code SuperMiner.onTick},
+     * between two readers of this method, so an unmemoized pass-through could hand out two
+     * different caps within one tick. The advance now runs before {@code descent.tick()} and
+     * therefore before every reader, so the whole tick sees one drift state by construction
+     * and this memo is back to being what its siblings are: one evaluation instead of three.
+     * Invalidated everywhere {@link #upperReachableValid} is.
+     */
+    public int leftoverMax() {
+        if (leftoverMaxValid) return leftoverMaxTick;
+        leftoverMaxValid = true;
+        leftoverMaxTick = drift.leftover(cfg.driftLeftover.get());
+        return leftoverMaxTick;
     }
 
     public void reset(int feetY) {
-        descendNowValid = cappedValid = dwellingValid = upperReachableValid = false;
+        descendNowValid = cappedValid = dwellingValid = upperReachableValid = leftoverMaxValid = false;
         stepDwellingValid = false;
         commitTicks = 0;
         commitFeetY = Integer.MIN_VALUE;
@@ -78,7 +113,7 @@ public final class DescentGovernor {
     }
 
     public void onRelocated(int feetY) {
-        descendNowValid = cappedValid = dwellingValid = upperReachableValid = false;
+        descendNowValid = cappedValid = dwellingValid = upperReachableValid = leftoverMaxValid = false;
         stepDwellingValid = false;
         commitTicks = 0;
         commitFeetY = feetY;
@@ -93,7 +128,7 @@ public final class DescentGovernor {
     }
 
     public void tick() {
-        descendNowValid = cappedValid = dwellingValid = upperReachableValid = false;
+        descendNowValid = cappedValid = dwellingValid = upperReachableValid = leftoverMaxValid = false;
         stepDwellingValid = false;
         if (mc.player == null) return;
 
