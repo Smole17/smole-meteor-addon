@@ -51,12 +51,15 @@ throughput ceiling is computed in.
 ```
  DriftField (pure)                 Ornstein-Uhlenbeck, tau in MINUTES
    │                               bounded to a unit preference vector
-   ├──► TargetSelector:369         costBias += -dot(pref, dirToBlock) * budgetDeg
-   │      │                        reorders near-equals only; bound = the guarantee
+   ├──► TargetSelector:386         costBias += (1 - dot(pref, dirToBlock)) * 0.5 * budgetDeg
+   │      │                        ONE-SIDED: a penalty in [0, budgetDeg], never a discount,
+   │      │                        so two candidates differ by at most one budget and the
+   │      │                        ceiling arithmetic holds. Two-sided would spread 2B.
    │      └──► SweepAimController.selectBest   score = turnDeg + costBias
    │
-   └──► DescentGovernor.leftoverMax()          0  ->  a drifting small integer
+   └──► DescentGovernor.leftoverMax()          0  ->  a drifting 0..drift-leftover
                                                layers stop coming out perfectly clean
+                                               (drift-leftover ships at 0: still clean)
 ```
 
 Two consumers, one noise source, and both consumers take their value in a unit
@@ -79,49 +82,84 @@ control of the Y axis — which the scalar channel already owns.
 The field advances on the client tick and is seeded per activation, so two
 sessions on the same geometry do not walk the same path.
 
-## The budget, and what makes it a guarantee — CORRECTED 2026-09-01
+## The budget, and what makes it a guarantee — CORRECTED TWICE, 2026-09-01
 
-> **The arithmetic below was wrong, and the correction inverts its conclusion.** It is kept
-> because the shape of the reasoning still holds and because a spec that quietly edits its own
-> numbers teaches nobody anything. Read the correction first.
+> **Two drafts of this section got the head's per-tick travel wrong, and the second was the
+> "correction" of the first.** Both are recorded below, in order, because a spec that quietly
+> edits its own numbers teaches nobody anything — and because the failure mode here is a third
+> wrong version. Read all three parts.
 
-**What was claimed.** That the head travels `sweep-speed / 20` = 25 degrees per tick, that
-`hopDeg(3.0)` of 16.3 degrees therefore leaves 8.7 degrees free, and that a 6.0-degree budget
-sits inside that band and costs nothing.
+**Draft 1 — what was claimed.** That the head travels `sweep-speed / 20` = 25 degrees per tick,
+that `hopDeg(3.0)` of 16.26 degrees therefore leaves 8.7 degrees free, and that a 6.0-degree
+budget sits inside that band and costs nothing. **This conclusion was right.** What was wrong
+with it is that it stated no reason: no gate, no threshold, no code site. A number nobody can
+check is a number the next reader will "correct", and that is exactly what happened.
 
-**What is true.** `TargetSelector.sweepDegPerTick()` calls `AimCostPolicy.headDegPerTick`, which
-is not `sweep-speed / 20`:
+**Draft 2 — the correction that inverted a right answer.** It found
+`TargetSelector.sweepDegPerTick()` calling `AimCostPolicy.headDegPerTick`:
 
 ```java
 headDegPerTick(sweep, maxTurn) = min(sweep, maxTurn) * (2 / PI) / 20
 ```
 
-It caps the cruise at `max-turn-speed` — default 320, not 500 — and applies the `2/PI` factor a
-bell-shaped stroke costs. At the shipped defaults that is **10.19 degrees per tick, not 25**.
+— the cruise capped at `max-turn-speed` (320, not 500) and the `2/PI` a bell-shaped stroke
+costs, giving **10.19 deg/tick**. Against a 16.26-degree hop that makes the headroom **negative,
+about −6.1 degrees**, so the draft concluded there was no free band at all and that the whole
+mechanism trades throughput for variation. It also read the measured field data as
+non-discriminating, which it is not: `AimCostPolicy`'s own record of a rose_bush mine at **19.7
+BPS measured** is flatly impossible under 10.19 deg/tick, which caps that mine between 9 and 13
+BPS depending on the stand-off taken. The operator's logged 1.036 breaks per mining tick says the
+same thing — 10.19 puts the floor at 1.596 ticks per block.
 
-Against `hopDeg(3.0)` of 16.26 degrees the headroom is therefore **negative — about −6.1
-degrees**. The head is already the binding term before any drift is added, and the modelled
-ceiling at those settings is 12.5 BPS rather than 20. The 6.0-degree budget this spec shipped
-would have taken it to 9.2 BPS: a 27% cost, not zero.
+**What is actually true.** `headDegPerTick` prices a RETARGET STROKE, and the budget is not spent
+on retargets. It is spent on ordinary block-to-block hops across a mining face, and three gates
+decide the head's rate at that size:
 
-**And the right number is not currently knowable from inside the repo.** `AimCostPolicy`'s own
-javadoc worked example back-solves to `degPerTick = 45.3` — that is `900/20`, with neither the
-cap nor the `2/PI` — while `headDegPerTick(900, 320)` returns 10.19 for the same inputs. The
-model's calibration prose and its function disagree by 4.4x. Measured field data of 1.036 breaks
-per mining tick is impossible under 10.19, which predicts 1.596 as the floor. So 25 is wrong,
-and 10.19 and 45.3 are both unproven.
+- `SweepRetargetPolicy.MIN_STROKE_DEG = 35f` (`SweepRetargetPolicy.java:43`).
+  `HeadDriver.beginRetarget` (`HeadDriver.java:369`) returns early unless `retargets(strokeDeg)`
+  — i.e. unless the stroke is 35 degrees or more. **Below 35 no bell profile is opened, so the
+  `2/PI` factor never applies.**
+- `MinerStateMachine.SWEEP_MAX_STROKE_DEG = 50f` (`MinerStateMachine.java:30`). `sweepStepSpeed`
+  (`:944`) caps the cruise to `min(sweep-speed, max-turn-speed)` **only when `turn > 50`**. Below
+  50 the cruise is `cfg.sweepSpeed.get()`, uncapped — which is what `sweep-speed`'s own
+  description has always meant by "Not limited by max-turn-speed."
+- `HeadDriver.retargetStep` (`HeadDriver.java:408-411`) with no stroke in flight returns
+  `cruiseDegPerSec * dtSec` — the constant rate, nothing else.
 
-**What ships instead.** `drift-bias` defaults to **0.0**, and the mechanism is inert until an
-operator turns it on. That is the only choice that honours this spec's binding constraint — the
-ceiling is not to be crossed — when its own arithmetic cannot be trusted. The knob is in degrees
-of extra head travel per block, its description states the real formula and the real numbers, and
-raising it trades throughput for variation at a rate only a measured session can settle.
+`hopDeg(3.0)` = **16.26 degrees**, and 16.26 < 35 < 50. So for the motion this feature actually
+spends against, **the head travels `sweep-speed / 20` = 25 degrees per tick**, and the free band
+at a three-block stand-off is `25 − 16.26` = **8.7 degrees**. Draft 1's numbers, with the reason
+it never gave.
 
-`AimCostPolicyTest` pins this: both tests derive the rate from `AimCostPolicy.headDegPerTick`
-at the shipped defaults rather than any literal, and assert the surprising fact rather than the
-comfortable one — that the hop already exceeds the head's per-tick reach.
+`AimCostPolicy`'s own javadoc worked example agrees and always did: it back-solves to
+`degPerTick = 45.3`, which is `900/20` at the sweep speed that session ran — the flat rate, with
+neither the cap nor the `2/PI`. The calibration prose and `headDegPerTick` disagree by 4.4x
+because they describe two different motions. Reconciling them is separate work and is
+deliberately not attempted here.
 
-Re-deriving the ceiling model is separate work and is deliberately not attempted here.
+### The constraint to state
+
+```
+budgetDeg <= min( SweepRetargetPolicy.MIN_STROKE_DEG - hopDeg(dist),   // 35 - 16.26 = 18.7
+                  sweepSpeed / 20                    - hopDeg(dist) )  // 25 - 16.26 =  8.7
+```
+
+The first term keeps the turn under the threshold that would open a bell — a bell SLOWS the head
+by `2/PI`, so crossing it is what would actually cost throughput. The second keeps the turn
+inside one tick of travel, so `floorTicksPerBlock` stays at 1 and a one-shot block still costs one
+tick. At a three-block stand-off the second binds, at **8.7 degrees**.
+
+**What ships.** `drift-bias` defaults to **0.0** all the same. The band is real; it has simply
+never been MEASURED in the field, and this spec's arithmetic for it has now been wrong on paper
+twice. Shipping a computed default off a third derivation nobody has checked against a session is
+the mistake this section exists to stop repeating. The knob is in degrees of extra head travel per
+block, its description states the real mechanism and the real thresholds, and an operator opts in
+with BPS-against-ceiling in front of them.
+
+`AimCostPolicyTest` pins the inequalities rather than the rate: that `hopDeg(3.0)` stays under
+`MIN_STROKE_DEG`, that `sweepSpeed/20 - hopDeg(3.0)` is 8.7, and that the shipped
+`DEFAULT_BIAS_DEG` is inside that band. Move the threshold or the `sweep-speed` default and they
+go red.
 
 ## The drifting descent threshold
 
@@ -136,10 +174,14 @@ already built and exercised: `AscentGovernor` exists precisely to go back up, an
 (`DescentGovernor:210`, `:286`). Nothing new is introduced; a constant becomes a
 variable in a comparison that already runs.
 
-The drift is bounded to **0..3 blocks**. Three because a leftover the miner can
-still see from the layer below is one it collects on the way past; a larger one
-is not chaos but a second pass, and the walk back is the single cost in this
-design that the free angular budget does not cover.
+The drift is bounded to **0..`drift-leftover`**, and `drift-leftover` is a setting
+with a hard ceiling of 3 and a **default of 0**. Three, because a leftover the
+miner can still see from the layer below is one it collects on the way past; a
+larger one is not chaos but a second pass. Zero by default, because that walk back
+is the single cost in this design the free angular budget does not cover — and an
+unbounded cost has no business shipping on while the bounded one ships inert.
+`DriftFieldTest.a_leftover_bound_of_zero_is_the_old_behaviour` proves 0 reproduces
+the planed-flat layers exactly, so the off state costs no second branch.
 
 ## Testing
 
@@ -148,11 +190,13 @@ design that the free angular budget does not cover.
   breached by an unlucky draw. Plus mean reversion, that the correlation time is
   the one configured (successive samples correlate over minutes and decorrelate
   beyond), and that two seeds diverge.
-- **Two ceiling tests on `AimCostPolicy`** — they derive the rate from
-  `AimCostPolicy.headDegPerTick(500.0, 320.0)`, never a literal, and assert that at
-  the shipped defaults the hop ALREADY exceeds the head's per-tick reach, and that
-  the shipped `DEFAULT_BIAS_DEG` of 0 leaves the ceiling untouched. Both go red if
-  the rate formula is reverted or the default is raised.
+- **Three budget tests on `AimCostPolicy`** — they assert the INEQUALITIES the free
+  band rests on rather than a rate, since a rate is what has been mis-derived twice:
+  that `hopDeg(3.0)` stays under `SweepRetargetPolicy.MIN_STROKE_DEG`, so a face hop
+  never opens a bell; that `sweepSpeed/20 - hopDeg(3.0)` is 8.7 degrees, so a change
+  to the `sweep-speed` default fails loudly; and that the shipped `DEFAULT_BIAS_DEG`
+  sits inside that band. Their group javadoc records that `headDegPerTick` is the
+  wrong function here and why, so the next reader repeats neither mistake.
 - Regression: `RotationJitterTest`, `AimCostPolicyTest`, `LayerDwellPolicyTest`,
   `DescentDepthPolicyTest` and the sweep suites stay green.
 - Measurement in the field: BPS against the computed cap must not move. If it
@@ -162,11 +206,13 @@ design that the free angular budget does not cover.
 
 ## Risks
 
-- **The free band is narrower than it looks at close range.** The 8.7 degrees
-  assume a three-block stand-off. At two blocks the headroom is 2.4 degrees and a
-  default tuned for three would cost throughput. The budget is a fixed degree
-  count, not a fraction, so this is a real exposure; the mitigation is that the
-  diagnostics already report BPS against the cap, which makes it visible in one
+- **The free band is narrower than it looks at close range.** The 8.7 degrees of
+  the corrected budget section assume a three-block stand-off. At two blocks
+  `hopDeg` is 22.6 and the headroom is 2.4 degrees; at one block the hop alone is
+  36.9 and there is no headroom at all. The budget is a fixed degree count, not a
+  fraction of the band, so this is a real exposure and the reason the shipped
+  default is 0 rather than something tuned for three blocks. The mitigation is that
+  the diagnostics already report BPS against the cap, which makes it visible in one
   session rather than inferred.
 - **Near-equal candidates may be rarer than assumed.** The design's claim that
   reordering is free rests on a dense face offering several candidates within

@@ -10,6 +10,31 @@
 
 **Spec:** `docs/superpowers/specs/2026-09-01-superminer-long-horizon-drift-design.md`
 
+---
+
+> **SUPERSEDED IN ONE PLACE — the budget arithmetic. 2026-09-01.**
+>
+> This plan's Global Constraint that "the drift budget is bounded by
+> `hopDeg(dist) + budgetDeg <= degPerTick`" is right in FORM and was executed against two
+> different wrong values of `degPerTick`, in that order: 25 with no reason given, then 10.19
+> from `AimCostPolicy.headDegPerTick`. The settled answer is 25 deg/tick, and the reason —
+> which neither draft gave — is that `SweepRetargetPolicy.MIN_STROKE_DEG = 35` gates whether an
+> eased stroke opens at all, and a face hop of 16.26 degrees is under it, so neither the `2/PI`
+> bell factor nor the `max-turn-speed` cap applies. `headDegPerTick` prices a retarget stroke
+> and is the wrong function for this motion. **Read
+> `docs/superpowers/specs/2026-09-01-superminer-long-horizon-drift-design.md`, section "The
+> budget, and what makes it a guarantee — CORRECTED TWICE", for the derivation and the code
+> sites.**
+>
+> Two things below are therefore stale and are left standing as the record of what was
+> executed: `DEFAULT_BIAS_DEG = 6.0` (it ships at **0.0** — the band is real but unmeasured in
+> the field, so the operator opts in), and Task 2's ceiling tests (replaced by three tests that
+> assert the inequalities the band rests on rather than a rate). Task 3's
+> `DESCEND_LEFTOVER_DRIFT_MAX` also became the `drift-leftover` setting, default **0**, so both
+> halves ship inert. The task bodies are not rewritten: they are a log, not instructions.
+
+---
+
 ## Global Constraints
 
 - **The ceiling is not to be crossed.** `AimCostPolicy.floorTicksPerBlock` is `max(breakTicks, hopDeg(dist) / degPerTick)`; for one-shot blocks the ceiling is 20 BPS while `hopDeg / degPerTick <= 1`. The drift budget is bounded by `hopDeg(dist) + budgetDeg <= degPerTick`, and Task 2 asserts that inequality in a test rather than trusting it.
