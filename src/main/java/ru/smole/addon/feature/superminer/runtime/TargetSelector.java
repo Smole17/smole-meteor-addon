@@ -384,8 +384,8 @@ public final class TargetSelector {
             // advances, which is a ground-plane question, and mixing the eye's height into it
             // would make the bias flap as the head pitches.
             costBias += (float) drift.biasDeg(
-                pos.getX() + 0.5 - (playerPos.getX() + 0.5),
-                pos.getZ() + 0.5 - (playerPos.getZ() + 0.5),
+                pos.getX() - playerPos.getX(),
+                pos.getZ() - playerPos.getZ(),
                 cfg.driftBias.get());
             candidates.add(new SweepAimController.Candidate(
                 pos.asLong(), head.yawTo(aimPoint, pos), head.pitchTo(aimPoint), costBias, breakTicks));

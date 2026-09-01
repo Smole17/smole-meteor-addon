@@ -169,9 +169,13 @@ class DriftFieldTest {
 
     @Test
     void the_shipped_default_is_the_one_the_settings_use() {
-        // Zero, not the 6.0 an earlier draft shipped: the free-headroom arithmetic that
-        // picked 6.0 was wrong (see AimCostPolicyTest), so the feature ships inert until an
-        // operator opts in with the real ceiling in front of them.
+        // Zero, not the 6.0 an earlier draft shipped -- and zero because the free band it
+        // would spend from has never been MEASURED in the field, not because there is no
+        // band. There is: a face hop is under SweepRetargetPolicy.MIN_STROKE_DEG, so the
+        // head crosses it at the flat sweep-speed/20 and about 8.7 degrees are free at the
+        // working stand-off (AimCostPolicyTest pins that). Two drafts got the arithmetic
+        // wrong on the way here, which is the reason to make the operator opt in with a
+        // reading in front of them rather than to ship a computed default.
         assertEquals(0.0, DriftField.DEFAULT_BIAS_DEG, 0.0);
         assertEquals(180.0, DriftField.TAU_SEC, 0.0);
     }

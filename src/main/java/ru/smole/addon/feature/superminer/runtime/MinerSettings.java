@@ -46,6 +46,7 @@ public final class MinerSettings {
     public final Setting<Double> range;
     public final Setting<Double> searchRange;
     public final Setting<Double> driftBias;
+    public final Setting<Integer> driftLeftover;
     public final Setting<Integer> scanHeight;
     public final Setting<Boolean> autoTool;
     public final Setting<Boolean> packetBreak;
@@ -138,6 +139,26 @@ public final class MinerSettings {
             .visible(() -> mineMode.get() == MineMode.Sweep)
             .build()
         );
+        driftBias = sgRotation.add(new DoubleSetting.Builder()
+            .name("drift-bias")
+            .description("Degrees of extra head travel per block the miner may spend on picking a block that is not strictly the cheapest. It buys variation over MINUTES: a preference direction drifts on a three-minute time constant, so the face advances on a heading that wanders instead of an axis, layers come out ragged instead of planed, and two sessions on the same geometry do not dig the same hole. Defaults to 0 because there is no free band to spend it from at the shipped settings, not because the idea does not work: the head's real per-tick travel is `min(sweep-speed, max-turn-speed) * 2/pi / 20`, about 10.2 degrees at the shipped 500 and 320, and a block one step away at the working three-block stand-off subtends 16.3 degrees on its own -- the head is already the binding term before this setting spends anything, not after. Every value above zero therefore trades throughput for variation; none of it is free by construction the way an earlier build of this setting claimed. Raise it only after watching the diagnostics' BPS against their own computed ceiling with it at 0, then again after raising it, and expect the ceiling itself to drop as this rises. Faster sweep-speed or a higher max-turn-speed raises the real per-tick travel and opens headroom this setting can spend without cost; nothing here does that on its own.")
+            .defaultValue(DriftField.DEFAULT_BIAS_DEG)
+            .min(0.0)
+            .max(20.0)
+            .sliderRange(0.0, 20.0)
+            .visible(() -> mineMode.get() == MineMode.Sweep)
+            .build()
+        );
+        driftLeftover = sgRotation.add(new IntSetting.Builder()
+            .name("drift-leftover")
+            .description("How many still-reachable blocks above the miner it may leave behind before it digs down. 0 is the old behaviour exactly -- the miner descends only once nothing reachable remains above it, so every layer comes out planed flat, and that is why an excavation reads as machined from the surface down. Above 0 the threshold itself drifts, on the same three-minute clock as drift-bias: a stretch of mining leaves a couple of blocks standing, the next clears the layer completely, and the shape stops repeating. What it costs is the one cost the angular budget does NOT cover -- a leftover is collected on a later pass, and the walk back up is real travel that no ceiling arithmetic pays for. Three is the ceiling because a block still visible from the layer below is one the miner picks up on the way past; more than that is not variation, it is a second excavation. Defaults to 0 so the walk-back cost is opted into deliberately, after watching what it does to blocks per second, rather than shipped on by a guess.")
+            .defaultValue(0)
+            .min(0)
+            .max(DescentGovernor.DESCEND_LEFTOVER_DRIFT_MAX)
+            .sliderRange(0, DescentGovernor.DESCEND_LEFTOVER_DRIFT_MAX)
+            .visible(() -> mineMode.get() == MineMode.Sweep)
+            .build()
+        );
         diagnostics = sgGeneral.add(new BoolSetting.Builder()
             .name("diagnostics")
             .description("Log a per-second mining throughput/stall breakdown to chat (down vs flat BPS, eases/block, crosshair-arrival stalls, state flips, walk-past-reachable). For tuning; leave off normally.")
@@ -188,15 +209,6 @@ public final class MinerSettings {
             .description("Sweep only. Break the block the sweep CHOSE, by naming it, instead of waiting for the crosshair to glide onto it. Vanilla breaks only what the crosshair rests on, so throughput is capped by crosshair arrivals — measured at 0.39 blocks per mining tick against a ceiling of 1.0, with the missing 61% spent inside vanilla's post-break window, on air, on protected geometry, or in flight between blocks. Naming the block skips all four AND vanilla's five-tick post-break window, which startDestroyBlock does not read. Applies only to blocks the tool breaks in one hit; anything it grinds stays on the crosshair, because raising THAT cadence is what an anticheat's fast-break check is for. The head keeps gliding exactly as before, so this buys throughput without making the rotation any less human.")
             .defaultValue(false)
             .visible(() -> mineMode.get() == MineMode.Sweep)
-            .build()
-        );
-        driftBias = sgGeneral.add(new DoubleSetting.Builder()
-            .name("drift-bias")
-            .description("Degrees of extra head travel per block the miner may spend on picking a block that is not strictly the cheapest. It buys variation over MINUTES: a preference direction drifts on a three-minute time constant, so the face advances on a heading that wanders instead of an axis, layers come out ragged instead of planed, and two sessions on the same geometry do not dig the same hole. Defaults to 0 because there is no free band to spend it from at the shipped settings, not because the idea does not work: the head's real per-tick travel is `min(sweep-speed, max-turn-speed) * 2/pi / 20`, about 10.2 degrees at the shipped 500 and 320, and a block one step away at the working three-block stand-off subtends 16.3 degrees on its own -- the head is already the binding term before this setting spends anything, not after. Every value above zero therefore trades throughput for variation; none of it is free by construction the way an earlier build of this setting claimed. Raise it only after watching the diagnostics' BPS against their own computed ceiling with it at 0, then again after raising it, and expect the ceiling itself to drop as this rises. Faster sweep-speed or a higher max-turn-speed raises the real per-tick travel and opens headroom this setting can spend without cost; nothing here does that on its own.")
-            .defaultValue(DriftField.DEFAULT_BIAS_DEG)
-            .min(0.0)
-            .max(20.0)
-            .sliderRange(0.0, 20.0)
             .build()
         );
         crumbStop = sgGeneral.add(new BoolSetting.Builder()

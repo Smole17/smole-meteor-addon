@@ -448,6 +448,12 @@ public class SuperMiner extends Module {
 
         selector.startTick();
         diag.startTick();
+        // Ahead of every reader of the drift field, deliberately. DescentGovernor.leftoverMax
+        // and TargetSelector.upperClear both read it, at opposite ends of this method; with
+        // the advance in between them the two could decide against different caps inside one
+        // tick, and only their memos stopped it. Advancing first makes one drift state per
+        // tick a property of the ordering rather than of the caches.
+        drift.advance(0.05);
         descent.tick();
 
         scanner.tickScan();
@@ -473,7 +479,6 @@ public class SuperMiner extends Module {
             }
         }
 
-        drift.advance(0.05);
         stateMachine.tick();
     }
 

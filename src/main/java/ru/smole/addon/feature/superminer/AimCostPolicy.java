@@ -63,6 +63,25 @@ public final class AimCostPolicy {
      * {@code 2/pi} of what its peak would flat out ({@link SweepRetargetPolicy#PEAK_FACTOR}
      * is the same constant the other way up).
      *
+     * <p><b>Both of those apply to a RETARGET STROKE, and only to one.</b> A stroke is a
+     * retarget at {@link SweepRetargetPolicy#MIN_STROKE_DEG} — 35 degrees — or more;
+     * {@code HeadDriver.beginRetarget} refuses anything shorter and leaves the constant rate
+     * alone, and with no stroke in flight {@code HeadDriver.retargetStep}
+     * ({@code HeadDriver.java:408-411}) hands back a flat {@code cruise * dtSec}. The cap has
+     * its own threshold and it is higher still: {@code MinerStateMachine.sweepStepSpeed}
+     * ({@code :944}) takes {@code min(sweep-speed, max-turn-speed)} only past
+     * {@code SWEEP_MAX_STROKE_DEG = 50}, and below it the cruise is {@code sweep-speed}
+     * uncapped — which is what {@code sweep-speed}'s own description means by "Not limited
+     * by max-turn-speed."
+     *
+     * <p>So this function does NOT price the working sweep across a face. A block one step
+     * away at a three-block stand-off is {@link #hopDeg}(3.0) = 16.3 degrees, under both
+     * thresholds, and the head crosses it at the flat {@code sweep-speed / 20} — 25 deg/tick
+     * at the shipped 500. Using this number for that motion under-states the head by 2.5x,
+     * and doing so is what made the drift budget wrong; see the corrected budget section of
+     * {@code docs/superpowers/specs/2026-09-01-superminer-long-horizon-drift-design.md} and
+     * the drift-budget group in {@code AimCostPolicyTest}.
+     *
      * <p>Measured 2026-08-31 over 313 windows at {@code sweepSpd 900 maxTurn 320}: this
      * returns 10.2 degrees a tick, and the head was clocked at 205 deg/s. There is no third
      * term to look for.

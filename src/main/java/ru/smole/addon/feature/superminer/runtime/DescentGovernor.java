@@ -66,14 +66,15 @@ public final class DescentGovernor {
     public static final int LAYER_DWELL_TICKS = 60;
 
     /**
-     * The most reachable blocks the miner may leave above it before going down.
+     * The ceiling on {@code drift-leftover}, and the only thing this constant is now — the
+     * live value is the setting, which defaults to 0.
      *
-     * <p>This was the constant 0, and 0 is why every layer came out planed flat — the miner
-     * descended only when nothing reachable remained. A drifting threshold is what makes the
-     * excavation stop looking machined, and three is the ceiling because a leftover the miner
-     * can still see from the layer below is one it collects on the way past; a larger one is
-     * not variation, it is a second pass, and the walk back is the one cost in this design
-     * the angular budget does not cover.
+     * <p>Three, because a leftover the miner can still see from the layer below is one it
+     * collects on the way past; a larger one is not variation, it is a second pass, and the
+     * walk back is the one cost in this design the angular budget does not cover. That cost
+     * is why the setting ships at 0 rather than at this bound: 0 is the old behaviour, where
+     * the miner descends only when nothing reachable remains above and every layer comes out
+     * planed flat.
      */
     public static final int DESCEND_LEFTOVER_DRIFT_MAX = 3;
 
@@ -84,20 +85,19 @@ public final class DescentGovernor {
      * a second copy is a bug — the selector would call a layer unclear on the same tick this
      * governor called it done.
      *
-     * <p>Memoized per tick like its five siblings below, and for the same reason plus one:
-     * {@code drift.leftover(...)} tracks {@code DriftField}'s own clock, which moves inside
-     * {@code drift.advance(...)} — and in {@code SuperMiner.onTick}, that advance sits between
-     * the diagnostics block's read of this method and {@code TargetSelector.computeUpperClear}'s
-     * read of it later the same tick. An unmemoized pass-through would let the clock cross a
-     * bucket boundary in between, so this governor's own {@link #descendNow} and the selector's
-     * {@code upperClear} would decide against two different caps within one tick — exactly the
-     * contradiction this field exists to prevent, reintroduced through call-site timing instead
-     * of the duplicate constant. Invalidated everywhere {@link #upperReachableValid} is.
+     * <p>Memoized per tick like its five siblings below. It used to be memoized for a second
+     * and stronger reason — {@code drift.leftover(...)} reads {@code DriftField}'s clock, and
+     * that clock's {@code advance} once sat in the MIDDLE of {@code SuperMiner.onTick},
+     * between two readers of this method, so an unmemoized pass-through could hand out two
+     * different caps within one tick. The advance now runs before {@code descent.tick()} and
+     * therefore before every reader, so the whole tick sees one drift state by construction
+     * and this memo is back to being what its siblings are: one evaluation instead of three.
+     * Invalidated everywhere {@link #upperReachableValid} is.
      */
     public int leftoverMax() {
         if (leftoverMaxValid) return leftoverMaxTick;
         leftoverMaxValid = true;
-        leftoverMaxTick = drift.leftover(DESCEND_LEFTOVER_DRIFT_MAX);
+        leftoverMaxTick = drift.leftover(cfg.driftLeftover.get());
         return leftoverMaxTick;
     }
 

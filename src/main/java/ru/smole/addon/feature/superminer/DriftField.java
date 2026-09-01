@@ -33,34 +33,36 @@ public final class DriftField {
     public static final double TAU_SEC = 180.0;
 
     /**
-     * The shipped {@code drift-bias}, in degrees — ZERO. An earlier draft of this design
-     * shipped 6.0, computed against a claim that the head travels 25 deg/tick at the shipped
-     * {@code sweep-speed} of 500 deg/s ({@code 500/20}, no cap, no stroke shape). That
-     * arithmetic was wrong: {@link AimCostPolicy#headDegPerTick} caps the cruise at {@code
-     * max-turn-speed} (320 shipped) and prices a stroke as a BELL, not a step, so it only
-     * delivers {@code 2/pi} of the peak — {@code min(500, 320) * (2/pi) / 20} is about 10.2
-     * deg/tick. A three-block stand-off's {@link AimCostPolicy#hopDeg} is about 16.3 degrees
-     * on its own, so the head is already the binding term before any drift, with roughly
-     * −6.1 degrees of headroom rather than the +8.7 the wrong arithmetic claimed. There is
-     * no free band at the shipped defaults to spend a budget from, so any positive value
-     * trades throughput for variation rather than costing nothing. The feature therefore
-     * ships inert, and an operator opts in after reading BPS against the computed ceiling —
-     * not by being opted in by a spec whose arithmetic had the sign wrong. Lives here rather
-     * than in {@code MinerSettings} so the pure ceiling test can assert against the value
-     * that actually ships — {@code MinerSettings} carries Meteor types and cannot be reached
-     * from a unit test.
+     * The shipped {@code drift-bias}, in degrees — ZERO, because the band it would spend
+     * from has never been measured in the field.
+     *
+     * <p>The band is real. A hop between neighbouring blocks on a face is
+     * {@link AimCostPolicy#hopDeg}(3.0) = 16.3 degrees at the working stand-off, which is
+     * under {@code SweepRetargetPolicy.MIN_STROKE_DEG} (35) and under
+     * {@code MinerStateMachine.SWEEP_MAX_STROKE_DEG} (50), so no bell opens and no
+     * {@code max-turn-speed} cap applies: the head crosses it at the flat
+     * {@code sweep-speed / 20}, 25 deg/tick at the shipped 500. That leaves about 8.7
+     * degrees before the turn costs a second tick, and about 18.7 before it would open a
+     * bell and slow the head instead.
+     *
+     * <p>Two drafts got that arithmetic wrong before it settled. The first claimed 25
+     * deg/tick and 8.7 free, was right, and stated no reason — so it could not be checked.
+     * The second reached for {@link AimCostPolicy#headDegPerTick}, got 10.19, and concluded
+     * the headroom was −6.1; that function prices a RETARGET STROKE of 35 degrees or more,
+     * where the bell and the cap both bite, and is simply the wrong function for a
+     * 16-degree hop. A default picked off either draft would have been picked off arithmetic
+     * nobody had verified, which is the actual reason this is 0 — not that the band is
+     * missing.
+     *
+     * <p>So the feature ships inert and the operator opts in with a measurement in front of
+     * them: run at 0, read the diagnostics' BPS against their own computed ceiling, raise
+     * it, and read again. Lives here rather than in {@code MinerSettings} so the pure tests
+     * can assert against the value that actually ships — {@code MinerSettings} carries
+     * Meteor types and cannot be reached from a unit test.
      */
     public static final double DEFAULT_BIAS_DEG = 0.0;
 
     private static final double NOISE = Math.sqrt(0.5 / TAU_SEC);
-
-    /**
-     * Longest step the integrator will take in one call, in seconds. {@link RotationJitter}
-     * caps at 0.25s against a 0.30s tau; the same ratio here would be minutes, which is
-     * pointless — five seconds is far below tau and still absorbs a lag spike without the
-     * walk jumping.
-     */
-    private static final double MAX_DT = 5.0;
 
     private final Random random;
 
@@ -72,9 +74,17 @@ public final class DriftField {
         this.random = random;
     }
 
+    /**
+     * Step the walk forward. The clock is the CLIENT TICK and nothing else: the one caller,
+     * {@code SuperMiner.onTick}, passes the literal 0.05, which is 3600 times below
+     * {@link #TAU_SEC}. {@link RotationJitter} clamps its step because it runs off the
+     * render frame and a stalled frame there is a step comparable to its 0.30s tau; there is
+     * no such exposure here, and a clamp against an argument that is a compile-time constant
+     * would be a guard nothing can trip. A non-positive step is still refused, because that
+     * one IS reachable — a paused or rewound clock.
+     */
     public void advance(double dtSec) {
         if (dtSec <= 0) return;
-        if (dtSec > MAX_DT) dtSec = MAX_DT;
         nx = step(nx, dtSec);
         nz = step(nz, dtSec);
         ns = step(ns, dtSec);
