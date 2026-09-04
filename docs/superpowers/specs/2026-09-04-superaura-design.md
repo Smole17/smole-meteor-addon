@@ -196,9 +196,14 @@ the path executor is driving, crits are off — `PathExecutor` presses jump too,
 two writers on one key produce a bot that pogos instead of walking.
 
 **Weapon swap** (`WeaponChoicePolicy`, the analogue of `ToolSwapPolicy`): score
-each hotbar stack's damage against *this* target (base plus Sharpness / Bane of
-Arthropods / Smite by mob type), take the best, with `auto-switch`, `swap-back`
-and `switch-delay` from KillAura. The swap consumes its tick; no hit goes out in it.
+each hotbar stack against *this* target with Meteor's own
+`DamageUtils.getAttackDamage(attacker, target, weapon)` — it already folds in
+Sharpness / Smite / Bane of Arthropods against the target's entity-type tags, the
+1.9 charge and the target's armour, and a second hand-rolled copy of that would be
+a worse model that drifts out of step with the game. The policy owns only the
+selection rule: highest damage wins, a tie keeps the slot already held. Then
+`auto-switch`, `swap-back` and `switch-delay` from KillAura. The swap consumes its
+tick; no hit goes out in it.
 
 ## Movement
 
@@ -256,7 +261,9 @@ one.
 reports breaks, blocked-since-break censuses and mining sessions; making it shared
 through an interface would be pretending a kill and a break are the same event.
 `AuraNotifications` (~150 lines) is written against the same neutral `notify/*`
-primitives. What duplicates is glue; the machinery is shared.
+primitives. What duplicates is glue; the machinery is shared — including the
+`AlertNotifier` construction, which moves to `NotifierFactory` rather than being
+copied (see *Changes to existing code*, item 4).
 
 **Low HP** is the only survival behaviour in this version, and it is a gate in the
 aura, not a new failsafe probe. `FailsafeType` is deliberately left alone: adding
@@ -275,7 +282,8 @@ log is how this gets tuned afterwards.
 
 ## Changes to existing code
 
-Three, and only three.
+Four. The first three were the design; the fourth came out of writing the plan and
+is recorded here rather than smuggled in.
 
 1. **`ServerAim` gains an owner.** `claim(Object owner)`, `publish(owner, yaw,
    pitch)`, `release(owner)`; a publish from a non-owner is ignored, as a
@@ -289,6 +297,15 @@ Three, and only three.
    (`sessionLimitHours`, `sessionEndCommands`) instead of `MinerSettings` — the
    only two fields it reads, at `SessionLimiter:55` and `:58`. `MinerSettings` and
    `AuraSettings` both implement it. 69 lines, already neutral in substance.
+4. **`NotifierFactory` is extracted from `MinerNotifications`.** `MinerNotifications:214-250`
+   is forty lines of `AlertNotifier` construction — dispatcher, off-thread transport,
+   footer, timestamp, attachment id — with nothing miner-specific in it but the chat
+   ring it reads. Copying that into `AuraNotifications` would put the same plumbing
+   in two files, which is precisely what this design's own reasoning says to avoid;
+   what kept notifications per-module was the EVENTS (a kill is not a break), never
+   the transport. So the transport moves to `superminer/notify/NotifierFactory` and
+   both modules call it. Purely additive: `MinerNotifications` keeps every method and
+   every event it has.
 
 ## Testing
 
@@ -303,7 +320,7 @@ Pure policies, each with unit tests, written test-first:
 | `TargetStickinessPolicy` | held while conditions hold; released on each broken condition |
 | `TargetExclusionPolicy` | ban after N failures / K seconds of no damage; expiry |
 | `LeashPolicy` | drop past the margin, keep inside it |
-| `WeaponChoicePolicy` | enchant scoring by mob type; ties; empty hotbar |
+| `WeaponChoicePolicy` | highest damage wins; ties hold the current slot; empty hotbar; NaN |
 
 Runtime classes are covered through their policies plus the existing patterns —
 `MixinTargetNamesTest` style checks where a name is load-bearing.
