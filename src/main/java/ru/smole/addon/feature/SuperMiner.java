@@ -15,6 +15,7 @@ import meteordevelopment.meteorclient.gui.widgets.WWidget;
 import meteordevelopment.meteorclient.gui.widgets.containers.WHorizontalList;
 import meteordevelopment.meteorclient.gui.widgets.pressable.WButton;
 import meteordevelopment.meteorclient.systems.modules.Module;
+import meteordevelopment.meteorclient.systems.modules.Modules;
 import meteordevelopment.meteorclient.utils.misc.Names;
 import meteordevelopment.meteorclient.utils.misc.input.KeyAction;
 import meteordevelopment.meteorclient.utils.player.ChatUtils;
@@ -74,7 +75,17 @@ public class SuperMiner extends Module {
     private static final long FS_CHAT_NOISE_WINDOW_MS = 300_000L;
     private static final long FS_CHAT_NOISE_SPACING_MS = FS_REACT_DELAY_MS + FS_REACT_DELAY_RANDOM_MS;
 
-    final MinerSettings cfg = new MinerSettings(settings);
+    /**
+     * Built through {@link #profile()} from a field initialiser, so a subclass can pick its
+     * profile without every field that depends on {@code cfg} moving into the constructor.
+     * Calling an overridable method from an initialiser is safe here for one reason only:
+     * the override returns a constant and reads no field of its own. Keep it that way.
+     */
+    final MinerSettings cfg = new MinerSettings(settings, profile());
+
+    protected MinerSettings.Profile profile() {
+        return MinerSettings.Profile.MINER;
+    }
 
     final SessionLimiter sessionLimiter = new SessionLimiter(cfg);
 
@@ -141,17 +152,29 @@ public class SuperMiner extends Module {
 
     private String lastScreenName = null;
 
+    /**
+     * Set once onActivate got past the mutual-exclusion check. onDeactivate is reachable
+     * for a session that never began — the check toggles the module back off from inside
+     * onActivate — and must not tear down a failsafe, a path service or a session limiter
+     * that were never started.
+     */
+    private boolean sessionBegan = false;
+
     final BreakRateLimiter breakRate = new BreakRateLimiter();
 
     final PositionBreaker positionBreaker =
-        new PositionBreaker(cfg, scanner, exclusions, diag, breakRate, this::onPositionBreak);
+        new PositionBreaker(cfg, scanner, exclusions, diag, breakRate, w -> recordBreak(w, true));
 
-    private final MinerStateMachine stateMachine = new MinerStateMachine(
+    final MinerStateMachine stateMachine = new MinerStateMachine(
         cfg, area, scanner, descent, ascent, selector, head, walker, breaker, path, diag,
         positionBreaker, breakRate);
 
     public SuperMiner() {
-        super(SmoleAddon.CATEGORY, "super-miner", "Mines blocks with realistic head movement pattern like a real player.");
+        this("super-miner", "Mines blocks with realistic head movement pattern like a real player.");
+    }
+
+    protected SuperMiner(String name, String description) {
+        super(SmoleAddon.CATEGORY, name, description);
         descent.bindAscent(ascent::ascendNow);
         descent.bindWalkHold(selector::walkMassHoldsFloor);
         head.setPace(new HeadDriver.Pace() {
@@ -195,6 +218,14 @@ public class SuperMiner extends Module {
 
     @Override
     public void onActivate() {
+        for (Module other : Modules.get().getAll()) {
+            if (other != this && other instanceof SuperMiner && other.isActive()) {
+                warning(other.name + " is already driving the head and the body — turn it off first.");
+                toggle();
+                return;
+            }
+        }
+        sessionBegan = true;
         stateMachine.reset();
         scanner.reset();
         drift.reset();
@@ -240,6 +271,8 @@ public class SuperMiner extends Module {
 
     @Override
     public void onDeactivate() {
+        if (!sessionBegan) return;
+        sessionBegan = false;
         sessionLimiter.onDeactivate(nowMs());
         notifications.endSession(nowMs());
 
@@ -363,6 +396,8 @@ public class SuperMiner extends Module {
             BlockPos w = BlockPos.of(bpsWatchId);
             if (mc.level.getBlockState(w).isAir()) {
                 brokeThisTick = true;
+            }
+            if (brokeThisTick && breakByAir()) {
                 // The break itself, against what the tool claimed: on a mine that takes the
                 // block off the start packet these disagree by an order of magnitude, and
                 // every policy keyed on break time needs to hear it. See BreakGrantWatch.
@@ -404,7 +439,7 @@ public class SuperMiner extends Module {
             BlockPos wp = BlockPos.of(newWatchId);
             boolean belowFeet = wp.getY() < mc.player.blockPosition().getY();
             BlockEval held = scanner.evalAt(mc.player.blockPosition(), wp);
-            int stuckLimit = Math.max(STUCK_BREAK_TICKS, held.breakTicks * STUCK_BREAK_SLACK);
+            int stuckLimit = Math.max(stuckBreakTicks(), held.breakTicks * STUCK_BREAK_SLACK);
             if (++stuckWatchTicks >= stuckLimit && !belowFeet) {
                 // Held twice as long as the tool asks for and still solid: whatever this
                 // mine was granting, it is not granting this.
@@ -457,6 +492,7 @@ public class SuperMiner extends Module {
         descent.tick();
 
         scanner.tickScan();
+        afterScan();
         if (cfg.diagnostics.get()) diag.sampleScan(scanner.blocks.size());
 
         ascent.tick();
@@ -701,24 +737,49 @@ public class SuperMiner extends Module {
         return sb.toString();
     }
 
-    private void onPositionBreak(BlockPos w) {
+    /**
+     * A break that did not come from watching a block turn to air: a named break the
+     * position breaker sent ({@code named}), or a hit the server credited in chat (the
+     * forager, {@code !named}). Same bookkeeping either way; {@code w} may be null when the
+     * credit arrives between targets, in which case only the per-block figures are skipped.
+     */
+    protected void recordBreak(BlockPos w, boolean named) {
         if (mc.player == null || mc.level == null) return;
         notifications.recordBreak(nowMs());
         breakRate.record(BreakRateLimiter.tickOf(nowMs()));
-        if (cfg.diagnostics.get()) diag.recordBreakAim(breakOffAxisDeg(w), true);
+        if (cfg.diagnostics.get() && w != null) diag.recordBreakAim(breakOffAxisDeg(w), named);
         stateMachine.onBlockBroke();
-        BlockPos feet = mc.player.blockPosition();
-        diag.onBlockBroke(w.getX() - feet.getX(), w.getY() - feet.getY(), w.getZ() - feet.getZ());
+        if (w != null) {
+            BlockPos feet = mc.player.blockPosition();
+            diag.onBlockBroke(w.getX() - feet.getX(), w.getY() - feet.getY(), w.getZ() - feet.getZ());
+        }
         selector.onGenuineBreak();
 
         aimWatchId = Long.MIN_VALUE;
         aimWatchTicks = 0;
-        if (bpsWatchId == w.asLong()) {
+        if (!named || (w != null && bpsWatchId == w.asLong())) {
             bpsWatchId = Long.MIN_VALUE;
             bpsWatchDoor = false;
             bpsWatchDoorId = null;
             stuckWatchTicks = 0;
         }
+    }
+
+    /** Runs every tick right after the scan and before the state machine. The forager's seam. */
+    protected void afterScan() { }
+
+    /** Ticks a held, unbroken block may sit under the crosshair before it is excluded as stuck. */
+    protected int stuckBreakTicks() {
+        return STUCK_BREAK_TICKS;
+    }
+
+    /**
+     * Whether a watched block turning to air counts as a break. True on a mine. False where
+     * the server credits hits some other way and restores the block — counting the client's
+     * own air prediction there would count every hit twice.
+     */
+    protected boolean breakByAir() {
+        return true;
     }
 
     @EventHandler
