@@ -46,6 +46,7 @@ public class SmoleAddon extends MeteorAddon {
         Modules.get().add(new OPLegendsDungeonsPrestigeAbuse());
         Modules.get().add(new MeleeGiftAura());
         Modules.get().add(new SuperMiner());
+        Modules.get().add(new AutoFyshForaging());
         Modules.get().add(new PetRNGFishing());
         Modules.get().add(new MinecrementAutoAbility());
         Modules.get().add(new OffhandRefill());
