@@ -19,6 +19,7 @@ import ru.smole.addon.feature.foraging.runtime.ForagingToolSwapper;
 import ru.smole.addon.feature.foraging.runtime.TreeBook;
 import ru.smole.addon.feature.foraging.runtime.TreeHologramScanner;
 import ru.smole.addon.feature.superminer.MinerState;
+import ru.smole.addon.feature.superminer.WalkFutilityPolicy;
 import ru.smole.addon.feature.superminer.runtime.MinerSettings;
 
 /**
@@ -83,6 +84,13 @@ public class AutoFyshForaging extends SuperMiner {
     @Override
     protected int stuckBreakTicks() {
         return fcfg.hitTimeoutTicks.get();
+    }
+
+    @Override
+    protected int dryBreakTicks() {
+        // Past the forager's own approach clock, so a tree the pathfinder cannot reach is
+        // stalled and re-chosen by the book before the miner's escape ever engages.
+        return Math.max(WalkFutilityPolicy.DRY_TICKS, fcfg.approachTimeoutSeconds.get() * 20 + 100);
     }
 
     @Override

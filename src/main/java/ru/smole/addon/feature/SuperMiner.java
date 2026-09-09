@@ -40,6 +40,7 @@ import ru.smole.addon.feature.superminer.DriftField;
 import ru.smole.addon.feature.superminer.ListMode;
 import ru.smole.addon.feature.superminer.MinerState;
 import ru.smole.addon.feature.superminer.RelocationWatch;
+import ru.smole.addon.feature.superminer.WalkFutilityPolicy;
 import ru.smole.addon.feature.superminer.failsafe.FailsafeCommandRunner;
 import ru.smole.addon.feature.superminer.failsafe.FailsafeReaction;
 import ru.smole.addon.feature.superminer.failsafe.FailsafeType;
@@ -167,7 +168,7 @@ public class SuperMiner extends Module {
 
     final MinerStateMachine stateMachine = new MinerStateMachine(
         cfg, area, scanner, descent, ascent, selector, head, walker, breaker, path, diag,
-        positionBreaker, breakRate);
+        positionBreaker, breakRate, this::dryBreakTicks);
 
     public SuperMiner() {
         this("super-miner", "Mines blocks with realistic head movement pattern like a real player.");
@@ -771,6 +772,15 @@ public class SuperMiner extends Module {
     /** Ticks a held, unbroken block may sit under the crosshair before it is excluded as stuck. */
     protected int stuckBreakTicks() {
         return STUCK_BREAK_TICKS;
+    }
+
+    /**
+     * Ticks without a break before the machine treats the body as stranded and escapes.
+     * The miner's break cadence is seconds; a forager credited by chat may legitimately go
+     * a whole approach without one.
+     */
+    protected int dryBreakTicks() {
+        return WalkFutilityPolicy.DRY_TICKS;
     }
 
     /**

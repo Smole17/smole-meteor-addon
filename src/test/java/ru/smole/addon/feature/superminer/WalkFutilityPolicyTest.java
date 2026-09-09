@@ -2,6 +2,7 @@ package ru.smole.addon.feature.superminer;
 
 import org.junit.jupiter.api.Test;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -55,5 +56,30 @@ class WalkFutilityPolicyTest {
     @Test
     void nothing_is_exhausted_before_the_dry_threshold_is_even_met() {
         assertFalse(WalkFutilityPolicy.exhausted(10, StrandedEscapePolicy.ESCAPE_BUDGET_TICKS));
+    }
+
+    @Test
+    void a_longer_dry_threshold_holds_the_escape_off_past_the_mines_own() {
+        // The forager's breaks are chat credits, so a whole approach can pass without one.
+        int dry = 500;
+        assertFalse(WalkFutilityPolicy.escaping(WalkFutilityPolicy.DRY_TICKS, 0, dry));
+        assertFalse(WalkFutilityPolicy.escaping(dry - 1, 0, dry));
+        assertTrue(WalkFutilityPolicy.escaping(dry, 0, dry));
+        assertFalse(WalkFutilityPolicy.exhausted(WalkFutilityPolicy.DRY_TICKS,
+            StrandedEscapePolicy.ESCAPE_BUDGET_TICKS, dry));
+        assertTrue(WalkFutilityPolicy.exhausted(dry, StrandedEscapePolicy.ESCAPE_BUDGET_TICKS, dry));
+    }
+
+    @Test
+    void the_two_argument_form_is_the_three_argument_form_at_the_mines_threshold() {
+        int budget = StrandedEscapePolicy.ESCAPE_BUDGET_TICKS;
+        for (int ticks : new int[] {0, 199, WalkFutilityPolicy.DRY_TICKS, 5300}) {
+            for (int spent : new int[] {0, budget - 1, budget}) {
+                assertEquals(WalkFutilityPolicy.escaping(ticks, spent),
+                    WalkFutilityPolicy.escaping(ticks, spent, WalkFutilityPolicy.DRY_TICKS));
+                assertEquals(WalkFutilityPolicy.exhausted(ticks, spent),
+                    WalkFutilityPolicy.exhausted(ticks, spent, WalkFutilityPolicy.DRY_TICKS));
+            }
+        }
     }
 }

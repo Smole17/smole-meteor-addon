@@ -19,6 +19,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Random;
+import java.util.function.IntSupplier;
 
 public final class MinerStateMachine {
 
@@ -60,6 +61,7 @@ public final class MinerStateMachine {
     private boolean wasAirborne = false;
     private final PathPilot path;
     private final MinerDiagnostics diag;
+    private final IntSupplier dryBreakTicks;
 
     private BlockPos targetBlock = null;
     private BlockPos nextTarget = null;
@@ -77,7 +79,7 @@ public final class MinerStateMachine {
                              TargetSelector selector, HeadDriver head,
                              Walker walker, BreakDriver breaker, PathPilot path,
                              MinerDiagnostics diag, PositionBreaker positionBreaker,
-                             BreakRateLimiter breakRate) {
+                             BreakRateLimiter breakRate, IntSupplier dryBreakTicks) {
         this.cfg = cfg;
         this.area = area;
         this.scanner = scanner;
@@ -91,6 +93,7 @@ public final class MinerStateMachine {
         this.diag = diag;
         this.positionBreaker = positionBreaker;
         this.breakRate = breakRate;
+        this.dryBreakTicks = dryBreakTicks;
         diag.deadAim = deadAim;
     }
 
@@ -198,7 +201,7 @@ public final class MinerStateMachine {
 
         double nx = now.x - paceAnchor.x, nz = now.z - paceAnchor.z;
         double net = Math.sqrt(nx * nx + nz * nz);
-        boolean stranded = ticksSinceBreak >= WalkFutilityPolicy.DRY_TICKS;
+        boolean stranded = ticksSinceBreak >= dryBreakTicks.getAsInt();
         if (stranded && PacingPolicy.pacing(pacePath, net)) {
             paceStillTicks = PacingPolicy.STILL_TICKS;
             if (cfg.diagnostics.get()) diag.paceHolds++;
@@ -357,7 +360,7 @@ public final class MinerStateMachine {
             return;
         }
 
-        if (WalkFutilityPolicy.escaping(ticksSinceBreak, futilityEscapeTicks)) {
+        if (WalkFutilityPolicy.escaping(ticksSinceBreak, futilityEscapeTicks, dryBreakTicks.getAsInt())) {
             futilityEscapeTicks++;
             strandedEscapeThisTick = true;
             if (cfg.diagnostics.get()) {
@@ -371,7 +374,7 @@ public final class MinerStateMachine {
             diag.tick();
             return;
         }
-        if (WalkFutilityPolicy.exhausted(ticksSinceBreak, futilityEscapeTicks)) {
+        if (WalkFutilityPolicy.exhausted(ticksSinceBreak, futilityEscapeTicks, dryBreakTicks.getAsInt())) {
             ticksSinceBreak = 0;
             futilityEscapeTicks = 0;
             strandWalkStalled = false;
