@@ -166,7 +166,7 @@ public class SuperMiner extends Module {
     final PositionBreaker positionBreaker =
         new PositionBreaker(cfg, scanner, exclusions, diag, breakRate, w -> recordBreak(w, true));
 
-    final MinerStateMachine stateMachine = new MinerStateMachine(
+    private final MinerStateMachine stateMachine = new MinerStateMachine(
         cfg, area, scanner, descent, ascent, selector, head, walker, breaker, path, diag,
         positionBreaker, breakRate, this::dryBreakTicks);
 
@@ -459,7 +459,8 @@ public class SuperMiner extends Module {
         long newAimId = aimed != null ? aimed.asLong() : Long.MIN_VALUE;
         if (newAimId != Long.MIN_VALUE && newAimId == aimWatchId && !brokeThisTick) {
             boolean aimBelowFeet = aimed.getY() < mc.player.blockPosition().getY();
-            int aimLimit = AimStallPolicy.limit(scanner.evalAt(mc.player.blockPosition(), aimed).breakTicks);
+            int aimLimit = Math.max(stuckBreakTicks(),
+                AimStallPolicy.limit(scanner.evalAt(mc.player.blockPosition(), aimed).breakTicks));
             if (++aimWatchTicks >= aimLimit && !aimBelowFeet) {
                 exclusions.excludeStuck(newAimId);
                 aimWatchTicks = 0;
@@ -768,6 +769,16 @@ public class SuperMiner extends Module {
 
     /** Runs every tick right after the scan and before the state machine. The forager's seam. */
     protected void afterScan() { }
+
+    /** The state the machine is in this tick. */
+    protected MinerState minerState() {
+        return stateMachine.state();
+    }
+
+    /** The block the machine is aiming at in MINING, else null. */
+    protected BlockPos aimedBlock() {
+        return stateMachine.targetBlock();
+    }
 
     /** Ticks a held, unbroken block may sit under the crosshair before it is excluded as stuck. */
     protected int stuckBreakTicks() {

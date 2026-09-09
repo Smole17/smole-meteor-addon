@@ -135,7 +135,7 @@ public class AutoFyshForaging extends SuperMiner {
             }
         }
 
-        boolean chopping = book.committedId() != TreeBook.NONE && stateMachine.state() == MinerState.MINING;
+        boolean chopping = book.committedId() != TreeBook.NONE && minerState() == MinerState.MINING;
         if (chopping) stall.chopping(now);
         switch (stall.verdict(now, chopping,
                 fcfg.chopStallSeconds.get() * 1000L, fcfg.approachTimeoutSeconds.get() * 1000L)) {
@@ -175,7 +175,7 @@ public class AutoFyshForaging extends SuperMiner {
             if (book.creditProgress(progress.kind(), progress.percent())) {
                 fdiag.progressCredited++;
                 stall.progress(now);
-                recordBreak(stateMachine.targetBlock(), false);
+                recordBreak(aimedBlock(), false);
                 if (progress.percent() >= 100) {
                     fdiag.rewards++;
                     book.markDone();
@@ -207,7 +207,7 @@ public class AutoFyshForaging extends SuperMiner {
 
     @Override
     public String getInfoString() {
-        String state = switch (stateMachine.state()) {
+        String state = switch (minerState()) {
             case IDLE -> "Idle";
             case MINING -> "Chop";
             case WALKING -> "Walk";
