@@ -29,12 +29,13 @@ public final class ForagingDiagnostics {
         SmoleAddon.LOG.info(String.format(Locale.ROOT,
             "[AF foraging cfg] kinds oak %s birch %s darkOak %s mushroom %s | mushroomAxe '%s' axe '%s' | "
                 + "holoRadius %.1f memory %ds hitTimeout %dt chopStall %ds approach %ds stallExclude %ds | "
-                + "holo /%s/ kind /%s/ progress /%s/ reward /%s/",
+                + "holo /%s/ kind /%s/ progress /%s/ reward /%s/ | renderTrees %s",
             f.chopOak.get(), f.chopBirch.get(), f.chopDarkOak.get(), f.chopMushroom.get(),
             f.mushroomAxeName.get(), f.axeName.get(),
             f.hologramRadius.get(), f.treeMemorySeconds.get(), f.hitTimeoutTicks.get(),
             f.chopStallSeconds.get(), f.approachTimeoutSeconds.get(), f.stallExcludeSeconds.get(),
-            f.hologramRegex.get(), f.kindRegex.get(), f.progressRegex.get(), f.rewardRegex.get()));
+            f.hologramRegex.get(), f.kindRegex.get(), f.progressRegex.get(), f.rewardRegex.get(),
+            f.renderTrees.get()));
     }
 
     public void tick(long nowMs, boolean enabled, TreeBook book, TreeHologramScanner holograms,
