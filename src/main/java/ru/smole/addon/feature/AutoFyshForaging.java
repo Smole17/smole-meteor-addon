@@ -18,6 +18,7 @@ import ru.smole.addon.feature.foraging.runtime.ForagingSettings;
 import ru.smole.addon.feature.foraging.runtime.ForagingToolSwapper;
 import ru.smole.addon.feature.foraging.runtime.TreeBook;
 import ru.smole.addon.feature.foraging.runtime.TreeHologramScanner;
+import ru.smole.addon.feature.superminer.MineMode;
 import ru.smole.addon.feature.superminer.MinerState;
 import ru.smole.addon.feature.superminer.WalkFutilityPolicy;
 import ru.smole.addon.feature.superminer.runtime.MinerSettings;
@@ -95,6 +96,8 @@ public class AutoFyshForaging extends SuperMiner {
 
     @Override
     public void onActivate() {
+        // Hidden under the FORAGER profile, but every miner path reads the live value.
+        cfg.mineMode.set(MineMode.Hold);
         super.onActivate();
         if (!isActive()) return;   // the mutual-exclusion check toggled us back off
         book.reset();
@@ -119,7 +122,7 @@ public class AutoFyshForaging extends SuperMiner {
         if (++holoTicks >= HOLOGRAM_SCAN_PERIOD_TICKS) {
             holoTicks = 0;
             TreeLabelParser parser = labelParser();
-            if (parser != null) sightings = holograms.scan(cfg.searchRange.get() + LABEL_SCAN_MARGIN, parser);
+            sightings = parser == null ? List.of() : holograms.scan(cfg.searchRange.get() + LABEL_SCAN_MARGIN, parser);
 
             TreeBook.Refresh refresh = book.refresh(scanner.blocks, sightings);
             if (refresh.commitChanged()) {

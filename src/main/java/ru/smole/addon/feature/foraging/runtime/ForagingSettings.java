@@ -106,7 +106,7 @@ public final class ForagingSettings {
             .build());
         hitTimeoutTicks = sg.add(new IntSetting.Builder()
             .name("hit-timeout-ticks")
-            .description("Ticks a log may sit under the held attack with no chat credit before it is excluded as stuck (SuperMiner's per-block stuck watch, with the mine's 20 replaced). Nobody has measured a Fysh hit yet; this is the first number the log will move.")
+            .description("Ticks a log may sit under the held attack with no credit before it is excluded as stuck, and the floor of the aim-stall watch (SuperMiner's per-block watches, with the mine's 20 replaced). When the client finishes its own grind the watch resets on every swing regardless of chat, so this only ever fires when the client cannot finish a grind — a server that cancels the dig and credits on its own clock. Nobody has measured a Fysh hit yet; this is the first number the log will move.")
             .defaultValue(60)
             .min(20)
             .max(400)
