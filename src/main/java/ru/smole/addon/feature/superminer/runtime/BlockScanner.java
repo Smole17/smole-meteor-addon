@@ -20,6 +20,7 @@ import ru.smole.addon.feature.superminer.*;
 import ru.smole.addon.feature.superminer.runtime.ServerAim;
 
 import java.util.*;
+import java.util.function.LongPredicate;
 
 public final class BlockScanner {
 
@@ -58,6 +59,19 @@ public final class BlockScanner {
      * makes it fiction; every policy keyed on break time reads through this instead.
      */
     private final BreakGrantWatch grants = new BreakGrantWatch();
+
+    /**
+     * A veto over positions the list and the area would otherwise want. The forager puts
+     * its trees behind it — a regenerating tree's logs are ordinary logs to the filter.
+     * Keys are {@code BlockPos.asLong}. Consulted by the scan AND by {@link #wantedAt},
+     * because the break driver holds the attack on whatever wanted block the crosshair
+     * rests on, and the head crosses neighbours on its way to the target.
+     */
+    private LongPredicate gate = key -> true;
+
+    public void setGate(LongPredicate gate) {
+        this.gate = gate == null ? key -> true : gate;
+    }
 
     public BlockScanner(MinerSettings cfg, MiningArea area) {
         this.cfg = cfg;
@@ -110,6 +124,7 @@ public final class BlockScanner {
     }
 
     public boolean wantedAt(BlockPos pos) {
+        if (!gate.test(pos.asLong())) return false;
         if (blockSet.contains(pos)) return true;
         if (mc.level == null) return false;
         BlockState state = mc.level.getBlockState(pos);
@@ -273,6 +288,7 @@ public final class BlockScanner {
                     if (blockState.getDestroySpeed(mc.level, probe) < 0) continue;
 
                     if (!listAllows(mode, wl, bl, blockState.getBlock())) continue;
+                    if (!gate.test(probe.asLong())) continue;
 
                     blocks.add(probe.immutable());
                 }
