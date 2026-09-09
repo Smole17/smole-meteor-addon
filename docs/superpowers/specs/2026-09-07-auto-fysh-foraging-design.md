@@ -363,3 +363,17 @@ progress lines, unmatched labels and stalls.
 6. The forager may carry the miner's Area / Rotation / Pathfinder / Failsafe /
    Notifications / Render / Session groups verbatim, as one more flavour of SuperMiner,
    rather than a panel of its own.
+
+## Amendments after the branch review (2026-09-09)
+
+- **The gate is the kind filter.** The profile hides the miner's block filter, so
+  nothing else keeps grass and leaves out of the scan; `TreeGatePolicy` refuses every key
+  that is not a log of an enabled kind before the tree rules apply.
+- **A sixth edit: `dryBreakTicks()`.** The machine's futility escape fires after
+  `WalkFutilityPolicy.DRY_TICKS` (200) without a break, and a chat-credited forager can
+  legitimately go a whole approach without one. `MinerStateMachine` takes the figure from
+  a supplier; the miner supplies 200, the forager its approach timeout plus a margin.
+- **The aim-stall watch takes `stuckBreakTicks()` as its floor**, so `hit-timeout-ticks`
+  governs both per-block watches, as its description says.
+- **`stateMachine` stays private**; the subclass reads it through `minerState()` and
+  `aimedBlock()`, as *Changes to existing code* item 1 intended.
