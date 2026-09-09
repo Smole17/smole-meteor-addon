@@ -297,7 +297,7 @@ public final class MinerDiagnostics {
 
     public void logConfig() {
         String line = String.format(
-            "[SM cfg] mode %s | area %s | range %.1f near %.1f | "
+            "[" + cfg.profile.diagTag + " cfg] mode %s | area %s | range %.1f near %.1f | "
                 + "maxDepth %d | rotate %s pitch %.0f..%.0f | "
                 + "path %s autoWalk %s jump %s sprint %s | pauseWhileMoving %s creep %s sneak %s | "
                 + "list %s (wl %d bl %d) | autoTool %s onlyPickaxe %s | returnToArea %s "
@@ -652,7 +652,7 @@ public final class MinerDiagnostics {
             : String.format(" of %.1f cap (%.0f%%, best %.2f ticks/blk, tool %.0f)",
                 cap, 100.0 * bps / cap, aimFloorMin,
                 aimToolN == 0 ? 0.0 : aimToolSum / aimToolN);
-        SmoleAddon.LOG.info(String.format("[SM diag %.1fs] %.1f BPS%s (down %d / flat %d) | eases/blk %.1f snap %d/%d | "
+        SmoleAddon.LOG.info(String.format("[" + cfg.profile.diagTag + " diag %.1fs] %.1f BPS%s (down %d / flat %d) | eases/blk %.1f snap %d/%d | "
                 + "head %.0f deg/s | "
                 + "stall %d | state M%d W%d I%d flips %d | shape %s | fwd %d%% close %d%% ledge %d hole %d roof %d%% %s front %d%% cmt %d reseed %d turn %s depth %s "
                 + "| dwell %s | scan %s cand~%.1f | stuck %d/%d%s | latch %d xtgt %d "

@@ -28,6 +28,30 @@ import ru.smole.addon.feature.superminer.notify.ChatKeywords;
 import ru.smole.addon.feature.superminer.notify.NotifySettings;
 
 public final class MinerSettings {
+    /**
+     * Which module this panel belongs to. The miner shows every knob; the forager is a
+     * SuperMiner in Hold mode with the block filter replaced by tree kinds, so it hides the
+     * knobs that would contradict that and defaults the two that matter. No logic reads the
+     * profile — only defaults and visibility do.
+     */
+    public enum Profile {
+        MINER("SM", MineMode.Sweep, true),
+        FORAGER("AF", MineMode.Hold, false);
+
+        /** The two letters in front of every diagnostics line: {@code [SM diag]}, {@code [AF diag]}. */
+        public final String diagTag;
+        public final MineMode mineMode;
+        /** Whether the mining-only knobs (mode, tools, block filter, scan band) are shown. */
+        public final boolean minerKnobs;
+
+        Profile(String diagTag, MineMode mineMode, boolean minerKnobs) {
+            this.diagTag = diagTag;
+            this.mineMode = mineMode;
+            this.minerKnobs = minerKnobs;
+        }
+    }
+
+    public final Profile profile;
     private final SettingGroup sgGeneral;
     private final SettingGroup sgArea;
     private final SettingGroup sgRotation;
@@ -99,6 +123,11 @@ public final class MinerSettings {
     public final NotifySettings notify;
 
     public MinerSettings(Settings settings) {
+        this(settings, Profile.MINER);
+    }
+
+    public MinerSettings(Settings settings, Profile profile) {
+        this.profile = profile;
         compiledFailsafeKeywords = ChatKeywords.NONE;
         sgGeneral = settings.getDefaultGroup();
         sgArea = settings.createGroup("Mining Area");
@@ -112,7 +141,8 @@ public final class MinerSettings {
         mineMode = sgGeneral.add(new EnumSetting.Builder<MineMode>()
             .name("mine-mode")
             .description("Sweep = max throughput: the head glides across the mass at a constant speed with LMB held, breaking blocks as the crosshair crosses them (like a human sweeping) instead of aiming at each block one at a time — much faster in dense areas, but the least human-like. Hold = the plain fallback: pick one block, hold LMB on it until it breaks, then pick the next. Sweep is the default because it is the only mode that reaches the vanilla ceiling (~18-20 BPS against Hold's ~5-7).")
-            .defaultValue(MineMode.Sweep)
+            .defaultValue(profile.mineMode)
+            .visible(() -> profile.minerKnobs)
             .build()
         );
         sweepSpeed = sgRotation.add(new DoubleSetting.Builder()
@@ -169,6 +199,7 @@ public final class MinerSettings {
             .name("debug-observe-manual")
             .description("Debug: SuperMiner takes NO control — it only WATCHES you mine by hand and logs your blocks/sec, attack-key hold %, head turn speed and walk % each second, so your manual technique can be captured and replicated. Enable this, then mine manually; disable to mine normally.")
             .defaultValue(false)
+            .visible(() -> profile.minerKnobs)
             .build()
         );
         range = sgGeneral.add(new DoubleSetting.Builder()
@@ -196,12 +227,14 @@ public final class MinerSettings {
             .min(3)
             .max(24)
             .sliderRange(3, 24)
+            .visible(() -> profile.minerKnobs)
             .build()
         );
         autoTool = sgGeneral.add(new BoolSetting.Builder()
             .name("auto-tool")
             .description("Swap to the hotbar slot that breaks the target fastest. Only ever BETWEEN breaks: vanilla compares the held stack when deciding whether a break is the same break, so a mid-break swap throws away the progress already paid for and puts an item-change packet inside a dig sequence. Supersedes only-pickaxe, which is a gate rather than a choice.")
             .defaultValue(false)
+            .visible(() -> profile.minerKnobs)
             .build()
         );
         packetBreak = sgGeneral.add(new BoolSetting.Builder()
@@ -222,8 +255,8 @@ public final class MinerSettings {
         onlyPickaxe = sgGeneral.add(new BoolSetting.Builder()
             .name("only-pickaxe")
             .description("Only mine when holding a pickaxe.")
-            .defaultValue(true)
-            .visible(() -> !autoTool.get())
+            .defaultValue(profile.minerKnobs)
+            .visible(() -> profile.minerKnobs && !autoTool.get())
             .build()
         );
         useArea = sgArea.add(new BoolSetting.Builder()
@@ -378,24 +411,26 @@ public final class MinerSettings {
             .name("list-mode")
             .description("Selection mode for block filter.")
             .defaultValue(ListMode.Blacklist)
+            .visible(() -> profile.minerKnobs)
             .build()
         );
         blacklist = sgFilter.add(new BlockListSetting.Builder()
             .name("blacklist")
             .description("Blocks that will NOT be mined.")
-            .visible(() -> listMode.get() == ListMode.Blacklist)
+            .visible(() -> profile.minerKnobs && listMode.get() == ListMode.Blacklist)
             .build()
         );
         whitelist = sgFilter.add(new BlockListSetting.Builder()
             .name("whitelist")
             .description("Only these blocks will be mined.")
-            .visible(() -> listMode.get() == ListMode.Whitelist)
+            .visible(() -> profile.minerKnobs && listMode.get() == ListMode.Whitelist)
             .build()
         );
         selectBlockBind = sgFilter.add(new KeybindSetting.Builder()
             .name("select-block-bind")
             .description("Adds the block you are looking at to the whitelist when this button is pressed.")
             .defaultValue(Keybind.none())
+            .visible(() -> profile.minerKnobs)
             .build()
         );
         respectServerRotation = sgFailsafe.add(new BoolSetting.Builder()
