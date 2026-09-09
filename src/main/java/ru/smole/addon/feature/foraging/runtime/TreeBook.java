@@ -20,6 +20,7 @@ import ru.smole.addon.feature.foraging.TreeAvailabilityPolicy.State;
 import ru.smole.addon.feature.foraging.TreeCommitPolicy;
 import ru.smole.addon.feature.foraging.TreeComponents;
 import ru.smole.addon.feature.foraging.TreeComponents.Tree;
+import ru.smole.addon.feature.foraging.TreeGatePolicy;
 import ru.smole.addon.feature.foraging.TreeKind;
 
 /**
@@ -29,8 +30,8 @@ import ru.smole.addon.feature.foraging.TreeKind;
  * and a regenerating tree the scan never saw is found from its label.
  *
  * <p>What leaves this class: {@link #gate(long)} for the scanner and {@link #committedId()}
- * for the module. A key passes the gate when no non-eligible tree owns it and, once a tree
- * is committed, when that tree owns it.
+ * for the module. A key passes the gate when it is a log of an enabled kind, no
+ * non-workable tree owns it and, once a tree is committed, that tree owns it.
  */
 public final class TreeBook {
 
@@ -96,8 +97,10 @@ public final class TreeBook {
     }
 
     public boolean gate(long key) {
-        if (blocked.contains(key)) return false;
-        return committedKeys == null || Arrays.binarySearch(committedKeys, key) >= 0;
+        if (mc.level == null) return false;
+        TreeKind kind = kindAt(key);
+        return TreeGatePolicy.passes(kind, cfg.kindEnabled(kind), blocked.contains(key),
+            committedKeys != null, committedKeys != null && Arrays.binarySearch(committedKeys, key) >= 0);
     }
 
     public long committedId() {
