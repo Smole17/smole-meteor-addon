@@ -308,7 +308,7 @@ public final class SessionProtocol {
         }
         if (id == game(GamePacketTypes.SERVERBOUND_ACCEPT_TELEPORTATION)) {
             int teleport = Payloads.decode(ServerboundAcceptTeleportationPacket.STREAM_CODEC,
-                FrameCodec.decode(body, threshold).payload()).getId();
+                FrameCodec.decode(body, threshold).payload()).id();
             return teleport == SYNTHETIC_TELEPORT_ID ? Decision.DROP : Decision.RELAY;
         }
         if (id == game(GamePacketTypes.SERVERBOUND_MOVE_PLAYER_POS)

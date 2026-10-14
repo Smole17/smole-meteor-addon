@@ -25,13 +25,12 @@ import meteordevelopment.meteorclient.systems.modules.Modules;
 import meteordevelopment.meteorclient.utils.player.ChatUtils;
 import meteordevelopment.orbit.EventHandler;
 import net.minecraft.client.multiplayer.ServerData;
-import net.minecraft.network.chat.Component;
-import net.minecraft.world.entity.Display;
 import net.minecraft.world.entity.Entity;
 import ru.smole.addon.SmoleAddon;
 import ru.smole.addon.feature.boss.BossReading;
 import ru.smole.addon.feature.boss.BossText;
 import ru.smole.addon.feature.boss.HologramLine;
+import ru.smole.addon.util.EntityLabel;
 
 /**
  * Tracks boss respawns on any server whose boss holograms are a bare name over a countdown
@@ -268,15 +267,7 @@ public class BossTimer extends Module {
     }
 
     private static String hologramText(Entity entity) {
-        if (entity instanceof Display.TextDisplay display) {
-            Display.TextDisplay.TextRenderState state = display.textRenderState();
-            return state == null || state.text() == null ? null : state.text().getString();
-        }
-
-        if (!entity.hasCustomName()) return null;
-
-        Component name = entity.getCustomName();
-        return name == null ? null : name.getString();
+        return EntityLabel.text(entity);
     }
 
     private void announce(BossTimerStore.Alert alert) {

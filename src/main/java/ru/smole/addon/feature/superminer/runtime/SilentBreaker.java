@@ -3,9 +3,9 @@ package ru.smole.addon.feature.superminer.runtime;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.world.InteractionHand;
 import net.minecraft.world.phys.BlockHitResult;
 import ru.smole.addon.feature.superminer.SilentBreakPolicy;
+import ru.smole.addon.util.Swing;
 
 /**
  * Breaks the miner's target without the crosshair being on it.
@@ -17,8 +17,10 @@ import ru.smole.addon.feature.superminer.SilentBreakPolicy;
  * {@code ClientPlayerInteractionManagerMixin} (so BetterMine still fires) and every packet
  * that passes {@code DigPacketFilter}.
  *
- * <p>The body mirrors 26.2 {@code Minecraft.continueAttack} deliberately, swing included:
- * a dig stream without swings is not the stream Grim was measured against.
+ * <p>The body mirrors 26.3 {@code Minecraft.continueAttack} deliberately, swing included:
+ * a dig stream without swings is not the stream Grim was measured against. (26.3 dropped
+ * the client-side {@code addBreakingBlockEffect} call; the crack particles now come from
+ * the server's destroy-progress level events.)
  */
 public final class SilentBreaker {
 
@@ -44,10 +46,7 @@ public final class SilentBreaker {
             case DRIVE -> {
                 BlockPos pos = hit.getBlockPos();
                 Direction face = hit.getDirection();
-                if (mc.gameMode.continueDestroyBlock(pos, face)) {
-                    mc.level.addBreakingBlockEffect(pos, face);
-                    mc.player.swing(InteractionHand.MAIN_HAND);
-                }
+                if (mc.gameMode.continueDestroyBlock(pos, face)) Swing.mainHand(mc);
             }
             case ABORT -> mc.gameMode.stopDestroyBlock();
             case IDLE -> { }

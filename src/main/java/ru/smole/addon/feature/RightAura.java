@@ -37,12 +37,11 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.OwnableEntity;
-import net.minecraft.world.entity.monster.EnderMan;
+import net.minecraft.world.entity.monster.Enderman;
 import net.minecraft.world.entity.monster.zombie.ZombifiedPiglin;
 import net.minecraft.world.entity.animal.Animal;
 import net.minecraft.world.entity.animal.wolf.Wolf;
 import net.minecraft.world.entity.player.Player;
-import net.minecraft.world.item.AxeItem;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.MaceItem;
 import net.minecraft.world.item.TridentItem;
@@ -279,11 +278,11 @@ public class RightAura extends Module {
 
         if (autoSwitch.get()) {
             Predicate<ItemStack> predicate = switch (weapon.get()) {
-                case Axe -> stack -> stack.getItem() instanceof AxeItem;
+                case Axe -> stack -> stack.is(ItemTags.AXES);
                 case Sword -> stack -> stack.is(ItemTags.SWORDS);
                 case Mace -> stack -> stack.getItem() instanceof MaceItem;
                 case Trident -> stack -> stack.getItem() instanceof TridentItem;
-                case All -> stack -> stack.getItem() instanceof AxeItem || stack.is(ItemTags.SWORDS) || stack.getItem() instanceof MaceItem || stack.getItem() instanceof TridentItem;
+                case All -> stack -> stack.is(ItemTags.AXES) || stack.is(ItemTags.SWORDS) || stack.getItem() instanceof MaceItem || stack.getItem() instanceof TridentItem;
                 default -> o -> true;
             };
             FindItemResult weaponResult = InvUtils.findInHotbar(predicate);
@@ -333,7 +332,7 @@ public class RightAura extends Module {
             ) return false;
         }
         if (ignorePassive.get()) {
-            if (entity instanceof EnderMan enderman && !enderman.isAngry()) return false;
+            if (entity instanceof Enderman enderman && !enderman.isAngry()) return false;
             if (entity instanceof ZombifiedPiglin piglin && !piglin.isAggressive()) return false;
             if (entity instanceof Wolf wolf && !wolf.isAggressive()) return false;
         }
@@ -378,11 +377,11 @@ public class RightAura extends Module {
 
     private boolean itemInHand() {
         return switch (weapon.get()) {
-            case Axe -> mc.player.getMainHandItem().getItem() instanceof AxeItem;
+            case Axe -> mc.player.getMainHandItem().is(ItemTags.AXES);
             case Sword -> mc.player.getMainHandItem().is(ItemTags.SWORDS);
             case Mace -> mc.player.getMainHandItem().getItem() instanceof MaceItem;
             case Trident -> mc.player.getMainHandItem().getItem() instanceof TridentItem;
-            case All -> mc.player.getMainHandItem().getItem() instanceof AxeItem || mc.player.getMainHandItem().is(ItemTags.SWORDS) || mc.player.getMainHandItem().getItem() instanceof MaceItem || mc.player.getMainHandItem().getItem() instanceof TridentItem;
+            case All -> mc.player.getMainHandItem().is(ItemTags.AXES) || mc.player.getMainHandItem().is(ItemTags.SWORDS) || mc.player.getMainHandItem().getItem() instanceof MaceItem || mc.player.getMainHandItem().getItem() instanceof TridentItem;
             default -> true;
         };
     }

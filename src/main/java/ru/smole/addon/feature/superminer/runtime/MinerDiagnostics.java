@@ -78,16 +78,20 @@ public final class MinerDiagnostics {
     public double retargetDeg = 0, retargetMs = 0;
     public int pbQueued = 0, pbFired = 0, pbLanded = 0, pbMisjudged = 0;
     /**
-     * Ticks the arbiter handed to the named path while the crosshair had a WANTED block.
+     * Ticks the one-window LATCH took from vanilla while the crosshair had a WANTED block.
      *
-     * <p>Not simply {@code pbQueued}: on the ticks where vanilla had nothing to break there
-     * was no stand-down to count, and counting them would make the arbiter look like it was
-     * taking work away that never existed.
+     * <p><b>Its meaning changed and logs do not compare across that.</b> It used to count the
+     * same-tick arbiter's stand-down — every tick a named break was merely QUEUED — and that
+     * arbiter is gone, along with the near-seven dead mining ticks a second it cost when the
+     * aim gates then refused the queue. What remains is the real constraint:
+     * {@code named(N)} and {@code vanilla(N+1)} share a movement window, so a named break
+     * that FIRED costs vanilla the following tick. Expect roughly one of these per named
+     * fire, not two or three.
      *
      * <p>"Wanted" is {@code BlockScanner.wantedAt}, which is membership of the mine set and
      * not breakability. A block the floor or step brakes are sparing, one the tool only
      * grinds, or one inside vanilla's own post-break delay all still count here — so read
-     * this as an upper bound on the work the arbiter moved, not as blocks forgone.
+     * this as an upper bound on the work the latch moved, not as blocks forgone.
      */
     public int vanillaStoodDown = 0;
     public int rateHeldTicks = 0;

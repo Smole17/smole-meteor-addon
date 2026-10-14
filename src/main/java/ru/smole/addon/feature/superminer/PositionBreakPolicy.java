@@ -12,9 +12,13 @@ public final class PositionBreakPolicy {
      * <p>Three facts used to live here and no longer do — {@code vanillaBreaksThisTick},
      * {@code sameAsVanillaTarget} and {@code multiBreak}. All three asked "is vanilla also
      * going to break something", which stopped being a question once
-     * {@link BreakerArbiterPolicy} started running exactly one breaker per tick. Their
-     * removal is also what lets this decision be taken BEFORE the vanilla key is set, which
-     * is what the arbiter needs.
+     * {@link BreakerArbiterPolicy#vanillaMayBreak} started guarding the one pair that
+     * actually shares a movement window. Their removal is also what lets this decision be
+     * taken BEFORE the vanilla key is set.
+     *
+     * <p>Being taken early is precisely why nothing decided here may release that key: the
+     * aim gates in {@code PositionBreaker.drain()} refuse most of what this queues, and they
+     * refuse it on the far side of the flying packet. A queue is not a fire.
      *
      * <p>A fourth, {@code withinAimCone}, has gone for a different reason: the aim gates
      * moved into {@code PositionBreaker.drain()}, which runs after the movement packet and so

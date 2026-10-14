@@ -147,7 +147,7 @@ class SessionProtocolTest {
         SessionProtocol protocol = inGame(threshold);
         byte[] ack = frame(threshold, GAME_ACCEPT_TELEPORT,
             Payloads.encode(ServerboundAcceptTeleportationPacket.STREAM_CODEC,
-                new ServerboundAcceptTeleportationPacket(SessionProtocol.SYNTHETIC_TELEPORT_ID)));
+                new ServerboundAcceptTeleportationPacket(SessionProtocol.SYNTHETIC_TELEPORT_ID, 0, 0, 0, 0, 0)));
 
         assertFalse(protocol.onClientFrame(ClientId.PRIMARY, ack, true, true).relayToServer());
         assertFalse(protocol.onClientFrame(ClientId.PRIMARY, ack, true, false).relayToServer(),
@@ -160,7 +160,7 @@ class SessionProtocolTest {
         SessionProtocol protocol = inGame(threshold);
         byte[] ack = frame(threshold, GAME_ACCEPT_TELEPORT,
             Payloads.encode(ServerboundAcceptTeleportationPacket.STREAM_CODEC,
-                new ServerboundAcceptTeleportationPacket(4)));
+                new ServerboundAcceptTeleportationPacket(4, 0, 0, 0, 0, 0)));
 
         assertTrue(protocol.onClientFrame(ClientId.PRIMARY, ack, true, true).relayToServer());
     }

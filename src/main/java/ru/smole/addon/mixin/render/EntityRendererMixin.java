@@ -14,7 +14,7 @@ import ru.smole.addon.feature.NoRenderEntityWithTag;
 public abstract class EntityRendererMixin<T extends Entity> {
 
     @Inject(method = "shouldRender", at = @At("HEAD"), cancellable = true)
-    private void shouldRender(T entity, Frustum frustum, double x, double y, double z, CallbackInfoReturnable<Boolean> cir) {
+    private void shouldRender(T entity, Frustum frustum, double x, double y, double z, float partialTicks, CallbackInfoReturnable<Boolean> cir) {
         if (Modules.get().get(NoRenderEntityWithTag.class).noEntity(entity)) cir.setReturnValue(false);
     }
 }

@@ -6,7 +6,7 @@ version = "${project.mod_version}+mc${project.minecraft_version}"
 group = project.maven_group
 
 repositories {
-    // meteor-client 26.2-SNAPSHOT is built from the sibling checkout and installed with
+    // meteor-client 26.3-SNAPSHOT is built from the sibling checkout and installed with
     // `./gradlew publishToMavenLocal` there; upstream only publishes up to 26.1.2.
     mavenLocal()
     maven {

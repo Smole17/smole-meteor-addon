@@ -1085,12 +1085,15 @@ public final class MinerStateMachine {
             wasAirborne, onGroundNow, mc.gameMode != null && mc.gameMode.isDestroying());
         wasAirborne = !onGroundNow;
         if (airborneGrind && cfg.diagnostics.get()) diag.airGrindHeldTicks++;
-        // The named break is asked FIRST, because the answer decides whether vanilla's key
-        // goes down at all. One breaker owns a tick; two is what Grim's MultiBreak reads.
+        // The named break is offered here and SENT after the flying packet, so what it does
+        // with the offer cannot reach this tick's attack key: its dig lands in the window
+        // ahead of the packet, vanilla's in the window behind. Queuing one therefore takes
+        // nothing from vanilla -- and a queue the aim gates go on to refuse must take nothing
+        // from it either, which is what releasing the key on `namedQueued` used to do for
+        // two thirds of every second. See BreakerArbiterPolicy.
         boolean targetWanted = posTarget != null && scanner.wantedAt(posTarget)
             && !floorRefuses(posTarget) && !stepRefuses(posTarget);
-        boolean namedQueued = positionBreaker.offer(
-            posTarget, targetWanted, breakPaused, breaker.attackLatched);
+        positionBreaker.offer(posTarget, targetWanted, breakPaused, breaker.attackLatched);
 
         // firedLastTick() is read-and-clear, and it is an ARGUMENT rather than a term in the
         // && chain on purpose: the chain short-circuits, and a fire left unconsumed because
@@ -1100,9 +1103,14 @@ public final class MinerStateMachine {
             !breakPaused && !keyUpForWhitelist && !keyUpForFloor
                 && !keyUpForStep && !breaker.attackLatched && !rateSpent && !airborneGrind,
             positionBreaker.firedLastTick());
-        boolean keyDown = BreakerArbiterPolicy.vanillaKeyDown(namedQueued, vanillaWouldBreak);
-        if (cfg.diagnostics.get() && vanillaWouldBreak && !keyDown
-                && cross != null && scanner.wantedAt(cross)) {
+        boolean keyDown = BreakerArbiterPolicy.vanillaKeyDown(vanillaWouldBreak);
+        // The latch is now the only thing that stands vanilla down, so this counts the latch:
+        // ticks vanilla was otherwise ready for and gave up to the named break that fired one
+        // tick earlier. Its old reading -- the arbiter's same-tick stand-down -- is gone with
+        // the arbiter, and logs do not compare across that.
+        if (cfg.diagnostics.get() && !keyDown && !breakPaused && !keyUpForWhitelist
+                && !keyUpForFloor && !keyUpForStep && !breaker.attackLatched && !rateSpent
+                && !airborneGrind && cross != null && scanner.wantedAt(cross)) {
             diag.vanillaStoodDown++;
         }
         // Everything above this line — whitelist, floor, step, rate limiter, airborne

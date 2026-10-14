@@ -16,7 +16,6 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.network.protocol.game.ServerboundPlayerActionPacket;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.core.Vec3i;
 import net.minecraft.world.level.GameType;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
@@ -55,7 +54,8 @@ import ru.smole.addon.feature.BetterMine;
  *
  * <p>Because the injector cancels and replaces the vanilla method wholesale, the copy below
  * has to track vanilla. 26.2 also changed the creative branch from {@code gameMode.isCreative()}
- * to {@code player.getAbilities().instabuild} — mirrored here.
+ * to {@code player.getAbilities().instabuild} — mirrored here. 26.3 added {@code destroyDirection}
+ * and the start-of-grind {@code addBreakingBlockEffects} call — mirrored too.
  */
 @Mixin(MultiPlayerGameMode.class)
 public abstract class ClientPlayerInteractionManagerMixin {
@@ -93,6 +93,9 @@ public abstract class ClientPlayerInteractionManagerMixin {
 
     @Shadow
     private BlockPos destroyBlockPos;
+
+    @Shadow
+    private Direction destroyDirection;
 
     @Shadow
     private ItemStack destroyingItem;
@@ -155,10 +158,14 @@ public abstract class ClientPlayerInteractionManagerMixin {
                     } else {
                         this.isDestroying = true;
                         this.destroyBlockPos = pos;
+                        // 26.3: continueDestroyBlock sends CHANGE_DESTROY_DIRECTION whenever this
+                        // differs from its face, so leaving it null costs one extra packet per block.
+                        this.destroyDirection = direction;
                         this.destroyingItem = this.minecraft.player.getMainHandItem();
                         this.destroyProgress = 0.0F;
                         this.destroyTicks = 0.0F;
                         this.minecraft.level.destroyBlockProgress(this.minecraft.player.getId(), this.destroyBlockPos, this.getDestroyStage());
+                        this.minecraft.level.addBreakingBlockEffects(this.destroyBlockPos, this.destroyDirection, true);
                     }
 
                     return new ServerboundPlayerActionPacket(ServerboundPlayerActionPacket.Action.START_DESTROY_BLOCK, pos, direction, sequence);
@@ -217,9 +224,9 @@ public abstract class ClientPlayerInteractionManagerMixin {
         val decreasedRotation = rotation.scale(0.1);
         while ((int) cameraPos.distanceTo(reachPos) != 0) {
             cameraPos = cameraPos.add(decreasedRotation);
-            blockPos.add(new BlockPos(new Vec3i((int) Math.floor(cameraPos.x), (int) Math.floor(cameraPos.y), (int) Math.floor(cameraPos.z))));
+            blockPos.add(BlockPos.containing(cameraPos));
         }
-        blockPos.add(new BlockPos(new Vec3i((int) Math.floor(reachPos.x), (int) Math.floor(reachPos.y), (int) Math.floor(reachPos.z))));
+        blockPos.add(BlockPos.containing(reachPos));
         return new HashSet<>(blockPos);
     }
 }

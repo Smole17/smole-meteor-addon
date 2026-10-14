@@ -17,10 +17,10 @@ import meteordevelopment.orbit.EventHandler;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.network.protocol.game.ServerboundPlayerActionPacket;
-import net.minecraft.world.InteractionHand;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import ru.smole.addon.SmoleAddon;
+import ru.smole.addon.util.Swing;
 
 public class SmoleInstaMine extends Module {
 
@@ -129,7 +129,7 @@ public class SmoleInstaMine extends Module {
                     mc.getConnection().send(new ServerboundPlayerActionPacket(ServerboundPlayerActionPacket.Action.STOP_DESTROY_BLOCK, blockPos, direction));
                 }
 
-                if (swing.get()) mc.player.swing(InteractionHand.MAIN_HAND);
+                if (swing.get()) Swing.mainHand(mc);
 
             }
         } else {

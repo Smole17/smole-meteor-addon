@@ -4,7 +4,6 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.Direction;
-import net.minecraft.world.InteractionHand;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
 import ru.smole.addon.feature.superminer.AimCommitPolicy;
@@ -17,6 +16,7 @@ import ru.smole.addon.feature.superminer.BreakRateLimiter;
 import ru.smole.addon.feature.superminer.FastBreakCooldownPolicy;
 import ru.smole.addon.feature.superminer.PositionBreakPolicy;
 import ru.smole.addon.mixin.IMultiPlayerGameModeAccessor;
+import ru.smole.addon.util.Swing;
 
 import java.util.function.Consumer;
 
@@ -48,8 +48,10 @@ public final class PositionBreaker {
     /**
      * The break this tick decided on, held until the rotation packet has gone out.
      *
-     * <p>A single slot, not a list: one breaker per tick means at most one named break per
-     * tick, and a queue that could hold two would be a queue that could send two.
+     * <p>A single slot, not a list: one movement window takes one break, and the window is
+     * this dig's, so a queue that could hold two would be a queue that could send two into
+     * it. Vanilla's own dig for this tick is on the far side of the flying packet and in a
+     * different window, which is why it needs no slot here.
      */
     private BlockPos queuedPos = null;
 
@@ -249,8 +251,8 @@ public final class PositionBreaker {
         // The window Grim's MultiBreak counts inside is closed by the FLYING packet, not by
         // the client tick, and this dig leaves AFTER this tick's. So the NEXT tick's vanilla
         // break — which leaves before the next flying packet — would land in this dig's
-        // window. The arbiter runs per tick and cannot see that pair, which is why this is
-        // not redundant with it; see BreakerArbiterPolicy.vanillaMayBreak.
+        // window. That pair spans two ticks, so no same-tick test can see it: this latch is
+        // the only guard for it. See BreakerArbiterPolicy.vanillaMayBreak.
         namedFired = true;
         send(target, face);
     }
@@ -352,7 +354,7 @@ public final class PositionBreaker {
         if (mc.level.getBlockState(pos).isAir()) return;
 
         mc.gameMode.startDestroyBlock(pos, face);
-        mc.player.swing(InteractionHand.MAIN_HAND);
+        Swing.mainHand(mc);
 
         if (mc.level.getBlockState(pos).isAir()) {
             if (cfg.diagnostics.get()) diag.pbLanded++;
